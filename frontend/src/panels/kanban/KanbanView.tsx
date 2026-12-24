@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BoardCanvas, NewTaskDialog } from './board';
 import { BoardSwitcher } from './board-switcher';
+import { Diagnostics } from './diagnostics';
 import { TaskDrawer } from './drawer';
 import { useKanban } from './i18n';
 import * as api from './api';
@@ -9,6 +10,8 @@ import type {
   BoardDiagnosticsResponse,
   BoardMeta,
   BoardsResponse,
+  DiagnosticPress,
+  DiagnosticTab,
   KanbanAssignee,
   KanbanBoard,
   KanbanConfig,
@@ -75,7 +78,10 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [archived, setArchived] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenIdState] = useState<string | null>(null);
+  const [openTab, setOpenTab] = useState<DiagnosticTab | undefined>(undefined);
+  const setOpenId: typeof setOpenIdState = next => { setOpenTab(undefined); setOpenIdState(next); };
+  const [pressing, setPressing] = useState(false);
   const [addStatus, setAddStatus] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const generation = useRef(0);
@@ -319,6 +325,18 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     }
     catch (e) { if (sameScope(activeSlug, operationGeneration)) setError(errText(e)); }
   };
+  /** A button of a warning in the board's list: the same press as on the card. */
+  const onDiagnostic = async (taskId: string, press: DiagnosticPress): Promise<boolean> => {
+    const operationGeneration = generation.current;
+    setPressing(true); setError(''); setNotice('');
+    let said = '', refused = '';
+    try { said = (await api.pressDiagnosticAction(activeSlug, taskId, press)).said; }
+    catch (e) { refused = errText(e); }
+    if (sameScope(activeSlug, operationGeneration)) await loadBoard(activeSlug);
+    if (sameScope(activeSlug, operationGeneration)) { if (refused) setError(refused); else setNotice(said); }
+    setPressing(false);
+    return !refused;
+  };
   const onOrchestration = async (change: Parameters<typeof api.saveOrchestration>[0]) => {
     try { setOrchestration(await api.saveOrchestration(change)); setError(''); }
     catch (e) { setError(errText(e)); }
@@ -365,13 +383,14 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
         </div>
         {boardDiagnostics?.diagnostics.length ? <ul className="kb-ops-list">{boardDiagnostics.diagnostics.map(row => <li key={row.task_id}>
           <button type="button" onClick={() => setOpenId(row.task_id)}>{row.task_title || row.task_id}</button>
-          <span> · {row.diagnostics.map(d => `${d.severity}: ${d.title}`).join('; ')}</span>
+          <Diagnostics items={row.diagnostics} busy={pressing} showSeverity onPress={press => onDiagnostic(row.task_id, press)}
+            onOpen={tab => { setOpenId(row.task_id); setOpenTab(tab); }} onSay={setNotice} />
         </li>)}</ul> : <span className="kb-muted">{k.ui.noActiveDiagnostics}</span>}
       </div>
     </div>}
     <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} onOrchestration={onOrchestration} />
     {addStatus && <NewTaskDialog target={addStatus} board={activeMeta} slug={activeSlug} profiles={profiles} knownAssignees={knownAssignees} existingAssignees={board?.assignees} orchestration={orchestration} modelOptions={modelOptions} modelOptionsError={modelOptionsError} parents={allTasks} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setAddStatus(null); }} onCreated={async () => { if (sameScope(activeSlug, viewGeneration)) { setAddStatus(null); await loadBoard(activeSlug); } }} />}
-    {openId && <TaskDrawer slug={activeSlug} id={openId} columns={columns} profiles={profiles} knownAssignees={knownAssignees} allTasks={allTasks} modelOptions={modelOptions} modelOptionsError={modelOptionsError} onRefreshModelOptions={reloadModelOptions} onOpen={id => { if (sameScope(activeSlug, viewGeneration)) setOpenId(id); }} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setOpenId(current => current === openId ? null : current); }} onChanged={() => sameScope(activeSlug, viewGeneration) ? loadBoard(activeSlug) : undefined} onDiscussResult={onDiscussResult} />}
+    {openId && <TaskDrawer slug={activeSlug} id={openId} columns={columns} profiles={profiles} knownAssignees={knownAssignees} allTasks={allTasks} modelOptions={modelOptions} modelOptionsError={modelOptionsError} onRefreshModelOptions={reloadModelOptions} onOpen={id => { if (sameScope(activeSlug, viewGeneration)) setOpenId(id); }} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setOpenId(current => current === openId ? null : current); }} onChanged={() => sameScope(activeSlug, viewGeneration) ? loadBoard(activeSlug) : undefined} onDiscussResult={onDiscussResult} initialTab={openTab} />}
   </section>;
 }
 export default KanbanView;

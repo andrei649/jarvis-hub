@@ -149,6 +149,14 @@ limit of its dispatch (`dispatch --failure-limit`), else `llm.kanban_failure_lim
 A card stays stopped at the limit it stopped at, whatever is set later, until the
 owner unblocks or reassigns it. Cancelling a turn (shutdown) does not count.
 
+Diagnostics are stateless rules (`upstream/kanban_diagnostics.py`) that write nothing. `diagnostic_actions.py`
+adds to each action what the page does with it (`does`, `tab`, `needs`), whether it can be done now
+(`enabled`, `disabled_reason`) and the `state` of the card that was read. `POST /tasks/{id}/diagnostic-action`
+works the warnings out again, refuses an older `state` or an action that is not offered or is off, and goes
+through the same recovery, dispatch and board writes as the other routes: a worker is stopped by
+`recover_interrupted` with its run id, and `dispatch` only proposes. Giving a card to another agent takes back
+the question about the old agent's start.
+
 Restart recovery reconnects an interrupted proposal-to-queue handoff by its
 durable submission identity. A terminal queue attempt releases only its own
 still-current run on the next intake. Existing queue reaping handles stranded

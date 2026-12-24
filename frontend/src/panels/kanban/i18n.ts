@@ -304,6 +304,9 @@ type KanbanMessages = {
     goalAccept: string
     updateWaiting: string
     updateUnknown: string
+    diagUnavailable: string
+    diagChooseAgent: string
+    diagCopyFailed: (command: string) => string
     updatesOff: string
     taskDetails: string
     closeTask: string
@@ -684,6 +687,9 @@ export const en: KanbanMessages = {
     goalAccept: 'Accept without the judge',
     updateWaiting: 'The last update did not arrive and is tried again',
     updateUnknown: 'The last update may not have arrived; it is not sent again',
+    diagUnavailable: 'not possible now',
+    diagChooseAgent: 'Choose an agent',
+    diagCopyFailed: command => `Could not copy. The command is: ${command}`,
     updatesOff: 'Updates cannot be sent now',
     taskDetails: 'Task details',
     closeTask: 'Close task',
@@ -1064,6 +1070,9 @@ export const ro: KanbanMessages = {
     goalAccept: 'Acceptă fără arbitru',
     updateWaiting: 'Ultima actualizare nu a ajuns și se încearcă din nou',
     updateUnknown: 'Ultima actualizare poate nu a ajuns; nu se trimite din nou',
+    diagUnavailable: 'nu se poate acum',
+    diagChooseAgent: 'Alege un agent',
+    diagCopyFailed: command => `Nu s-a putut copia. Comanda este: ${command}`,
     updatesOff: 'Acum nu se pot trimite actualizări',
     taskDetails: 'Detalii sarcină',
     closeTask: 'Închide sarcina',
@@ -1443,6 +1452,9 @@ const ja: KanbanMessages = {
     goalAccept: 'ジャッジなしで承認',
     updateWaiting: '前回の通知は届かず、再送されます',
     updateUnknown: '前回の通知は届いていない可能性があります。再送されません',
+    diagUnavailable: '今はできません',
+    diagChooseAgent: 'エージェントを選択',
+    diagCopyFailed: command => `コピーできませんでした。コマンド: ${command}`,
     updatesOff: '現在、通知を送信できません',
     taskDetails: 'タスク詳細',
     closeTask: 'タスクを閉じる',
@@ -1819,6 +1831,9 @@ const zh: KanbanMessages = {
     goalAccept: '不经评判直接接受',
     updateWaiting: '上次通知未送达，将再次尝试',
     updateUnknown: '上次通知可能未送达；不会再次发送',
+    diagUnavailable: '现在无法执行',
+    diagChooseAgent: '选择代理',
+    diagCopyFailed: command => `无法复制。命令：${command}`,
     updatesOff: '目前无法发送通知',
     taskDetails: '任务详情',
     closeTask: '关闭任务',
@@ -2195,6 +2210,9 @@ const zhHant: KanbanMessages = {
     goalAccept: '不經評判直接接受',
     updateWaiting: '上次通知未送達，將再次嘗試',
     updateUnknown: '上次通知可能未送達；不會再次傳送',
+    diagUnavailable: '現在無法執行',
+    diagChooseAgent: '選擇代理',
+    diagCopyFailed: command => `無法複製。命令：${command}`,
     updatesOff: '目前無法傳送通知',
     taskDetails: '任務詳情',
     closeTask: '關閉任務',

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from agents.core.paths import data_path
 
-from . import dispatcher, judge, notifier
+from . import diagnostic_actions, dispatcher, judge, notifier
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
@@ -213,7 +213,8 @@ async def _force_review(orch, args, board) -> int | None:
 async def _withdraw(orch, action, args, board) -> None:
     """Take back the questions to the owner that this command answered in another way."""
     controller = _controller(orch)
-    if controller is None or action not in {"request-review", "request-changes", "reopen-review", "complete"}:
+    if controller is None or action not in {
+            "request-review", "request-changes", "reopen-review", "complete", "assign", "reassign"}:
         return
     for tid in getattr(args, "task_ids", None) or [args.task_id]:
         await asyncio.to_thread(controller.withdraw_proposals, tid, board=board)
@@ -352,7 +353,7 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                         await asyncio.to_thread(refuse_unfit_model, *pin)
                     except ValueError as exc:
                         return _refused("local_model_unsafe", f"kanban {action}: {exc}")
-                args._nerva_config = {"kanban": {"failure_limit": dispatcher.failure_limit(orch)}}
+                args._nerva_config = diagnostic_actions.rule_config(orch)
                 args._nerva_profiles = tuple(
                     name for name in (getattr(orch, "agents", {}) or {})
                     if isinstance(name, str) and name
@@ -363,6 +364,7 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     if code == 0 and action == "reassign":
                         args.reclaim = False                    # done, with its fence; the rest is a plain reassign
                         code = int(handlers._HANDLERS[action](args) or 0)
+                        await _withdraw(orch, action, args, board)
                     return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
                 if action == "dispatch":
                     limit = 4 if args.max is None else args.max

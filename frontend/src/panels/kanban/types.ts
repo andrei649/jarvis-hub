@@ -50,12 +50,36 @@ export interface KanbanBoard {
   now: number
 }
 
-/** A structured recovery action attached to a diagnostic. */
+/** The tab of a card that a button opens. */
+export type DiagnosticTab = 'comments' | 'activity' | 'runs'
+
+/** A structured recovery action attached to a diagnostic. From `id` on, the server's word about
+ *  the card as it is now (diagnostic_actions.py). */
 export interface DiagnosticAction {
   kind: string
   label: string
   payload?: Record<string, unknown>
   suggested?: boolean
+  id?: string
+  /** `run`: the hub does it; `open`: the page shows `tab`; `copy`: a command for a terminal. */
+  does?: 'run' | 'open' | 'copy'
+  tab?: DiagnosticTab
+  /** What the owner gives with the press: an agent of `choices`, or a text that starts as `current`. */
+  needs?: 'profile' | 'text'
+  choices?: string[]
+  current?: string
+  enabled?: boolean
+  disabled_reason?: string | null
+}
+
+/** POST /tasks/:id/diagnostic-action — one button, and the card as the page showed it. */
+export interface DiagnosticPress {
+  diagnostic: string
+  action: string
+  state: string
+  profile?: string
+  text?: string
+  reason?: string
 }
 
 /** One active distress signal on a task (kanban_diagnostics.Diagnostic). */
@@ -68,6 +92,8 @@ export interface Diagnostic {
   count: number
   last_seen_at: number
   data: Record<string, unknown>
+  /** The card as it was read; a press sends it back. */
+  state?: string
 }
 
 export interface KanbanRun {

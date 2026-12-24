@@ -34,11 +34,17 @@ from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import MaskedRoute
 
-from . import dispatch_store, judge, notifier, planner, projects, wakes
+from . import diagnostic_actions, dispatch_store, judge, notifier, planner, projects, wakes
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
-from .dispatcher import ReviewHandoff, failure_limit, preview_board, recovery_refusal
+from .dispatcher import (
+    ReviewHandoff,
+    failure_limit,
+    preview_board,
+    recovery_refusal,
+    released_because,
+)
 from .task_creation import create_task as create_scoped_task
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
@@ -178,7 +184,8 @@ def _attachment_view(att):
             ("id", "task_id", "filename", "content_type", "size", "uploaded_by", "stored_path", "created_at")}
 
 
-def _diagnostics(conn, ids: list[str] | None = None):
+def _diagnostics(conn, board: str, ids: list[str] | None = None):
+    """The warnings of the cards that have one, each with what can be pressed as the card is now."""
     if ids is not None and not ids:
         return {}
     if ids is None:
@@ -199,10 +206,14 @@ def _diagnostics(conn, ids: list[str] | None = None):
         return out
     events, runs = by_task("task_events"), by_task("task_runs")
     graph = kb.task_graph_contexts(conn, ids)
-    config = kd.config_from_runtime_config({"kanban": {"failure_limit": failure_limit(get_orch())}})
-    return {r["id"]: [d.to_dict() for d in kd.compute_task_diagnostics(
-        r, events[r["id"]], runs[r["id"]], config=config, graph=graph.get(r["id"]))]
-            for r in tasks}
+    config = kd.config_from_runtime_config(diagnostic_actions.rule_config(get_orch()))
+    live = diagnostic_actions.Board(conn, get_orch(), board)
+    out = {}
+    for r in tasks:
+        found = kd.compute_task_diagnostics(r, events[r["id"]], runs[r["id"]], config=config, graph=graph.get(r["id"]))
+        out[r["id"]] = diagnostic_actions.describe(
+            live, r, events[r["id"]], [d.to_dict() for d in found]) if found else []
+    return out
 
 
 def _warnings_summary(diagnostics: list[dict]):
@@ -263,7 +274,7 @@ def _unavailable(name: str):
 @router.get("/board")
 def get_board(tenant: str | None = None, include_archived: bool = False, board: str | None = None,
               workflow_template_id: str | None = None, current_step_key: str | None = None):
-    with _conn(board) as (_slug, conn):
+    with _conn(board) as (slug, conn):
         tasks = kb.list_tasks(conn, tenant=tenant, include_archived=include_archived,
                               workflow_template_id=workflow_template_id, current_step_key=current_step_key)
         columns = {c: [] for c in COLUMNS}
@@ -281,7 +292,7 @@ def get_board(tenant: str | None = None, include_archived: bool = False, board: 
             p["done"] += row["status"] == "done"
         summaries = kb.latest_summaries(conn, [t.id for t in tasks])
         starts = kb.current_run_started_ats(conn, [t.id for t in tasks])
-        diags = _diagnostics(conn)
+        diags = _diagnostics(conn, slug)
         dates = wakes.dates(conn)
         for task in tasks:
             summary = summaries.get(task.id)
@@ -306,7 +317,7 @@ def get_board(tenant: str | None = None, include_archived: bool = False, board: 
 @router.get("/tasks/{task_id}")
 def get_task(task_id: str, board: str | None = None, run_state_type: str | None = None,
              run_state_name: str | None = None):
-    with _conn(board, read_only=True) as (_slug, conn):
+    with _conn(board, read_only=True) as (slug, conn):
         if (run_state_type is None) != (run_state_name is None) or run_state_type not in (None, "status", "outcome"):
             raise _error(400, "run_state_type and run_state_name must be paired; type is status or outcome")
         task = _task(conn, task_id)
@@ -320,7 +331,7 @@ def get_task(task_id: str, board: str | None = None, run_state_type: str | None 
         view["recoverable_run_id"] = dispatch_store.recoverable_run_id(conn, task)
         view["wake_at"] = wakes.dates(conn, task_id).get(task_id)
         view["goal_verdict"] = judge.last_verdict(conn, task_id) if task.goal_mode else None
-        task_diags = _diagnostics(conn, [task_id]).get(task_id, [])
+        task_diags = _diagnostics(conn, slug, [task_id]).get(task_id, [])
         if task_diags:
             view["diagnostics"] = task_diags
             view["warnings"] = _warnings_summary(task_diags)
@@ -580,8 +591,13 @@ async def update_task(task_id: str, payload: UpdateTaskBody, board: str | None =
         answer = await _hand_in(board, act)
     except judge.NotDone as exc:
         raise _error(409, str(exc)) from exc
-    await _withdraw(board, [task_id], payload.status)
+    await _withdraw(board, [task_id], payload.status or _new_agent(payload))
     return answer
+
+
+def _new_agent(payload: UpdateTaskBody) -> str | None:
+    """Another agent makes the question about the old one's start pointless, like a move does."""
+    return "ready" if payload.assignee is not None else None
 
 
 async def _withdraw(board: str | None, task_ids: list[str], status: str | None = "review") -> None:
@@ -718,7 +734,7 @@ async def bulk_update(payload: BulkTaskBody, board: str | None = None):
             outcome = {"id": task_id, "ok": False, "error": str(exc)}
         answer["results"] = [outcome if row["id"] == task_id else row for row in answer["results"]]
     await _withdraw(board, [row["id"] for row in answer["results"] if row["ok"]],
-                    "archived" if payload.archive else payload.status)
+                    "archived" if payload.archive else payload.status or _new_agent(payload))
     return answer
 
 
@@ -935,8 +951,8 @@ def list_active_workers(board: str | None = None):
 
 @router.get("/diagnostics")
 def list_diagnostics(board: str | None = None, severity: str | None = None):
-    with _conn(board) as (_slug, conn):
-        diagnoses = _diagnostics(conn)
+    with _conn(board) as (slug, conn):
+        diagnoses = _diagnostics(conn, slug)
         result = []
         for task_id, entries in diagnoses.items():
             kept = [d for d in entries if kd.severity_at_or_above(d.get("severity"), severity)]
@@ -1524,8 +1540,116 @@ async def reassign(task_id: str, payload: ReassignBody, board: str | None = None
         _active_guard(conn, task_id)
         if not kb.reassign_task(conn, task_id, payload.profile or None, reclaim_first=False, reason=payload.reason):
             raise _error(409, "reassignment refused")
-        return {"ok": True, "task_id": task_id, "assignee": payload.profile or None,
-                **({"reclaimed_run_id": ended} if ended is not None else {})}
+    await _withdraw(board, [task_id])
+    return {"ok": True, "task_id": task_id, "assignee": payload.profile or None,
+            **({"reclaimed_run_id": ended} if ended is not None else {})}
+
+
+class DiagnosticActionBody(StrictBody):
+    #: The warning, its button and the card as the page showed them: ``kind``, ``id`` and ``state``.
+    diagnostic: str = Field(max_length=64)
+    action: str = Field(max_length=300)
+    state: str = Field(max_length=200)
+    #: What the button asked for (its ``needs``).
+    profile: str | None = Field(default=None, max_length=200)
+    text: str | None = Field(default=None, max_length=diagnostic_actions.MAX_TEXT)
+    #: Why, for the card's history, when a worker is stopped.
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/tasks/{task_id}/diagnostic-action")
+async def press_diagnostic_action(task_id: str, payload: DiagnosticActionBody, board: str | None = None):
+    """Do what one button of a warning says, if the card is still as the owner saw it."""
+    owner = _scope(mutate=True)
+
+    def look():
+        with _conn(board, mutate=True) as (slug, conn):
+            task = _task(conn, task_id)
+            return slug, task, diagnostic_actions.offered(
+                _diagnostics(conn, slug, [task_id])[task_id], refuse=_error,
+                **payload.model_dump(exclude={"reason"}))
+
+    slug, task, action = await asyncio.to_thread(look)
+    step = action["id"].split(":", 1)[0]
+    if step == "reclaim":
+        said = await _press_reclaim(owner, slug, task, payload.reason)
+    elif step == "reassign":
+        answer = await reassign(task_id, ReassignBody(
+            profile=payload.profile, reclaim_first=task.status == "running", expected_run_id=task.current_run_id,
+            reason=payload.reason), slug)
+        ended = answer.get("reclaimed_run_id")
+        said = f"The card now belongs to {payload.profile}." + (f" Run #{ended} was ended." if ended is not None else "")
+    elif step == "dispatch":
+        said = await _press_dispatch(slug, task_id)
+    elif step in {"complete", "to_todo"}:
+        await update_task(task_id, UpdateTaskBody(status="done", summary=payload.text)
+                          if step == "complete" else UpdateTaskBody(status="todo"), slug)
+        said = "The card is done." if step == "complete" else "The card left triage."
+    else:
+        said = await asyncio.to_thread(_press_write, slug, task, action, step, payload)
+        await _withdraw(slug, [task_id])
+
+    def after():
+        with _conn(slug) as (_slug, conn):
+            return kb.get_task(conn, task_id)
+
+    now = await asyncio.to_thread(after)
+    if now is not None and now.status == "blocked":
+        said += " It is still blocked: unblock it to let it go on."
+    return {"ok": True, "said": said, "status": None if now is None else now.status}
+
+
+async def _press_reclaim(owner, slug: str, task, reason: str | None) -> str:
+    run = f"run #{task.current_run_id}"
+    result = await _take_back(owner, slug, task.id, task.current_run_id, reason=reason, stop_active=True)
+    return {
+        "stopped": f"Stopped {run}. What it already did is not undone.",
+        "recovered": f"Released the card from {run}, {released_because(result)}. Check what it left.",
+        "already_recovered": f"The card was taken back from {run} before.",
+        "board_effect_preserved": f"{run.capitalize()} had already recorded its outcome; that is kept.",
+    }[result["status"]]
+
+
+async def _press_dispatch(slug: str, task_id: str) -> str:
+    answer = await _dispatch_adapter().request(Principal(channel="web", admin=True), board=slug, limit=16)
+    if not answer.get("ok"):
+        raise _error(409, f"Nothing was asked: {answer.get('reason') or 'the board refused'}.")
+    if answer["status"] == "busy":
+        raise _error(409, "The board is being looked after right now. Try again in a moment.")
+    mine = next((row for row in answer["queued"] if row["task_id"] == task_id), None)
+    if mine is None:
+        raise _error(409, "This card was not asked for: there was no free place, or it was started too recently.")
+    others = len(answer["queued"]) - 1
+    return (f"It waits for your approval: item {mine['queue_id']} in the approval queue."
+            + (f" So do {others} more of this board." if others else ""))
+
+
+def _press_write(slug: str, task, action: dict, step: str, payload: DiagnosticActionBody) -> str:
+    """The presses that are one write on the board."""
+    with _conn(slug, mutate=True) as (_slug, conn):
+        if step == "unblock":
+            with kb.write_txn(conn):                 # two pages that press at once: the first one does it
+                if (diagnostic_actions.state_now(conn, task.id) != payload.state
+                        or not kb.unblock_task(conn, task.id, allow_nested=True)):
+                    raise _error(409, "The card changed since you opened it, so nothing was done. Refresh it and look again.")
+            kb.recompute_ready(conn)
+            now = kb.get_task(conn, task.id).status
+            return "The card goes on." if now != "todo" else "The card goes on when the cards it waits for are done."
+        if step == "unlink":
+            _step, parent, child = action["id"].split(":")
+            if not kb.unlink_tasks(conn, parent, child):
+                raise _error(409, "These cards are not linked any more.")
+            return f"{child} does not wait for {parent} any more."
+        if step == "correct":
+            try:
+                (text,) = restore_edit((action["current"],), (payload.text,))
+            except MaskedEdit as exc:
+                raise _error(400, str(exc)) from None
+            if not kb.edit_task(conn, task.id, result=text if task.result in (None, action["current"]) else task.result,
+                                summary=text, board=slug):
+                raise _error(409, "Only the summary of a finished card can be corrected.")
+            return "The summary is corrected."
+    raise _error(400, "unknown action")
 
 
 @router.post("/tasks/{task_id}/specify")

@@ -1170,6 +1170,9 @@ The drawer reviews a card (`POST /api/kanban/tasks/{task_id}/review`, 2026-12-24
 accept, and take a card from its worker with a reason. Orchestration saves the default assignee and the orchestrator;
 automatic decomposition stays off and says so.
 
+A warning of a card shows its buttons on the card and in the board's list (`POST
+/api/kanban/tasks/{task_id}/diagnostic-action`, 2026-12-24); the server says which can be pressed now and why not.
+
 The Projects board uses `/api/kanban/*` for task management and worker history.
 Raw worker logs, direct process inspection and termination lack native adapters.
 Governed board intake (`POST /api/autonomy/kanban/dispatch`) has its admin HUD consumer in

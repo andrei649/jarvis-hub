@@ -18,6 +18,7 @@ from pathlib import Path
 from .. import judge, wakes
 from ..cli_parser import build_parser  # noqa: F401  (re-exported: hermes_cli.main, run_slash)
 from ..context import require_context
+from ..diagnostic_actions import on_board
 from ..upstream import kanban_db as kb
 from ..upstream import kanban_db_connect as kbc
 from ..upstream import kanban_db_dispatch as kbd
@@ -317,8 +318,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_diagnostics(diags, indent: str, *, with_kind: bool) -> None:
-    """Shared human rendering for ``show`` and ``diagnostics`` (suggested actions only)."""
+def _print_diagnostics(diags, indent: str, *, with_kind: bool, board: str | None = None) -> None:
+    """Shared human rendering for ``show`` and ``diagnostics``: every way out and its command,
+    the suggested ones first."""
     sev_marker = {"warning": "⚠", "error": "!!", "critical": "!!!"}
     for d in diags:
         head = f"{d.kind}: {d.title}" if with_kind else d.title
@@ -328,9 +330,9 @@ def _print_diagnostics(diags, indent: str, *, with_kind: bool) -> None:
                     for k, v in d.data.items()]
             if bits:
                 print(f"{indent}   data: {' | '.join(bits)}")
-        for a in d.actions:
-            if a.suggested:
-                print(f"{indent}   → {a.label}")
+        for a in sorted(d.actions, key=lambda a: not a.suggested):
+            way = on_board(a.payload["command"], board) if a.payload.get("command") else "on the card's page"
+            print(f"{indent}   {'→' if a.suggested else '·'} {a.label}: {way}")
 
 
 def _print_section(title: str, lines) -> None:
@@ -403,7 +405,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
                                         config=kd.config_from_runtime_config(getattr(args, "_nerva_config", {})))
     if diags:
         print(f"\n  Diagnostics ({len(diags)}):")
-        _print_diagnostics(diags, "    ", with_kind=False)
+        _print_diagnostics(diags, "    ", with_kind=False, board=getattr(args, "board", None))
     if task.started_at:
         field("started", _fmt_ts(task.started_at))
     if task.completed_at:
@@ -560,7 +562,7 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
         m = meta.get(tid, {})
         print(f"  {tid}  {m.get('status') or '?':8s}  @{m.get('assignee') or '(unassigned)':18s}  "
               f"{m.get('title') or '(untitled)'}")
-        _print_diagnostics(dl, "    ", with_kind=True)
+        _print_diagnostics(dl, "    ", with_kind=True, board=getattr(args, "board", None))
         print()
     return 0
 

@@ -96,6 +96,12 @@ def recovery_refusal(result) -> str:
     }.get(reason, "This attempt could not be verified for recovery. Refresh its run history.")
 
 
+def claim_free_at(task, run) -> float:
+    """From when a claim that nothing on this computer vouches for may be released."""
+    return max(task.claim_expires or run.started_at + 3600,
+               (task.last_heartbeat_at or 0) + kb.DEFAULT_CLAIM_TTL_SECONDS)
+
+
 def released_because(result) -> str:
     """How it is known that the worker of a released card is not at work on it."""
     return "whose claim ran out" if result.get("how") == "claim_expired" else "whose worker is gone"
@@ -441,7 +447,7 @@ class KanbanDispatcher:
                 q = queue.get(record["queue_id"]) if record["queue_id"] is not None else None
                 if (q is None or q.status not in {"proposed", "blocked", "deferred"}
                         or q.payload.get("submission_id") != record["id"]
-                        or task is not None and task.status == record["lane"]):
+                        or task is not None and (task.status, task.assignee) == (record["lane"], record["profile"])):
                     continue
                 try:
                     queue.transition(q.id, TaskStatus.REJECTED, decided_by="kanban",
@@ -605,8 +611,7 @@ class KanbanDispatcher:
             started = conn.execute("SELECT worker_started_at FROM task_runs WHERE id=?", (run.id,)).fetchone()[0]
             if kbd._worker_alive(run.worker_pid, started):
                 return _refused("foreign_worker")
-        free_at = max(task.claim_expires or run.started_at + 3600,
-                      (task.last_heartbeat_at or 0) + kb.DEFAULT_CLAIM_TTL_SECONDS)
+        free_at = claim_free_at(task, run)
         if time.time() < free_at:
             return {**_refused("unverifiable_attempt"), "free_at": free_at}
         q = queue.get(record["queue_id"]) if record is not None and record["queue_id"] is not None else None

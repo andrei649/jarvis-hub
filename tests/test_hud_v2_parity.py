@@ -827,6 +827,9 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
     # The review URL is written out in the transport, so the literal matcher sees it.
     assert _has_caller("/api/kanban/tasks/{task_id}/review", transport)
     assert re.search(r"\breviewTask\(", drawer)
+    # H471: the buttons of a warning, on the card and in the board's list.
+    assert _has_caller("/api/kanban/tasks/{task_id}/diagnostic-action", transport)
+    assert re.search(r"\bpressDiagnosticAction\(", drawer) and re.search(r"\bpressDiagnosticAction\(", view)
     routes = set(_snapshot_routes())
     blob = _client_blob()
     for path, (expression, function, consumer) in KANBAN_HTTP_CONSUMERS.items():

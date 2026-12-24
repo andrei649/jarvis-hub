@@ -4,10 +4,11 @@ import { fetchWorkshopContext, projectLink, WorkshopProjects } from '../../works
 import { showDateTime } from '../../clock';
 import * as api from './api';
 import { ago, shortId } from './board';
+import { Diagnostics } from './diagnostics';
 import { columnLabel, useKanban } from './i18n';
 import {
-  SEVERITY_TONE,
-  type DiagnosticAction,
+  type DiagnosticPress,
+  type DiagnosticTab,
   type HomeChannelsResponse,
   type KanbanAssignee,
   type KanbanAttachment,
@@ -24,7 +25,7 @@ import {
 } from './types';
 import { errText, isLockedTarget } from './KanbanView';
 
-type Tab = 'comments' | 'activity' | 'runs';
+type Tab = DiagnosticTab;
 function runState(value: string): string {
   return ({ nerva_worker_interrupted: 'Interrupted', nerva_worker_failed: 'Failed', gave_up: 'Stopped after repeated failures', completed: 'Completed' } as Record<string, string>)[value] || value.replace(/_/g, ' ');
 }
@@ -150,6 +151,8 @@ type DrawerProps = {
   onRefreshModelOptions?: () => Promise<void> | void;
   onOpen: (id: string) => void; onClose: () => void; onChanged: () => Promise<unknown> | void;
   onDiscussResult?: (ref: { board: string; taskId: string }) => void;
+  /** The part of the card to show first. */
+  initialTab?: DiagnosticTab;
 };
 export function TaskDrawer(props: DrawerProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -161,13 +164,13 @@ export function TaskDrawer(props: DrawerProps) {
 }
 function TaskDetails({
   slug, id, columns, profiles, knownAssignees = [], allTasks = [], modelOptions = null, modelOptionsError = '',
-  onRefreshModelOptions, onOpen, onClose, onChanged, onDiscussResult, comment, updateDraft,
+  onRefreshModelOptions, onOpen, onClose, onChanged, onDiscussResult, initialTab, comment, updateDraft,
 }: DrawerProps & { comment:string; updateDraft: (change: (previous: string) => string) => void }) {
   const k = useKanban();
   const discussLabel = k.ui.discussInChat;
   const [detail, setDetail] = useState<KanbanTaskDetail | null>(null);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>('comments'); const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<Tab>(initialTab || 'comments'); const [busy, setBusy] = useState(false);
   const [reviewedEventId, setReviewedEventId] = useState<number | null>(null);
   const [staleResume, setStaleResume] = useState(false);
   const [editBody, setEditBody] = useState(false); const [bodyDraft, setBodyDraft] = useState('');
@@ -187,7 +190,10 @@ function TaskDetails({
   const [channelsNote, setChannelsNote] = useState('');
   const [channelPlatform, setChannelPlatform] = useState('telegram');
   const serial = useRef(0);
-  const initialTabSet = useRef(false);
+  const initialTabSet = useRef(Boolean(initialTab));
+  const [focusTab, setFocusTab] = useState(Boolean(initialTab));
+  const commentBox = useRef<HTMLTextAreaElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
   const load = async () => {
     const request = ++serial.current; setLoading(true);
     try {
@@ -369,18 +375,23 @@ function TaskDetails({
           : 'Worker history refreshed.');
       });
   };
-  const handleDiagnosticAction = (action: DiagnosticAction) => {
-    if (action.kind === 'reclaim') {
-      recover();
-    } else if (action.kind === 'reassign') {
-      submitReassign(reassignTarget, action.payload?.reclaim_first && activeRun ? Number(activeRun.id) : undefined);
-    } else if (action.kind === 'unblock') {
-      void patch({ status: 'ready' });
-    } else if (action.kind === 'cli_hint' && typeof action.payload?.command === 'string') {
-      void navigator.clipboard?.writeText(action.payload.command);
-      setNotice(k.commandCopied);
-    }
+  /** One button of a warning. The card is read again also after a refusal: that is what the refusal is about. */
+  const pressDiagnostic = async (press: DiagnosticPress): Promise<boolean> => {
+    setBusy(true); setError(''); setNotice('');
+    let said = '', refused = '';
+    try { said = (await api.pressDiagnosticAction(slug, id, { ...press, ...(workerReason.trim() ? { reason: workerReason.trim() } : {}) })).said; }
+    catch (e) { refused = errText(e); }
+    await Promise.all([load(), Promise.resolve(onChanged())]).catch(() => undefined);
+    if (refused) setError(refused); else setNotice(said);
+    setBusy(false);
+    return !refused;
   };
+  const openTab = (next: Tab) => { setTab(next); setFocusTab(true); };
+  useEffect(() => {
+    if (!focusTab || !detail) return;
+    (tab === 'comments' ? commentBox.current : tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]'))?.focus();
+    setFocusTab(false);
+  }, [focusTab, tab, detail]);
   const submitLink = (e: FormEvent) => {
     e.preventDefault();
     const other = linkTarget.trim();
@@ -439,10 +450,8 @@ function TaskDetails({
       <main className="kb-drawer-main">
         {task.status === 'ready' && !task.assignee && <div className="kb-alert">{k.ui.readyUnassignedBanner}</div>}
         {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">{k.ui.decisionNeededBanner}</div>}
-        {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
-          const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && (!a.payload?.reclaim_first || (Boolean(activeRun) && reassignTarget !== (task.assignee || '')))) || a.kind === 'unblock' || a.kind === 'cli_hint';
-          return <button key={j} type="button" disabled={busy || !supported} onClick={() => handleDiagnosticAction(a)}>{supported ? a.label : `${a.label} · unavailable`}</button>;
-        })}</div></article>)}</Section>}
+        {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>
+          <Diagnostics items={task.diagnostics} busy={busy} onPress={pressDiagnostic} onOpen={openTab} onSay={setNotice} /></Section>}
         <Section title={k.description}>{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label={k.editDescription} value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>{k.cancel}</button><button type="submit" disabled={busy}>{k.ui.saveDescription}</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">{k.ui.noDescriptionShort}</span>}</div><button type="button" onClick={() => setEditBody(true)}>{k.editDescription}</button></>}</Section>
         {task.result && <Section title={k.result}><Markdown text={task.result} className="md kb-markdown" /></Section>}
         {task.latest_summary && <Section title={k.latestSummary}><Markdown text={task.latest_summary} className="md kb-markdown" /></Section>}
@@ -463,10 +472,10 @@ function TaskDetails({
             </article>;
           })}
         </div></Section>}
-        <Section title={k.ui.activitySection}><div className="kb-tabs" role="tablist">{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? k.ui.workerHistoryTab : x === 'activity' ? k.ui.activityTab : k.ui.commentsTab}</button>)}</div>
+        <Section title={k.ui.activitySection}><div className="kb-tabs" role="tablist" ref={tabs}>{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? k.ui.workerHistoryTab : x === 'activity' ? k.ui.activityTab : k.ui.commentsTab}</button>)}</div>
           {tab === 'comments' && <><div className="kb-feed">{detail.comments.map(c => <article key={c.id}><strong>{c.author}</strong> <time>{ago(c.created_at)}</time><Markdown text={c.body} className="md kb-markdown" /></article>)}</div>
             <form onSubmit={postComment}>
-              <label>{k.comment}<textarea value={comment} onChange={e => {
+              <label>{k.comment}<textarea ref={commentBox} value={comment} onChange={e => {
                 const value = e.target.value;
                 if (!value.trim()) setReviewedEventId(null);
                 else if (!comment.trim() && resumeContextReady) setReviewedEventId(latestEventId);

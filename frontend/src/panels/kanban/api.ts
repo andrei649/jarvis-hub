@@ -10,6 +10,7 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  DiagnosticPress,
   HomeChannelsResponse,
   KanbanAssignee,
   KanbanBoard,
@@ -87,6 +88,7 @@ export const removeLink = (slug: string, parent_id: string, child_id: string) =>
 export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; expected_run_id?: number; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null; reclaimed_run_id?: number}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
 export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPost<ReviewAnswer>(`/api/kanban/tasks/${encodeURIComponent(id)}/review${boardQuery(slug)}`, step, { admin: true });
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
+export const pressDiagnosticAction = (slug: string, id: string, press: DiagnosticPress) => apiPost<{ok: boolean; said: string; status: string | null}>(`/api/kanban/tasks/${encodeURIComponent(id)}/diagnostic-action${boardQuery(slug)}`, press, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
 export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });
 export const estimateDraft = (title: string, body?: string) => apiPost<TaskEstimate>(root + '/estimate', { title, ...(body ? { body } : {}) }, { admin: true });

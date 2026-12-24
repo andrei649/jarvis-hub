@@ -187,5 +187,5 @@ async def test_kanban_cli_help_and_diagnostics_emit_nerva_commands(tmp_path):
         for a in d.actions
         if a.kind == "cli_hint"
     ]
-    assert "nerva kanban diagnostics" in commands
+    assert "nerva kanban dispatch" in commands
     assert all("hermes kanban" not in cmd for cmd in commands)

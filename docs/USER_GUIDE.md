@@ -604,6 +604,27 @@ setting `llm.kanban_failure_limit` (1 to 20), for one card with `--max-retries` 
 one round with `nerva kanban dispatch --failure-limit N`. Unblock the card to let it try again, or give it
 to another agent; the count starts from zero. Stopping Nerva or terminating a run is not counted.
 
+**What is wrong and what to press.** A card in trouble shows a warning at the top of its page, and **Stats &
+diagnostics** above the board lists all of them. Each warning has its buttons, the suggested one first:
+
+- *It stopped after failures*, *it waits in Blocked for a day*: **Let it try again** or **Let it go on**, answer it
+  with a comment, or give it to another agent (you choose which one).
+- *Its worker claimed cards that do not exist*: stop that run and take the card back, or stop it and give the card
+  to another agent.
+- *It is ready and nobody started it*: ask to start the ready cards of the board. You still approve each start. If it
+  cannot be asked for, the button is off and says why: the board is paused, dispatch is off, there is no free
+  place or no agent of that name, or the start already waits for your approval.
+- *It waits for a review and holds up the cards after it*: say what was done and complete it, or unlink the two
+  cards. *It runs before a card it depends on is done*: unlink them.
+- *Its summary names a card that does not exist*: correct the summary.
+- *It is in triage and this hub has no local model to plan it*: move it on yourself.
+
+A press is only done if the card still has the status, the run and the history you saw. If something other than a
+comment happened to it in the meantime, nothing is done and the page shows the card as it is now. The warnings are worked out anew each time and go away when the trouble does. `nerva
+kanban diagnostics` (or `/kanban diagnostics`) prints them with the command for each way out; moving a card out of triage is only on its page. When a
+card counts as stuck is up to you: `llm.kanban_diag_blocked_hours` (24), `llm.kanban_diag_ready_minutes` (30) and
+`llm.kanban_diag_block_cycles` (3, in a day).
+
 ## 9. Upgrading
 
 See [UPGRADE.md](UPGRADE.md) (Windows `UPDATE.bat`, or `git pull` + `./install.sh
