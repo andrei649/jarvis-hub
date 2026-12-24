@@ -162,11 +162,17 @@ class MCPModelBridge:
                     check(KIND_MCP, server or name)
                 except CredentialNotShared as exc:
                     raise MCPBridgeError(exc.reason) from None
+            from agents.core.approval_outcomes import approved_conversation
+
+            extra: dict[str, Any] = {}
             if expected_digest is not None:
-                result = await manager.call_tool(name, args,
-                                                 expected_definition_digest=expected_digest)
-            else:
-                result = await manager.call_tool(name, args)
+                extra["expected_definition_digest"] = expected_digest
+            asked = approved_conversation()
+            if asked is not None:
+                # H554: the owner's consent and the spend ceiling are per conversation, and an
+                # approved card runs outside the one that asked for it.
+                extra["session_id"], extra["session_instance"] = asked
+            result = await manager.call_tool(name, args, **extra)
             if result is None or result == {}:
                 # ``{}`` is what a server that is not connected, timed out or closed its
                 # pipe answers — no tool result, so the model reads a tool_error rather

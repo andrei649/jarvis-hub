@@ -65,14 +65,14 @@ longer runs.
 python -m pytest tests/test_h554_mcp_outbound_gate.py tests/test_h555_mcp_guard.py -q -p no:cacheprovider
 ```
 
-For the process-level proof, run this optional suite with a separate SDK
-interpreter. Nerva's runtime dependencies do not change.
+The CI job `mcp-independent-peer` runs the process-level proof. To run it
+yourself, use a separate SDK interpreter. Nerva's runtime dependencies do not change.
 
 ```powershell
 $scratch = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 py -3.12 -m venv (Join-Path $scratch 'sdk-venv')
 $sdkPython = Join-Path $scratch 'sdk-venv/Scripts/python.exe'
-& $sdkPython -m pip install 'mcp==1.22.0'
+& $sdkPython -m pip install --require-hashes -r tests/fixtures/mcp_sdk_peer/requirements.lock
 $env:NERVA_MCP_SDK_PYTHON = $sdkPython
 $env:JARVIS_HOME = Join-Path $scratch 'nerva-home'
 $env:JARVIS_USER_HOME = Join-Path $scratch 'user-home'
@@ -83,7 +83,7 @@ $env:PYTHON_DOTENV_DISABLED = '1'
 python -m pytest tests/test_h555_independent_catalog.py -q -p no:cacheprovider
 ```
 
-Without `NERVA_MCP_SDK_PYTHON`, pytest skips these optional process-level
+Without `NERVA_MCP_SDK_PYTHON`, pytest skips these process-level
 checks. They do not prove protection against a hostile same-user process,
 Streamable HTTP behavior, or every possible form of prompt injection. The
 scanner's individual patterns and the admin catalog installation path have

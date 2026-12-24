@@ -546,7 +546,8 @@ class ToolRPCServer:
     def __init__(self, secret_broker=None, enqueue: Optional[Callable] = None,
                  audit=None, agent: str = "jarvis", kernel=None,
                  execution_context_check: Optional[Callable] = None,
-                 file_origin_lookup: Optional[Callable] = None) -> None:
+                 file_origin_lookup: Optional[Callable] = None,
+                 conversation_lookup: Optional[Callable] = None) -> None:
         self._tools: dict[str, dict] = {}
         # H399 — the registrar's word on whether calls to a tool may overlap other
         # calls of the same model step. Kept beside the spec, not in it: the spec is
@@ -569,6 +570,8 @@ class ToolRPCServer:
         self._kernel = kernel   # ORIZONT-24 K1 wave-3: bound kernel.authorize (default-off)
         self._execution_context_check = execution_context_check
         self._file_origin_lookup = file_origin_lookup
+        # H554: task -> the conversation an approved MCP call's consent and spend count for.
+        self._conversation_lookup = conversation_lookup
         # H297: sync handlers run on this server's own bounded pool (created on the
         # first sync call); `_sync_slots` counts threads still running, including a
         # call whose caller timed out or was cancelled, and `_sync_threads` keeps each
@@ -1338,15 +1341,26 @@ class ToolRPCServer:
                     "detail": denied,
                 }
         try:
+            from .approval_outcomes import approved_conversation_scope
             from .turn_outcome import file_execution_scope
 
+            conversation = None
+            if spec.get("capability_id") == f"tool:mcp.{name}":
+                # A card no conversation asked for counts for none, whatever the worker runs in.
+                conversation = ("", "")
+                try:
+                    if callable(self._conversation_lookup):
+                        conversation = self._conversation_lookup(task) or conversation
+                except Exception:
+                    # Without its conversation a call has no conversation's consent.
+                    logger.warning("conversation of an approved call unavailable", exc_info=True)
             origin = None
             if name in {'file_write', 'file_patch', 'file_delete'} and callable(self._file_origin_lookup):
                 try:
                     origin = self._file_origin_lookup(task)
                 except Exception:
                     logger.warning('file origin lookup unavailable', exc_info=True)
-            with file_execution_scope(origin):
+            with file_execution_scope(origin), approved_conversation_scope(conversation):
                 result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             record_tool_refused()

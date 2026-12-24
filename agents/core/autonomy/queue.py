@@ -2912,6 +2912,33 @@ class TaskQueue:
         with self._lock:
             return self._file_execution_origin_locked(task)
 
+    def execution_conversation(self, task: Task) -> tuple[str, str] | None:
+        """``(session_id, session_instance)`` of the chat turn that queued a running task.
+
+        Read from the signed record made when the card was queued, never from the payload.
+        It says whose conversation a call counts for; it is not an approval.
+        """
+        if not isinstance(task, Task):
+            return None
+        try:
+            with self._lock:
+                row = self._conn.execute('''SELECT t.*,a.origin_id,a.tool,a.intent_sha256,a.h396_signature,
+                    o.session_id,o.session_instance FROM tasks t
+                    JOIN chat_approval_tasks a ON a.task_id=t.id AND a.task_birth=t.created_at AND a.ready=1
+                    JOIN chat_approval_origins o ON o.origin_id=a.origin_id
+                    WHERE t.id=? AND t.status='running' ''', (task.id,)).fetchone()
+            if row is None or row['created_at'] != task.created_at or row['kind'] != task.kind:
+                return None
+            # An edited card still belongs to the turn that asked, so the stored intent is
+            # checked against its signature and not against today's arguments.
+            if not self._mediation_signer.verify(
+                    self._tool_origin_message(task, row['origin_id'], row['tool'], row['intent_sha256']),
+                    row['h396_signature']):
+                return None
+            return row['session_id'], row['session_instance']
+        except (sqlite3.Error, TypeError, ValueError, KeyError):
+            return None
+
     def record_file_mutation_outcome(self, task: Task, origin_id: str, attempt_id: str,
                                      target_sha256: str, operation: str, outcome: str) -> bool:
         """Append one exact physical attempt; duplicate/forged lineage is inert."""
@@ -3279,6 +3306,13 @@ class TaskQueue:
                 'state': task.status if task is not None else 'lost',
                 'outcome': states[task.status] if task is not None else 'lost'}
         if task is not None:
+            if (item['outcome'] == 'completed' and isinstance(task.result, dict)
+                    and task.result.get('status') == 'failed'):
+                # H554: the worker settled the row, and the tool or a gate in front of it
+                # refused the call. The next turn must not read that as done, nor an external
+                # write whose reply was lost as something that did not happen.
+                lost = str(task.result.get('error')).startswith('MCPBridgeError: mcp_write_outcome_unknown')
+                item['outcome'] = 'outcome_unknown' if lost else 'execution_failed'
             deadline = normalize_approval_deadline(task.approval_deadline_at)
             expired_at = normalize_approval_deadline(task.expired_at)
             if deadline is not None:

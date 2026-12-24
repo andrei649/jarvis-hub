@@ -162,6 +162,24 @@ def tool_approval_scope(tool: str | None):
         _TOOL.reset(token)
 
 
+# H554: an approved card runs outside any turn. This names the conversation that queued it.
+_APPROVED_FOR: ContextVar[tuple[str, str] | None] = ContextVar('approved_call_conversation', default=None)
+
+
+@contextmanager
+def approved_conversation_scope(conversation: tuple[str, str] | None):
+    token = _APPROVED_FOR.set(conversation)
+    try:
+        yield
+    finally:
+        _APPROVED_FOR.reset(token)
+
+
+def approved_conversation() -> tuple[str, str] | None:
+    """``(session_id, session_instance)`` behind the approved call that is running, or None."""
+    return _APPROVED_FOR.get()
+
+
 def current_tool_approval() -> ToolApprovalContext | None:
     producer = _TOOL.get()
     return (producer if isinstance(producer, ToolApprovalContext) and not producer.lifetime.closed

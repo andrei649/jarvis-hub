@@ -1175,13 +1175,25 @@ async def admin_mcp_grant_consent(name: str, body: MCPConsentGrantBody):
     if name not in orch.mcp.servers:
         return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
     srv = orch.mcp.servers[name]
+    instance = body.session_instance or None
+    checkpoints = getattr(orch, "checkpoints", None)
+    if body.session_id and instance is None and checkpoints is not None:
+        # Tied to this conversation as it is now: one started later under the same id is another.
+        from agents.core.session_continuation import current_instance
+
+        instance = current_instance(checkpoints, body.session_id)
+        if instance is None:
+            return JSONResponse(
+                {"error": "session_not_found", "server": name,
+                 "message": f"No conversation has the id '{body.session_id}', so nothing was allowed."},
+                status_code=404)
     try:
         return srv.grant_consent(
             body.tool.strip(),
             duration=body.duration,
             expected_definition_digest=body.definition_digest,
             session_id=body.session_id,
-            session_instance=body.session_instance,
+            session_instance=instance,
         )
     except ValueError as exc:
         status = 409 if str(exc) in {"definition_changed", "unlisted_tool"} else 400

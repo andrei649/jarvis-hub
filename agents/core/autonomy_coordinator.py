@@ -1009,6 +1009,17 @@ class AutonomyCoordinator:
         call_kernel = action_kernel
         if action_kernel is not None and action_kernel == getattr(worker, "kernel_gate", None):
             call_kernel = getattr(worker, "kernel_admission", action_kernel)
+        def _conversation_lookup(task):
+            from .session_continuation import current_instance
+
+            queue = getattr(self._orch, 'autonomy_queue', None)
+            asked = queue.execution_conversation(task) if queue is not None else None
+            if asked is None:
+                return None
+            session, instance = asked
+            # A conversation that ended since keeps its spend, and its consent is over.
+            live = current_instance(getattr(self._orch, 'checkpoints', None), session) == instance
+            return session, instance if live else ''
         server = ToolRPCServer(
             secret_broker=getattr(self._orch, "secret_broker", None),
             enqueue=self._governed_enqueue,
@@ -1016,6 +1027,7 @@ class AutonomyCoordinator:
             kernel=call_kernel,
             execution_context_check=_approved_execution_context,
             file_origin_lookup=_file_origin_lookup,
+            conversation_lookup=_conversation_lookup,
         )
         from .channels.pending_input_runtime import register_clarify_tool
 

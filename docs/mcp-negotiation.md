@@ -72,5 +72,5 @@ HTTP clients must read the tool's `definition_digest` from the owner-only
 tool name in `POST /api/admin/mcp/{name}/consent`. Older callers that omit it
 receive HTTP 422. A changed or removed definition returns HTTP 409. Fetch the
 listing and ask for review again. Never retry a grant automatically with a new
-digest. This check covers the listed description, schema and annotations.
+digest. A `session_id` that no conversation has returns HTTP 404. This check covers the listed description, schema and annotations.
 Operators still need to trust the server implementation.

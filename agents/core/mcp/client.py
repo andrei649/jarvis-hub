@@ -2053,13 +2053,15 @@ class MCPServer:
         with self._consent_lock:
             if key in self._session_grants:
                 return None
-            remaining = self._once_grants.get(key, 0)
-            if remaining > 0:
-                if remaining == 1:
-                    self._once_grants.pop(key, None)
-                else:
-                    self._once_grants[key] = remaining - 1
-                return None
+            # "Allow once" given without naming a conversation covers one call from any of them.
+            for once in (key, ("", "", listed.name)):
+                remaining = self._once_grants.get(once, 0)
+                if remaining > 0:
+                    if remaining == 1:
+                        self._once_grants.pop(once, None)
+                    else:
+                        self._once_grants[once] = remaining - 1
+                    return None
         self.record_audit_event(listed.name, "consent_denied", "reason=consent_required")
         return {
             "error": "consent_required",
