@@ -78,13 +78,18 @@ class Telegram:
 
     def __init__(self):
         self.calls, self.updates, self.files, self.answers = [], [], {}, {}
+        self.sizes = {}         # what getFile says a file weighs, when it says so
         self.changed = threading.Condition()
 
     async def __call__(self, request):
         if request.url.path.startswith("/file/"):
             with self.changed:
                 self.calls.append(("download", {}, {}))
-            return httpx.Response(200, content=self.files[request.url.path.rsplit("/", 1)[1]])
+            body = self.files.get(request.url.path.rsplit("/", 1)[1])
+            if body is None:
+                return httpx.Response(404)
+            # a body that is a stream is read as slowly, and only as far, as the adapter reads it
+            return httpx.Response(200, **{"content" if isinstance(body, bytes) else "stream": body})
         method, result = request.url.path.rsplit("/", 1)[1], True
         if method == "getMe":
             result = {"id": 999, "is_bot": True, "username": "nerva_bot"}
@@ -98,6 +103,8 @@ class Telegram:
             with self.changed:
                 self.calls.append((method, dict(request.url.params), {}))
             result = {"file_path": "voice/" + request.url.params["file_id"]}
+            if request.url.params["file_id"] in self.sizes:
+                result["file_size"] = self.sizes[request.url.params["file_id"]]
         elif method != "setMyCommands":
             multipart = "multipart" in request.headers.get("content-type", "")
             fields, files = _form(request) if multipart else (json.loads(request.content or b"{}"), {})
@@ -111,17 +118,17 @@ class Telegram:
                 result = {"message_id": fields.get("message_id") or len(self.calls)}
         return httpx.Response(200, json={"ok": True, "result": result})
 
-    def _arrives(self, message: dict, sender: int) -> int:
+    def _arrives(self, message: dict, sender: int, *, as_: str = "message") -> int:
         number = next(_updates)
-        self.updates.append({"update_id": number, "message": {
+        self.updates.append({"update_id": number, as_: {
             "message_id": number, "date": int(time.time()), "from": {"id": sender},
             "chat": {"id": sender, "type": "private"}, **message}})
         return len(self.calls)
 
-    def send(self, message: dict, done, *, sender: int = OWNER, wait: float = 20.0) -> list:
+    def send(self, message: dict, done, *, sender: int = OWNER, wait: float = 20.0, as_: str = "message") -> list:
         """*message* reaches the bot; every call it made until *done* says the answer is complete."""
         with self.changed:
-            before = self._arrives(message, sender)
+            before = self._arrives(message, sender, as_=as_)
             assert self.changed.wait_for(lambda: done(self.calls[before:]), wait), self.calls[before:]
             return self.calls[before:]
 

@@ -39,6 +39,17 @@ def current_max_voice_seconds() -> int:
     return value if voice_configuration_problem(value) is None else DEFAULT_VOICE_SECONDS
 
 
+class MediaTooLarge(Exception):
+    """A file is over the owner's limit. Its bytes were not fetched, or not to the end."""
+
+
+def too_large_note(limit: int | None = None) -> str:
+    """The clause that tells the sender the size is the reason, and what the limit is."""
+    cap = current_max_bytes() if limit is None else limit
+    size = f"{cap / (1 << 20):.3g} MB" if cap >= 1 << 20 else f"{cap / 1024:.3g} KB"
+    return f"it is larger than the {size} this hub fetches from Telegram"
+
+
 def current_max_bytes() -> int:
     """Live effective cap, falling back to the bounded 8 MiB default on bad storage."""
     from agents.core import settings_db

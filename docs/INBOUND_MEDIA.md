@@ -8,12 +8,14 @@ bytes, default 8,388,608 (8 MiB). Changes apply to subsequent reads without
 restarting the adapters. Zero does not disable the bound; invalid writes are
 rejected. An unreadable or malformed stored value uses the 8 MiB default.
 
-Telegram image, voice, and supported document downloads stop when their actual received bytes cross
-the limit, regardless of the sender's declared size. The local vision and speech
-readers check again before inference or extraction. Telegram documents use the
+A Telegram file whose message, or Telegram itself, already says it is over the limit is not
+downloaded. Every other download stops when its actual received bytes cross the limit, regardless of
+the sender's declared size. Either way the sender is told the limit, and nothing is read. The local
+vision and speech readers check again before inference or extraction. Telegram documents use the
 Workspace's bounded parser for PDF, DOCX, XLSX, CSV, plain text, and Markdown;
 the file extension selects a parser only after the file's bytes match that type.
-Extracted text is capped at 8,000 characters and fenced as untrusted sender data.
+Extracted text is capped at 8,000 characters and fenced as untrusted sender data. For a longer
+document the chat is told that only the beginning is being answered.
 Unsupported or unreadable documents receive a plain refusal, without pretending
 the file was read. The adapter checks sender pairing before fetching any readable
 photo, voice note, or document. An unpaired sender's file is held exactly like a text
@@ -30,11 +32,28 @@ only in a bounded in-memory cache keyed by Telegram's stable file identity and
 the current local reader configuration. Each reuse rechecks sender admission,
 vision policy, and the current byte limit; failed captions are never cached.
 
+## What is read, and how
+
+| Sent on Telegram | Read by | What the model gets |
+|---|---|---|
+| Photo, static sticker | the local vision model | a fenced description |
+| Video, video note, GIF | the local vision model on up to three still frames taken across its length, and the local speech engine on the first three minutes of its sound; needs ffmpeg | a fenced description, with how many frames it rests on and whether the sound was heard |
+| Voice note | the local speech engine | the sender's words, as if typed |
+| Audio file | the local speech engine, within the length limit below | a fenced transcript, because a file is not the sender speaking |
+| PDF, DOCX, XLSX, PPTX, CSV, text, Markdown | the document parser | fenced text |
+| Location or venue, only from the owner in the private chat | nothing to download | the position rounded to three decimals (about 100 m), with the venue's name and address, fenced |
+
+The files are read on this machine, and only by a vision model on a loopback address. What is read
+from them is part of the message, so it goes to the model that answers the chat, a cloud one
+included, exactly like typed words, and it stays in the conversation. That holds for the rounded
+position too. A live location is one message: Nerva reads where it started and does not follow it.
+Contacts are acknowledged, not read.
+
 ## Incoming voice notes
 
 A voice note from a paired sender is transcribed on this machine and answered like a typed
 message. `channels.max_inbound_voice_seconds` (1 through 14,400, default 1,800) limits how long
-one may play. A note whose message already states a longer time is refused before it is
+one, or an audio file, may play. A note whose message already states a longer time is refused before it is
 downloaded. The length in the file itself is checked too, before the speech engine runs, so a
 wrong statement does not help. The refusal names both lengths. Some files do not state their
 length; those are transcribed, and only the byte limit applies. With `voice.stt_echo_transcripts`

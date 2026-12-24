@@ -34,6 +34,7 @@ from agents.core.action_origin import (
 )
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.inbound_media import classify
+from agents.core.channels.media_limits import MediaTooLarge
 from agents.core.channels.media_reader import (
     DESCRIBE_PROMPT,
     DESCRIBE_SYSTEM,
@@ -630,7 +631,8 @@ async def test_the_cap_is_enforced_against_the_stream_not_the_declared_size():
     """A message claiming 1 KB must not be able to spend the host's memory."""
     ch = TelegramChannel(token="t")
     ch.client = _Client(chunks=(b"x" * 400, b"x" * 400, b"x" * 400))
-    assert await ch._download_file("fid", 512) == b""
+    with pytest.raises(MediaTooLarge):
+        await ch._download_file("fid", 512)
 
 
 @pytest.mark.asyncio

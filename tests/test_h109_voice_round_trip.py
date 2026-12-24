@@ -137,10 +137,10 @@ def test_with_no_voice_to_speak_with_the_words_still_arrive(hub, speech):
 def test_a_note_longer_than_the_owners_limit_is_refused_with_both_lengths(hub, speech, says, plays, fetched):
     settings_db.put_category("channels", {"max_inbound_voice_seconds": 60})
     try:
-        calls = note(hub, ogg_opus(plays), lambda c: "listen to notes" in words(c), says=says)
+        calls = note(hub, ogg_opus(plays), lambda c: "listen to recordings" in words(c), says=says)
     finally:
         settings_db.put_category("channels", {"max_inbound_voice_seconds": 1800})
-    assert "it plays for 1:01, and I listen to notes of up to 1:00." in words(calls)
+    assert "it plays for 1:01, and I listen to recordings of up to 1:00." in words(calls)
     assert ("download" in methods(calls)) is fetched and speech.listened == []
 
 

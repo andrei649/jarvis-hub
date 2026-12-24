@@ -163,6 +163,24 @@ Record: date, revision, yes or no for steps 6, 8 and 9. Never the token.
 
 Unblocks: the Telegram row and the checks P16, P17, P18, P20, P22 and P25 below.
 
+<a id="step-telegram-media"></a>
+### Telegram pictures - Nerva answers about a photo and a video you send it
+
+About 10 minutes, after the [Telegram step](#step-telegram). Why this is yours: it needs your bot, your phone and a vision model on your graphics card. The repository's tests use a stand-in for Telegram and for the vision model.
+
+1. Load a vision model in LM Studio and start the hub with its name, as in step 4 of [Your own model](#step-local-model). `ffmpeg -version` must print a version, because videos need it.
+2. Send the bot a photo of something ordinary with the question `what is this?`.
+3. Send a video of about 20 seconds that shows one thing at the start and another at the end, with the question `what happens here?`.
+4. In **Console**, **Settings**, group **Channels**, set **Maximum incoming attachment bytes** to `10000`, and send the photo again. Then set it back to `8388608`.
+
+It worked if the answer to step 2 names the thing, the answer to step 3 mentions both the start and the end, and step 4 answers that the photo is larger than the 9.77 KB this hub fetches.
+
+If the bot says that no local vision model is configured, the hub was started without the two lines of step 1. Any other reason is written in its answer.
+
+Record: date, revision, name of the vision model, and yes or no for steps 2, 3 and 4. Never the photo or the answer.
+
+Unblocks: the live half of H108.
+
 <a id="step-nws-21"></a>
 ### NWS-21 - the pilot can be installed at a company from a version you approved
 

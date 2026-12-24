@@ -21,10 +21,13 @@ Three rules shape everything here:
   reported otherwise would be the exact dishonesty the approval surfaces exist
   to prevent. Photos are in it because :mod:`media_reader` reads them over a
   proven-local vision model, and voice notes because :mod:`inbound_voice`
-  transcribes them on the host's own speech engine. Documents with a supported
-  extension have a bounded extractor whose magic-byte check decides whether one
-  file can be read. Static WebP stickers may be captioned locally; animated
-  stickers and video still get the honest unsupported line.
+  transcribes them on the host's own speech engine, which also reads audio
+  files. Documents with a supported extension have a bounded extractor whose
+  magic-byte check decides whether one file can be read. Static WebP stickers may
+  be captioned locally; videos, video notes and GIFs go through
+  :mod:`inbound_video`. A location carries its position in the message
+  (:mod:`inbound_place`). Animated stickers and contacts still get the honest
+  unsupported line.
   *Readable* remains a statement about the pipeline, never about one message:
   a photo is readable here and can still fail to be read (no local model
   configured, download refused), which is why :func:`describe` takes a ``note``.
@@ -39,7 +42,9 @@ Pure and offline-testable: no network, no filesystem, no Telegram client.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from .inbound_place import place_of
 
 KIND_PHOTO = "photo"
 KIND_VOICE = "voice"
@@ -71,7 +76,11 @@ FILE_KINDS: frozenset[str] = frozenset(_FIELD_ORDER) - {KIND_LOCATION, KIND_CONT
 #: correct once that kind's reading path exists.
 READABLE_KINDS: frozenset[str] = frozenset({
     KIND_PHOTO, KIND_VOICE, KIND_DOCUMENT, KIND_STICKER, KIND_VIDEO,
+    KIND_AUDIO, KIND_VIDEO_NOTE, KIND_ANIMATION, KIND_LOCATION,
 })
+
+#: Kinds whose message says how long they play, in a field that can refuse one early.
+_TIMED_KINDS = frozenset({KIND_VOICE, KIND_AUDIO})
 
 #: Telegram's own ceiling for what a bot may download. A declared size above it
 #: can never be fetched, so it is refused here rather than at the wire.
@@ -100,6 +109,7 @@ REASON_TOO_LARGE = "media_too_large"
 REASON_NO_HANDLE = "media_handle_missing"
 REASON_NOT_READABLE = "media_pipeline_not_wired"
 REASON_ANIMATED_STICKER = "animated_sticker_not_supported"
+REASON_NO_POSITION = "location_without_position"
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,10 @@ class Attachment:
     #: How many seconds the sender says it plays, 0 when unsaid. The sender chose it, so it may
     #: only refuse a note early, never let one through.
     duration: int = 0
+    #: Where a location pin is, rounded. Never logged or echoed.
+    place: str = field(default="", repr=False)
+    #: The pin is a live location: later moves arrive as edits, which are not read.
+    live: bool = False
 
     @property
     def readable(self) -> bool:
@@ -173,9 +187,13 @@ def classify(message: object) -> Attachment | None:
             payload = _largest_photo(payload)
             if payload is None:
                 return Attachment(KIND_PHOTO, caption=caption, reason=REASON_NO_HANDLE)
-        if kind in (KIND_LOCATION, KIND_CONTACT):
-            # Not a file: there is nothing to download, and the coordinates or
-            # phone number are the owner's data, not something to echo back.
+        if kind == KIND_LOCATION:
+            place = place_of(message)
+            return Attachment(kind, caption=caption, place=place,
+                              live=isinstance(payload, Mapping) and bool(payload.get("live_period")),
+                              reason="" if place else REASON_NO_POSITION)
+        if kind == KIND_CONTACT:
+            # Not a file, and the phone number is somebody's data, not something to echo back.
             return Attachment(kind, caption=caption, reason=REASON_NOT_READABLE)
         if not isinstance(payload, Mapping):
             return Attachment(kind, caption=caption, reason=REASON_NO_HANDLE)
@@ -198,7 +216,7 @@ def classify(message: object) -> Attachment | None:
         if (type(unique) is not str or not 1 <= len(unique) <= 128
                 or not unique.isascii() or not unique.isprintable()):
             unique = ""
-        said = payload.get("duration") if kind == KIND_VOICE else 0
+        said = payload.get("duration") if kind in _TIMED_KINDS else 0
         return Attachment(kind, file_id=file_id, size=size, caption=caption,
                           duration=said if type(said) is int and 0 < said < 1 << 31 else 0,
                           reason=reason, filename=filename, file_unique_id=unique)
@@ -211,6 +229,7 @@ _NOTES: Mapping[str, str] = {
     REASON_NO_HANDLE: "it arrived without a usable file reference",
     REASON_NOT_READABLE: "reading {plural} is not wired up yet",
     REASON_ANIMATED_STICKER: "reading animated or video stickers is not supported",
+    REASON_NO_POSITION: "it carried no usable position",
 }
 
 
@@ -281,6 +300,7 @@ __all__ = [
     "REASON_NOT_READABLE",
     "REASON_ANIMATED_STICKER",
     "REASON_NO_HANDLE",
+    "REASON_NO_POSITION",
     "REASON_TOO_LARGE",
     "Attachment",
     "classify",

@@ -34,11 +34,16 @@ from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .descriptor import DIALECT_TELEGRAM_HTML, ChannelDescriptor
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
+from . import inbound_place
 from .inbound_media import (
+    KIND_ANIMATION,
+    KIND_AUDIO,
     KIND_DOCUMENT,
+    KIND_LOCATION,
     KIND_PHOTO,
     KIND_STICKER,
     KIND_VIDEO,
+    KIND_VIDEO_NOTE,
     KIND_VOICE,
     READABLE_KINDS,
     RECOGNISED_KINDS,
@@ -46,6 +51,7 @@ from .inbound_media import (
     describe,
     turn_text,
 )
+from .inbound_video import REASON_TOO_LARGE as VIDEO_REASON_TOO_LARGE
 from .inbound_video import (
     InboundVideoReader,
     VideoUnderstanding,
@@ -54,18 +60,30 @@ from .inbound_video import note as video_note
 from .inbound_video import turn_text as video_turn_text
 from .inbound_document import InboundDocumentReader
 from .inbound_document import DocumentText as InboundDocumentText
+from .inbound_document import CUT_LINE as DOCUMENT_CUT_LINE
 from .inbound_document import REASON_DOWNLOAD as DOCUMENT_REASON_DOWNLOAD
+from .inbound_document import REASON_TOO_LARGE as DOCUMENT_REASON_TOO_LARGE
 from .inbound_document import note as document_note
 from .inbound_document import turn_text as document_turn_text
 from . import voice_mode
 from .batching import Coalescer, configured, is_command
-from .inbound_voice import CUT_LINE, InboundVoiceReader, Transcript, echo_line
+from .inbound_voice import (
+    AUDIO_CUT_LINE,
+    CUT_LINE,
+    InboundVoiceReader,
+    Transcript,
+    audio_turn_text,
+    echo_line,
+)
 from .inbound_voice import REASON_DOWNLOAD as VOICE_REASON_DOWNLOAD
+from .inbound_voice import REASON_TOO_LARGE as VOICE_REASON_TOO_LARGE
 from .inbound_voice import note as voice_note
 from .inbound_voice import turn_text as voice_turn_text
 from .pairing import BLOCKED, HeldReply, unknown_dm_ignored
+from .media_limits import MediaTooLarge, too_large_note
 from .media_reader import (
     REASON_DOWNLOAD,
+    REASON_TOO_LARGE,
     Description,
     InboundImageReader,
 )
@@ -466,6 +484,15 @@ def _link_refusal_silent(pairing, uid) -> bool:
 
 class TelegramHostRefused(RuntimeError):
     """The Bot API client was asked to dial a host other than the Telegram Bot API."""
+
+
+#: Every reader's own name for "over the limit": the sender is told the limit itself.
+_TOO_LARGE = frozenset({REASON_TOO_LARGE, VIDEO_REASON_TOO_LARGE, DOCUMENT_REASON_TOO_LARGE, VOICE_REASON_TOO_LARGE})
+
+
+def _unread(result, note: Callable) -> str:
+    """The clause that says why one attachment was not read."""
+    return too_large_note() if result.reason in _TOO_LARGE else note(result)
 
 
 async def _bot_api_only(request: httpx.Request) -> None:
@@ -2250,6 +2277,8 @@ class TelegramChannel(ChannelAdapter):
         attachment = classify(msg)
         if not text and attachment is None:
             return
+        if up.get("message") is None and attachment is not None and attachment.kind == KIND_LOCATION:
+            return      # a live location moved: an edit every few seconds, not a new message
         seed = self._restart_command_seed(up, msg, text, attachment)
         if seed is not None:
             msg["_command_seed"] = seed
@@ -2996,12 +3025,16 @@ class TelegramChannel(ChannelAdapter):
         The cap is enforced against the stream, not against ``file_size``: the
         declared size is a number in an update, and believing it would let a
         message that claims 1 KB spend the host's memory. The transfer is
-        abandoned the moment it crosses the ceiling.
+        abandoned the moment it crosses the ceiling, with :class:`MediaTooLarge`.
         """
         resp = await self.client.get(f"{self.api_base}/getFile",
                                      params={"file_id": file_id}, timeout=15.0)
         resp.raise_for_status()
-        path = self._safe_file_path((resp.json().get("result") or {}).get("file_path"))
+        found = resp.json().get("result") or {}
+        said = found.get("file_size")
+        if type(said) is int and said > max_bytes:
+            raise MediaTooLarge
+        path = self._safe_file_path(found.get("file_path"))
         if not path:
             logger.warning("Telegram getFile returned an unusable file_path")
             return b""
@@ -3014,8 +3047,22 @@ class TelegramChannel(ChannelAdapter):
                 if len(buf) > max_bytes:
                     # Stop reading; the context manager closes the response.
                     logger.info("Telegram download exceeded %d bytes; abandoned", max_bytes)
-                    return b""
+                    raise MediaTooLarge
         return bytes(buf)
+
+    async def _fetch(self, attachment, max_bytes: int) -> bytes:
+        """One attachment's bytes, or b"" when they could not be had. A file whose message
+        already says it is over the limit is not asked for."""
+        if attachment.size > max_bytes:
+            raise MediaTooLarge
+        try:
+            return await self._download_file(attachment.file_id, max_bytes)
+        except MediaTooLarge:
+            raise
+        except Exception as e:
+            # The type only: an httpx error spells out the address, and the bot's key is in it.
+            logger.warning("Telegram %s download failed: %s", attachment.kind, type(e).__name__)
+            return b""
 
     async def _read_attachment(self, attachment, spoken: str, chat_id, uid) -> tuple[str, str]:
         """Turn one readable attachment into a turn, or into the reason it is not.
@@ -3033,30 +3080,46 @@ class TelegramChannel(ChannelAdapter):
             return "", "the sender is not paired"
         # Reading takes seconds; say so rather than leaving the chat silent.
         await self.send_action(chat_id, "typing")
+        if attachment.kind == KIND_LOCATION:
+            if not self._owner_private_chat(chat_id, uid):
+                return "", inbound_place.OWNER_ONLY
+            return inbound_place.turn_text(attachment.place, live=attachment.live), ""
         if attachment.kind == KIND_PHOTO:
             description = await self._read_image(attachment)
             logger.info("Telegram photo read: %s", description.to_dict())
             return ((image_turn_text(description, spoken), "") if description.ok
-                    else ("", read_note(description)))
+                    else ("", _unread(description, read_note)))
         if attachment.kind == KIND_STICKER:
             description = await self._read_sticker(attachment, uid)
             logger.info("Telegram sticker read: %s", description.to_dict())
             return ((sticker_turn_text(description, spoken), "") if description.ok
-                    else ("", sticker_note(description)))
+                    else ("", _unread(description, sticker_note)))
         if attachment.kind == KIND_DOCUMENT:
             document = await self._read_document(attachment)
-            return ((document_turn_text(document, spoken), "") if document.ok
-                    else ("", document_note(document)))
-        if attachment.kind == KIND_VIDEO:
+            if not document.ok:
+                return "", _unread(document, document_note)
+            if document.cut:
+                await self.send(DOCUMENT_CUT_LINE, chat_id=chat_id, voice=False)
+            return document_turn_text(document, spoken), ""
+        if attachment.kind in (KIND_VIDEO, KIND_VIDEO_NOTE, KIND_ANIMATION):
             video_res = await self._read_video(attachment)
-            logger.info("Telegram video read: %s", video_res.to_dict())
+            logger.info("Telegram %s read: %s", attachment.kind, video_res.to_dict())
             return ((video_turn_text(video_res, spoken), "") if video_res.ok
-                    else ("", video_note(video_res)))
+                    else ("", _unread(video_res, video_note)))
+        if attachment.kind == KIND_AUDIO:
+            # Someone's recording, not the sender speaking: fenced, and it takes no voice mark.
+            transcript = await self._read_voice(attachment)
+            logger.info("Telegram audio read: %s", transcript.to_dict())
+            if not transcript.ok:
+                return "", _unread(transcript, voice_note)
+            if transcript.cut:
+                await self.send(AUDIO_CUT_LINE, chat_id=chat_id, voice=False)
+            return audio_turn_text(transcript, spoken), ""
         if attachment.kind == KIND_VOICE:
             transcript = await self._read_voice(attachment)
             logger.info("Telegram voice read: %s", transcript.to_dict())
             if not transcript.ok:
-                return "", voice_note(transcript)
+                return "", _unread(transcript, voice_note)
             # The reply to this turn answers speech: `/voice voice` keys on the mark,
             # which this sender's turn takes with it when it is delivered (H677).
             mark = (chat_id, str(uid))
@@ -3078,6 +3141,16 @@ class TelegramChannel(ChannelAdapter):
         # declaration half.
         logger.warning("Telegram: %s is readable but has no reader", attachment.kind)
         return "", ""
+
+    def _owner_private_chat(self, chat_id, uid) -> bool:
+        """Is this the owner, in their own direct chat? Not known means no."""
+        if type(chat_id) is not int or chat_id != uid or not callable(self.is_owner_chat):
+            return False
+        try:
+            return self.is_owner_chat(chat_id) is True
+        except Exception:
+            logger.debug("Telegram owner chat probe failed", exc_info=True)
+            return False
 
     def _media_sender_allowed(self, uid) -> bool:
         """Do not fetch sender bytes ahead of the Gateway's pairing admission."""
@@ -3101,9 +3174,9 @@ class TelegramChannel(ChannelAdapter):
         if refused is not None:
             return refused
         try:
-            data = await self._download_file(attachment.file_id, reader.max_bytes)
-        except Exception:
-            return InboundDocumentText(False, reason=DOCUMENT_REASON_DOWNLOAD)
+            data = await self._fetch(attachment, reader.max_bytes)
+        except MediaTooLarge:
+            return InboundDocumentText(False, reason=DOCUMENT_REASON_TOO_LARGE)
         if not data:
             return InboundDocumentText(False, reason=DOCUMENT_REASON_DOWNLOAD)
         return await reader(data, filename=attachment.filename)
@@ -3131,15 +3204,15 @@ class TelegramChannel(ChannelAdapter):
         if refused is not None:
             return refused
         try:
-            data = await self._download_file(attachment.file_id, reader.max_bytes)
-        except Exception:
-            return VideoUnderstanding(False, reason=REASON_DOWNLOAD)
+            data = await self._fetch(attachment, reader.max_bytes)
+        except MediaTooLarge:
+            return VideoUnderstanding(False, reason=VIDEO_REASON_TOO_LARGE)
         if not data:
             return VideoUnderstanding(False, reason=REASON_DOWNLOAD)
         return await reader(data)
 
     async def _read_voice(self, attachment) -> Transcript:
-        """Download and transcribe one voice note. Failures are Transcripts, not raises. One
+        """Download and transcribe one voice note or audio file. Failures are Transcripts, not raises. One
         whose message already says it is too long is never fetched (H109)."""
         if self._voice_reader is None:
             self._voice_reader = InboundVoiceReader()
@@ -3148,10 +3221,9 @@ class TelegramChannel(ChannelAdapter):
         if refused is not None:
             return refused
         try:
-            data = await self._download_file(attachment.file_id, reader.max_bytes)
-        except Exception as e:
-            logger.warning("Telegram voice download failed: %s", e)
-            return Transcript(False, reason=VOICE_REASON_DOWNLOAD)
+            data = await self._fetch(attachment, reader.max_bytes)
+        except MediaTooLarge:
+            return Transcript(False, reason=VOICE_REASON_TOO_LARGE)
         if not data:
             return Transcript(False, reason=VOICE_REASON_DOWNLOAD)
         return await reader(data)
@@ -3247,10 +3319,9 @@ class TelegramChannel(ChannelAdapter):
         if refused is not None:
             return refused
         try:
-            data = await self._download_file(attachment.file_id, reader.max_bytes)
-        except Exception as e:
-            logger.warning("Telegram media download failed: %s", e)
-            return Description(False, reason=REASON_DOWNLOAD)
+            data = await self._fetch(attachment, reader.max_bytes)
+        except MediaTooLarge:
+            return Description(False, reason=REASON_TOO_LARGE)
         if not data:
             return Description(False, reason=REASON_DOWNLOAD)
         return await reader(data, caption=attachment.caption)
