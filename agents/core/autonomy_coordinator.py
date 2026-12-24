@@ -3052,7 +3052,6 @@ class AutonomyCoordinator:
                 marketplace=getattr(self._orch, "marketplace", None),
                 kernel_gate=make_skill_install_kernel_gate(_action_kernel),
             )
-            executor.register("skill.install", acquisition.execute_install_task)
 
         # H21.4: wire the calibration-gated autonomy hook (gated; no-op unless
         # cognition.learning_enabled — and it only ever ADDS caution).

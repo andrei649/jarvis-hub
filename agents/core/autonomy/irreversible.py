@@ -62,6 +62,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "hooks.define": ("agents.core.hooks.store", "apply_approved"),
     # H566: installing a third-party author's extension package (signed, sandbox-verified).
     "extensions.install": ("agents.core.extensions.submission", "apply_approved"),
+    # H353: installing a capability Nerva generated itself, signed and sandbox-only.
+    "skill.install": ("agents.core.acquisition.approval", "apply_approved"),
     # H624: updating the hub's own code, rolling it back, and which commits it may update to.
     "hub.update": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.restart": ("agents.core.hub_restart_apply", "apply_approved"),
@@ -90,6 +92,8 @@ BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     # H089: only the hub has the channels an approved reply goes out on.
     "channel.reply": ("agents.core.channel_reply", "held_here"),
     "model.pull": ("agents.core.llm.model_setup", "held_here"),
+    # H353: only the hub offers an installed capability to its agents.
+    "skill.install": ("agents.core.acquisition.approval", "held_here"),
     # Only the hub holds the devices and what plays on them.
     "media.present": ("agents.core.media_approval", "held_here"),
     "media.restore": ("agents.core.media_approval", "held_here"),

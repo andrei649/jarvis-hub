@@ -312,7 +312,8 @@ are refused. A newer card for the same extension supersedes older waiting ones, 
 is refused if the installed package changed since it was computed (no silent
 downgrade), and a card that is no longer waiting expires with its proposal. Acceptance
 records the permanent owner decision and runs the existing
-install (receipt re-check, signing, rollback archive). The package installs as the
+install (receipt re-check, signing, rollback archive). The signing key is made once, on the
+console's **Build**, **Acquisition** page. The package installs as the
 descriptor's version and with provenance `owner-submitted`, which is never registered
 as a generic acquired tool: **installing grants nothing**, and the extension's surface
 appears only after `consent` and `activate`.

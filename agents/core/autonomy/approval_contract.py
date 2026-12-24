@@ -56,6 +56,7 @@ _TASK_ANSWERS = {"accept": APPROVED, "edit": APPROVED, "once": APPROVED, "sessio
 #: Where a card with its own review screen is approved instead of in chat.
 _REVIEW_ELSEWHERE = {
     "memory.write_proposal": "read the held facts with /memory pending, then /memory approve <id>",
+    "skill.install": "read its source on the Acquisition page of the console and approve it there",
     "skill.": "read the change in the Skills panel and approve it there",
 }
 _MAX_VALUE = 1_200

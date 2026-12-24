@@ -1320,8 +1320,10 @@ bundle" button, or `POST /api/self-improvement/enable`:
   refused on this path — cloud research is forbidden for local codegen) plus a
   digest-pinned `JARVIS_ACQUISITION_SANDBOX_IMAGE` — without them the drive
   route refuses honestly (`_degraded {reason, needs}`) instead of sitting inert.
-  Drive a captured gap end-to-end with `POST /api/acquisition/{request_id}/drive`
-  (admin; A8-i — no Python shell needed anymore).
+  In the console, open **Build**, **Acquisition**: create the signing key once, press **drive** on an
+  open gap, then read the source of what was generated under **Generated · waiting for your approval**
+  and approve or reject it. An approval signs and installs it at once; it then only runs in the
+  sandbox, until you press **revoke**. The same request is in the Decision Inbox.
 - [ ] **Presence-aware media (A8-ii)** — for `target:"presence:auto"` set
   `JARVIS_MEDIA_PRESENCE_ROOM=<your desk room>` in `.env` (plus the desk-presence
   daemon posting `POST /api/presence/owner` — H34.2 install above). Unset, the

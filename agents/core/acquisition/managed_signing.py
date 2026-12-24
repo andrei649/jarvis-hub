@@ -139,8 +139,8 @@ class ManagedSigningKeyStore:
             if self._state is not None:
                 return self._state
             if not self.path.exists():
-                self._state = {"schema": 1, "active": None, "keys": []}
-                return self._state
+                # Not kept: another store over the same folder may create the first key (H353).
+                return {"schema": 1, "active": None, "keys": []}
             if self.path.is_symlink():
                 raise SigningError("signing key store cannot be a symlink")
             try:

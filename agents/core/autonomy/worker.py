@@ -247,9 +247,6 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     (``media_backends/registry.py:134``, ``ComfyImageProvider.generate``): a
 #     governance change during a ComfyUI generation is not rechecked after the request,
 #     so the image is published and a success recorded.
-#   * skill.install: a task reaped mid-install and reconciled reads as
-#     ``promotion_refused`` (``acquisition/runtime.py``), whichever way the reconcile
-#     went.
 #   * A task whose DONE transition failed is retried, so its handler runs again (only
 #     the record is kept right: round 5, item 3); with a duplicate-effect gap above that
 #     is not closed, that retry can repeat the effect.
@@ -359,7 +356,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "kg.write": (),
     # channel.reply — ChannelReplyBroker.execute (its contract denial is ``blocked``).
     "channel.reply": ("channel_manager_unavailable", "reply_transport_unavailable"),
-    # skill.install — AcquisitionRuntime.execute_install_task and
+    # skill.install — approval.apply_approved (which answers ``refused`` for what it
+    # declined itself; H353), AcquisitionRuntime.execute_install_task and
     # PromotionBroker.execute_task. ``promotion_refused`` is only a check that declined
     # before any install work (disabled, no approved proposal, the quarantine's package
     # hash check, receipt tamper); once the journal began — whatever raised — it is

@@ -114,6 +114,7 @@ import { UsagePanel } from './panels/usage';
 import { PackageScan } from './panels/package-scan';
 import { SkillAsks } from './panels/skill-asks';
 import { ProjectSkills } from './panels/skill-projects';
+import { AcquisitionProposals } from './panels/acquisition-proposals';
 import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
 import { FreeMemory, MakeRoom, readNoRoom } from './panels/local-memory';
 
@@ -5769,6 +5770,7 @@ export function AcquisitionPanel() {
   const [entrypoint, setEntrypoint] = useState('run');
   const [cases, setCases] = useState('[{"input": {}, "expected": null}]');
   const gaps = arr(requests.d, 'requests').slice(0, 50);
+  const [drives, setDrives] = useState(0);     // the proposals below are read again after a drive
 
   const reload = () => { status.reload(); audit.reload(); };
   const lifecycle = (name, action) => {
@@ -5809,6 +5811,7 @@ export function AcquisitionPanel() {
     apiPost(`/api/acquisition/${encodeURIComponent(requestId)}/drive`, { entrypoint, cases: parsed }, { admin: true })
       .then((result: any) => {
         setOutcome(`${result.status || 'driven'} · ${result.name || result.reason || requestId.slice(0, 8)}`);
+        setDrives((n) => n + 1);
         reload();
         requests.reload();
       })
@@ -5851,6 +5854,7 @@ export function AcquisitionPanel() {
             {data.audit?.chain_valid ? 'chain verified' : 'chain degraded'}
           </Tag>
         </div>
+        <AcquisitionProposals key={drives} onChanged={() => { reload(); requests.reload(); }} />
         <div style={{ ...LABEL, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>SIGNED · SANDBOX-ONLY PACKAGES</div>
         {packages.map((item) => (
           <Row key={item.name}>

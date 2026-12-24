@@ -338,6 +338,11 @@ class PromotionStore(_EncryptedRows):
         with self._lock:
             return next((row for row in self._load() if row.proposal_id == proposal_id), None)
 
+    def list(self) -> list[PromotionProposal]:
+        """Every proposal, newest first."""
+        with self._lock:
+            return sorted(self._load(), key=lambda row: row.created_at, reverse=True)
+
     def discard(self, proposal_id: str) -> bool:
         """Drop a proposal nobody can approve any more (its card was superseded, rejected or
         expired). Only a pending or rejected row; an approved or installed one is history."""
@@ -588,7 +593,32 @@ class PromotionBroker:
             raise PromotionError("owner decision required")
         if approved and permanent is not True:
             raise PromotionError("permanent owner approval required")
-        return self.proposals.decide(proposal_id, approved=approved, actor="owner")
+        decided = self.proposals.decide(proposal_id, approved=approved, actor="owner")
+        if decided.status == "rejected":
+            self._release(decided, actor="owner")
+        return decided
+
+    def abandon(self, proposal_id: str) -> PromotionProposal | None:
+        """Close an undecided or approved proposal that can no longer be installed, so its gap
+        can be driven again (H353). An installed, rejected or failed one is history and stays."""
+        proposal = self.proposals.get(proposal_id)
+        if proposal is None or proposal.status not in {"pending", "approved"}:
+            return proposal
+        closed = self.proposals.mark_failed(proposal_id)
+        self._release(closed, actor="promotion-broker")
+        return closed
+
+    def _release(self, proposal: PromotionProposal, *, actor: str) -> None:
+        """The gap of a closed proposal is open again, and its package can never be installed."""
+        request = self.requests.get(proposal.request_id)
+        if request is not None and request.status == RequestStatus.APPROVAL_PENDING:
+            self.requests.transition(request.request_id, RequestStatus.BLOCKED, actor=actor)
+        try:
+            quarantine = self.quarantine.get_record(proposal.artifact_id)
+            if quarantine is not None and quarantine.status == "verified":
+                self.quarantine.transition(proposal.artifact_id, "rejected")
+        except QuarantineError:
+            logger.warning("the package of a closed proposal could not be marked rejected", exc_info=True)
 
     async def promote(self, proposal_id: str) -> dict:
         self._require_enabled()
@@ -749,9 +779,15 @@ class PromotionBroker:
                 self._finalize(proposal, request_id)
                 result["committed"] += 1
                 continue
-            if record is not None:
+            # Only what this install left is taken away: an earlier version of the same name
+            # still runs, or runs again (H353).
+            if record is not None and record.package_hash == entry.package_hash:
                 await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
+                prior = self.packages.rollback(entry.name)
+                if prior is not None and not name_held_by_another_tool(self.tool_rpc, entry.name):
+                    self.marketplace.index_acquired_package(prior.catalog_metadata())
+                    self._register(entry.name)
             self._rollback_state(entry, proposal)
             self.journal.advance(entry.proposal_id, "rolled_back", reason="restart reconciliation")
             result["rolled_back"] += 1

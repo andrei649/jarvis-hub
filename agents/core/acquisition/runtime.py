@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +34,9 @@ class AcquisitionRuntime:
         self.promotion_broker = None
         self._promotion_config: dict | None = None
         self._reconciled = False
+        # One install at a time, and never a reconcile of the journal while one is running:
+        # its open entry would read as an install a crash left behind (H353).
+        self._install_lock = asyncio.Lock()
         self.ledger = None
         self.sandbox_profile = None
         self.extension_runtime = None
@@ -525,18 +529,68 @@ class AcquisitionRuntime:
         broker = self.ensure_promotion()
         if broker is None:
             return {"status": "failed", "reason": "acquisition_unavailable"}
-        # Known outcome gap (review round 5, item 10; documented, not changed): the first
-        # install task of a process reconciles the promotion journal before it runs. When
-        # an earlier attempt of THIS proposal began an install and was reaped mid-way,
-        # reconcile commits or rolls that install back here — and ``execute_task`` then
-        # reads the proposal as no longer promotable: ``promotion_refused``, which records
-        # nothing although the capability was attempted (the reaped task itself was
-        # failed by the reaper, recording nothing either). Only reachable after a crash
-        # mid-install; the reconcile's own journal row keeps what happened.
-        if not self._reconciled:
-            await broker.reconcile()
-            self._reconciled = True
-        return await broker.execute_task(task)
+        # The first install of a process reconciles the promotion journal before it runs. An
+        # approved card settles that first (``approval.apply_approved``), so it reads what
+        # became of an earlier attempt of its own proposal instead of a refusal (H353).
+        async with self._install_lock:
+            if not self._reconciled:
+                await broker.reconcile()
+                self._reconciled = True
+            return await broker.execute_task(task)
+
+    async def settled_promotion(self):
+        """The promotion broker, once what a crash left half installed is committed or rolled
+        back; None when acquisition is off or not composed (H353)."""
+        broker = self.ensure_promotion()
+        if broker is None:
+            return None
+        async with self._install_lock:
+            if not self._reconciled:
+                await broker.reconcile()
+                self._reconciled = True
+        return broker
+
+    async def recover_failed_install(self) -> None:
+        """An install broke in this process: finish it or take it back now, not at the next
+        restart, so the owner is not left with a proposal that is neither (H353)."""
+        async with self._install_lock:
+            self._reconciled = False
+            broker = self.ensure_promotion()
+            if broker is not None:
+                await broker.reconcile()
+                self._reconciled = True
+
+    def signing_key_ready(self) -> bool:
+        broker = self.ensure_promotion()
+        if broker is None:
+            return False
+        from .managed_signing import SigningError
+
+        try:
+            broker.packages.signing.active_identity()
+        except SigningError:
+            return False
+        return True
+
+    def create_signing_key(self) -> str:
+        """The key this hub signs installed packages with: ``created``, ``exists``, or
+        ``unavailable`` when there is no signed store yet. Made here from the system's random
+        source and never returned; an existing key is never replaced, and a key store that
+        cannot be read raises ``SigningError`` rather than being written over."""
+        import secrets
+
+        from .managed_signing import SigningError
+
+        broker = self.ensure_promotion()
+        if broker is None:
+            return "unavailable"
+        signing = broker.packages.signing
+        try:
+            signing.active_identity()
+            return "exists"
+        except SigningError:
+            signing.provision(key_id="owner", version=1, key=secrets.token_bytes(32))
+        return "created"
 
     def ensure_ledger(self):
         if not self.is_enabled():

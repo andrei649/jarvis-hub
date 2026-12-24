@@ -203,7 +203,8 @@ class AcquiredPackageStore:
                     shutil.rmtree(temporary, ignore_errors=True)
 
             updated = [
-                replace(row, active=False, status="retained")
+                # A version the owner revoked never becomes one a rollback may bring back (H353).
+                replace(row, active=False, status="revoked" if row.status == "revoked" else "retained")
                 if row.name == package.name and row.active
                 else row
                 for row in records
