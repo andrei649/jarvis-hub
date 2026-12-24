@@ -104,7 +104,9 @@ it('parses source-backed H686 fields and drops malformed metrics independently',
   expect(outcome).not.toHaveProperty('bg_processes');
   expect(outcome).not.toHaveProperty('goal');
   expect(turnOutcome({ context_pct: 120, cache_hit: -1, tps: Infinity,
-    duration_ms: '20', total_tokens: -1, model: '<script>' })).toBeNull();
+    duration_ms: '20', total_tokens: -1, model: 'http://user:password@host/model' })).toBeNull();
+  // An owner's endpoint may name its model freely; the page shows the name as text (H276).
+  expect(turnOutcome({ model: '<b>@vendor/name</b>' })).toEqual({ model: '<b>@vendor/name</b>' });
 });
 
 it('renders selected metrics with cache thresholds and truthful local battery', () => {
