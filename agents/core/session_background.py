@@ -24,6 +24,7 @@ CANCEL_CHECK_SECONDS = 1.0
 #: process that stopped: it is reported, never run again.
 BEAT_SECONDS = 15.0
 LOST_SECONDS = 120.0
+FINISH_RETRY_SECONDS = (0.2, 1.0, 5.0)   # a busy store is asked again before the next check does it
 #: Finished sub-agents wait this long for siblings that still run, so a fan-out ends in one
 #: message. A notice nobody could deliver within a day is dropped; the result stays listed.
 GATHER_SECONDS = 60.0
@@ -221,8 +222,26 @@ async def _dispatch(orch, sid, instance, revision):
     except Exception:
         logger.warning("Background turn could not finish", exc_info=True)
         status, reason = "failed", "Check the conversation and local model before trying again."
-    # A concurrent cancellation or replacement wins this revision check.
-    await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
+    # Known to this process from here on: a store that stays busy must not turn a finished task
+    # into one that "did not finish because the hub stopped" (_report_lost).
+    ended = orch.__dict__.setdefault("_background_ended", {})
+    ended[revision] = (status, reason)
+    for wait in (*FINISH_RETRY_SECONDS, None):
+        try:
+            # A concurrent cancellation or replacement wins this revision check.
+            await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
+        except sqlite3.Error:
+            if wait is None:
+                logger.warning("The end of a background turn could not be stored; the next check tries again",
+                               exc_info=True)
+                return
+            await asyncio.sleep(wait)
+        except HeartbeatRefused:
+            ended.pop(revision, None)
+            raise
+        else:
+            ended.pop(revision, None)
+            return
 
 
 def _telegram_up(orch):
@@ -239,15 +258,17 @@ def _may_tell(orch, route):
 async def _report_lost(orch):
     """A process that stopped mid-turn cannot report it. This one does; it never replays."""
     cp = orch.checkpoints
-    own = getattr(orch, "_background_turns", {})
+    own, ended = getattr(orch, "_background_turns", {}), getattr(orch, "_background_ended", {})
     for sid, instance, revision in await asyncio.to_thread(store.lost, cp, time.time() - LOST_SECONDS):
         if revision in own:
             continue    # the machine slept; the turn is still in this process
+        status, reason = ended.get(revision) or (
+            "interrupted", "The hub stopped during this turn. Review the conversation and any external effects.")
         try:
-            await asyncio.to_thread(store.finish, cp, sid, instance, revision, "interrupted",
-                                    "The hub stopped during this turn. Review the conversation and any external effects.")
+            await asyncio.to_thread(store.finish, cp, sid, instance, revision, status, reason)
         except HeartbeatRefused:
             logger.info("A stranded background claim changed before it was reported")
+        ended.pop(revision, None)
 
 
 async def _tell_ended(orch):

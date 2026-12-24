@@ -356,6 +356,36 @@ async def test_a_busy_database_does_not_cancel_a_healthy_turn(chat, monkeypatch,
         await stop(runner)
 
 
+@pytest.mark.parametrize("held", [2, 99], ids=["for a moment", "past every retry"])
+async def test_a_task_that_finished_is_never_reported_as_lost_when_its_end_could_not_be_stored(chat, monkeypatch, held):
+    monkeypatch.setattr(bg, "FINISH_RETRY_SECONDS", (0.0, 0.0, 0.0))
+    await chat.say("/bg List the decisions")
+    chat.adapter.sent.clear()
+    real, failed = store.finish, []
+
+    def locked(*args):
+        if len(failed) < held:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args)
+
+    monkeypatch.setattr(store, "finish", locked)
+    await bg.scan(chat.orch)
+    assert len(chat.adapter.sent) == 1 and ANSWER in chat.adapter.sent[0][1]
+    if held == 99:
+        assert chat.task()["status"] == "running"          # nobody could write it down yet
+        monkeypatch.setattr(store, "finish", real)
+        cp, sid = chat.orch.checkpoints, chat.sid
+        with cp._lock, cp._conn as db:
+            db.execute("UPDATE session_history_instances SET background_task="
+                       "json_set(background_task,'$.seen_at',?) WHERE session_id=?",
+                       (time.time() - bg.LOST_SECONDS - 1, sid))
+        await bg.scan(chat.orch)
+    assert chat.task()["status"] == "done"
+    await bg.scan(chat.orch)
+    assert len(chat.adapter.sent) == 1                      # the reply, and no word of a stopped hub
+
+
 async def test_a_task_started_on_the_desktop_never_sends_to_telegram(chat):
     await chat.say("hello")
     cp, sid = chat.orch.checkpoints, chat.sid

@@ -48,7 +48,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
 from agents.core.security.taint import TaintedStr
-from agents.core.turn_runtime import TURN_CAPACITY_REPLY
+from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard
@@ -858,7 +858,10 @@ def _attempt_failed(store, hook: dict, live: dict, response) -> bool:
     if hook["target_type"] == "agent":
         from agents.core.orchestrator import is_failed_turn_reply
 
-        return is_failed_turn_reply(hook["target"], body.get("response"))
+        # A turn the hub ended keeps its key, as a workflow that had run a step does: what it had
+        # started can still finish, and a retry would do it a second time.
+        return (body.get("response") != TURN_STALLED_REPLY
+                and is_failed_turn_reply(hook["target"], body.get("response")))
     return False
 
 
@@ -916,6 +919,10 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
             return _hub_full(store, hook_id, channel, hook["target"])
         delivery = await _deliver(orch, store, live, reply if isinstance(reply, str) else str(reply), event,
                                   in_session=True)
+        if reply == TURN_STALLED_REPLY:
+            # The owner hears it where the hook delivers, and the hook and the sender see a failure.
+            delivery = _record(store, hook_id, channel, False, "the turn was ended: it made no progress for too long")
+            return _answer({"ok": False, "target": hook["target"], "response": reply, "delivery": delivery})
         return _answer({"ok": True, "target": hook["target"], "response": reply, "delivery": delivery})
 
     # workflow target (requires the workflow engine)

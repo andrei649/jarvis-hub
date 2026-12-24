@@ -555,6 +555,26 @@ async def test_a_stalled_turn_without_a_lease_is_ended_too(hub, doors, monkeypat
         agent.prompts.clear()
 
 
+async def test_a_webhook_turn_the_hub_ended_is_a_failure_and_its_retry_does_not_run_it_again(hub, doors, monkeypatch):
+    from agents.core import turn_runtime
+
+    hub.chosen[STALE] = 60
+    for key in ("agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds"):
+        hub.chosen[key] = 5
+    agent = hub.agents["jarvis"]
+    stuck = asyncio.create_task(doors.deliver(doors.hook, "slow evt", "k-1"))
+    await until(lambda: agent.running == 1)
+    with monkeypatch.context() as clock:
+        real = turn_runtime.monotonic
+        clock.setattr(turn_runtime, "monotonic", lambda: real() + 3600)
+        assert (await sweep(hub))["stalled"] == 1
+    first = (await asyncio.wait_for(stuck, 2)).json()
+    assert first["ok"] is False and "no progress" in first["response"] and first["delivery"]["ok"] is False
+    again = (await doors.deliver(doors.hook, "slow evt", "k-1")).json()
+    assert again["ok"] is False and again["replayed"] is True
+    assert agent.asked() == ["slow evt"]                # what it had started can still finish
+
+
 # ── the owner and a full hub ─────────────────────────────────────────────────────
 
 

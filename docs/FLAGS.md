@@ -1528,7 +1528,8 @@ conversation turns and keep their own limits.
 no progress for this long (no model text, no tool event, no wait for your answer) is ended:
 its sender is told, its place and its conversation are free again, and whatever it left
 running can no longer write to that conversation or call a tool. A step that had already
-started may still finish. The bound is never shorter than the longest model call the agent
+started may still finish. A webhook whose agent turn was ended this way answers `ok: false`, and a
+retry with the same key does not run it a second time. The bound is never shorter than the longest model call the agent
 timeouts allow, plus a minute.
 
 Not settings: every minute the hub also looks at memory. Above 85% (of the machine, or of the

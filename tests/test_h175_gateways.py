@@ -165,6 +165,15 @@ def far_path(row, path):
     return f"{GW}/{row['id']}/hub{path}"
 
 
+def test_a_gateway_on_this_computer_is_local_in_the_network_monitor(hub, far):
+    from agents.core.observability.egress_monitor import EGRESS_MONITOR
+
+    row = passing(hub, url=far.url)
+    hub.get(far_path(row, "/api/nodes"))
+    calls = [c for c in EGRESS_MONITOR.snapshot(limit=200)["recent"] if c["plugin"] == f"gateway:{row['id']}"]
+    assert calls and all(c["local"] is True and c["allowed"] is True for c in calls), calls
+
+
 # ── add, test, switch ────────────────────────────────────────────────
 
 def walk_through(hub, far, row):

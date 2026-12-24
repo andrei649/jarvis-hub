@@ -512,7 +512,8 @@ def clock(moment):
     ("Europe/Bucharest", "30 3 * * *", (2027, 10, 30)),     # the hour that comes twice
     ("Europe/Bucharest", "*/30 * * * *", (2027, 10, 30)),
 ])
-async def test_every_time_the_timer_fires_around_a_clock_change_runs_the_job_once(hub, monkeypatch, zone, cron, day):
+@pytest.mark.parametrize("late", [0, 90], ids=["together", "second timer 90 s late"])
+async def test_every_time_the_timer_fires_around_a_clock_change_runs_the_job_once(hub, monkeypatch, zone, cron, day, late):
     zone = ZoneInfo(zone)
     monkeypatch.setattr(jobs, "app_schedule_timezone", lambda: zone)
     one, two = hub(), hub()
@@ -529,7 +530,9 @@ async def test_every_time_the_timer_fires_around_a_clock_change_runs_the_job_onc
         fired += 1
         now = due.astimezone(UTC) + timedelta(milliseconds=5)
         with clock(now):
-            first, second = [await timer.func(*timer.args) for timer in timers]
+            first = await timers[0].func(*timers[0].args)
+        with clock(now + timedelta(seconds=late)):
+            second = await timers[1].func(*timers[1].args)
         assert (first.status, second.status, len(sent)) == ("ok", "skipped", fired), due
         due = timers[0].trigger.get_next_fire_time(due, now)
     assert fired >= 2 and len(one.store.runs(job.id, limit=200)) == fired

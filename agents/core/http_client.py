@@ -475,11 +475,19 @@ class PluginHTTPClient:
             self._enforce_kernel(method, url, host)
         except PluginEgressError as exc:
             _record_egress(self.plugin_name, host, method, allowed=False,
-                           local=mode == "lan" if 'mode' in locals() else False,
+                           local=await self._is_local(mode, host) if 'mode' in locals() else False,
                            reason=str(exc), url=url)
             raise
-        _record_egress(self.plugin_name, host, method, allowed=True, local=mode == "lan", url=url)
+        _record_egress(self.plugin_name, host, method, allowed=True, local=await self._is_local(mode, host), url=url)
         return target
+
+    @staticmethod
+    async def _is_local(mode: str, host: str) -> bool:
+        """Whether the ledger counts this request as staying here. An address the owner typed
+        (``owner``) can be this computer, the network or the internet, so the host decides."""
+        if mode == "owner":
+            return await asyncio.to_thread(_host_is_local_cached, host)
+        return mode == "lan"
 
     def _pinned_client(self, target: PinnedTarget) -> httpx.AsyncClient:
         client = self._pinned_clients.get(target.pool_key)

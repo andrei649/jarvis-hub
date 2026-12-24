@@ -17,6 +17,8 @@ Two controls the agent **cannot escalate**, aligned with EU AI Act Art.14
 
 from __future__ import annotations
 
+import json
+import logging
 import secrets
 import threading
 import time
@@ -27,8 +29,12 @@ from agents.core.paths import data_path
 
 from ..persistence import JsonStore
 
+logger = logging.getLogger("jarvis.security.capability")
+
 DEFAULT_KILL_PATH = data_path("kill_switch.json")
 GLOBAL = "global"
+#: Why the hub is stopped when nobody can tell whether it was.
+UNREADABLE_STOP = "the saved stop could not be read, so it counts as on; lift it if you set none"
 
 
 class CapabilityBroker:
@@ -90,12 +96,28 @@ class KillSwitch(JsonStore):
     def __init__(self, path: str | Path = DEFAULT_KILL_PATH) -> None:
         super().__init__(path)
 
+    def _load(self) -> None:
+        """A missing file is no stop. One that cannot be read, or holds no JSON object, counts as an
+        engaged stop: the owner sees why and lifts it. The boot guard reads it the same way
+        (``hub_update._saved_halts``)."""
+        raw = {}
+        if self.path is not None:
+            try:
+                raw = json.loads(self.path.read_bytes().decode("utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("not a JSON object")
+            except FileNotFoundError:
+                raw = {}
+            except (OSError, ValueError, RecursionError) as exc:
+                logger.error("the saved stop could not be read (%s): the hub starts stopped", type(exc).__name__)
+                raw = {GLOBAL: {"scope": GLOBAL, "reason": UNREADABLE_STOP, "at": time.time()}}
+        self._deserialize(raw)
+
     def _serialize(self):
         return self._halted
 
     def _deserialize(self, raw) -> None:
         self._halted = raw if isinstance(raw, dict) else {}
-
 
     def engage(self, scope: str = GLOBAL, reason: str = "") -> dict:
         with self._lock:

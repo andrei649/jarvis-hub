@@ -448,8 +448,7 @@ def _log_unreadable(source: str, exc: Exception) -> None:
 def _saved_halts(path: Path) -> dict:
     """The halts the kill switch's file holds, by scope (H084).
 
-    The kill switch's own loader reads a file it cannot read or parse as no halt at all,
-    which would let a damaged file release the restart. Only a missing file is no halt here;
+    Only a missing file is no halt, as in the kill switch's own loader;
     a file that cannot be read (a folder in its place, no permission, bytes that are not
     UTF-8) or that does not hold a JSON object raises, and the caller counts that as engaged."""
     try:

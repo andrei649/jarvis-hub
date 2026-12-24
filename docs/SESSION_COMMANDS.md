@@ -376,7 +376,8 @@ alone say which of these is in force.
 A `--once` choice is used up when a model answers your next message. If that message is refused,
 fails, times out or is stopped, ends at one of the tool loop's limits, or waits for your approval
 of an action without an answer, the choice stays, so sending it again uses the same model; it
-stays through a restart too. A command, a guest's message, a `/loop` wakeup, a conversation's
+stays through a restart too. It also stays when the agent's own call failed and a reply was put
+together all the same: Nerva errs on the side of asking the chosen model again. A command, a guest's message, a `/loop` wakeup, a conversation's
 scheduled instruction and `/bg` do not use it up. A picture sent with your message does.
 
 The choices follow the conversation when it gets a new session id (`/undo`, `/retry`,
