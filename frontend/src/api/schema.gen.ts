@@ -3486,6 +3486,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/local-profiles/{name}/{area}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Profile Area
+         * @description The jobs, skills or a page of the sessions of one running local profile.
+         */
+        get: operations["profile_area_api_admin_local_profiles__name___area__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/local-profiles/{name}/{area}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Profile Change
+         * @description One listed change in another local profile, decided by that profile's own hub.
+         */
+        post: operations["profile_change_api_admin_local_profiles__name___area___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/support/bundle": {
         parameters: {
             query?: never;
@@ -24125,6 +24165,33 @@ export interface components {
             /** Review Deferred */
             review_deferred: boolean;
         };
+        /** ProfileAnswer */
+        ProfileAnswer: {
+            /** Profile */
+            profile: string;
+            /** Status */
+            status: number;
+            /** Body */
+            body: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * ProfileChange
+         * @description The fields a change can take; each operation takes exactly its own.
+         */
+        ProfileChange: {
+            /** Id */
+            id?: string | null;
+            /** Request */
+            request?: string | null;
+            /** Skill */
+            skill?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Title */
+            title?: string | null;
+        };
         /** ProjectBody */
         ProjectBody: {
             /** Root */
@@ -32107,6 +32174,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    profile_area_api_admin_local_profiles__name___area__get: {
+        parameters: {
+            query?: {
+                archived?: boolean;
+                cursor?: string | null;
+            };
+            header?: {
+                "X-Profile-Token"?: string | null;
+            };
+            path: {
+                name: string;
+                area: "jobs" | "skills" | "sessions";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileAnswer"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    profile_change_api_admin_local_profiles__name___area___action__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Profile-Token"?: string | null;
+            };
+            path: {
+                name: string;
+                area: "jobs" | "skills" | "sessions";
+                action: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileAnswer"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -418,6 +418,10 @@ IN_HANDLER_TIER_SITES = {
         _INH + "test_in_handler_guard_refuses_without_credential[POST /api/mcp/server/rpc [oauth]]"),
     "agents/web.py:_mcp_agent_identity_check": (
         "tests/test_h10_5_mcp_server.py::test_production_agent_guard_requires_owner_identity_for_model_lifecycle",),
+    # H155: admits nobody; tells a direct local caller which kind of key this hub takes.
+    "agents/web.py:_no_store_for_polling": (
+        "tests/test_h155_profile_screen.py::test_a_hub_says_which_kind_of_key_it_takes_and_accepts_that_one",
+        "tests/test_h155_profile_screen.py::test_only_this_computer_is_told_which_kind_of_key_a_hub_takes"),
     "agents/web.py:_mcp_agent_request_guard": (
         "tests/test_h10_5_mcp_server.py::test_production_agent_guard_requires_owner_identity_for_model_lifecycle",),
     "agents/web.py:_build_mcp_mutating_route_tools": (
