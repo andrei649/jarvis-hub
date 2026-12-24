@@ -1891,7 +1891,7 @@ export interface paths {
         put?: never;
         /**
          * Auth Login
-         * @description Exchange the owner secret for a browser session cookie.
+         * @description Exchange the owner secret, or a one-time code (H159), for a browser session cookie.
          *
          *     Same-origin and ``application/json`` only (a cross-site form cannot send either);
          *     over plain HTTP from another device only with ``JARVIS_ALLOW_INSECURE_SIGNIN=1``, which
@@ -1903,6 +1903,90 @@ export interface paths {
          *     is revoked.
          */
         post: operations["auth_login_api_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Providers
+         * @description The ways to sign in as the owner that work from this browser, or why none does.
+         *
+         *     Open by design, like the session read: it says no more than the sign-in screen shows.
+         */
+        get: operations["auth_providers_api_auth_providers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Auth Code
+         * @description A one-time code that signs another device in as the owner (owner only).
+         */
+        post: operations["auth_code_api_auth_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/oidc/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Auth Oidc Start
+         * @description Begin a sign-in at the identity provider: the address to open, and a cookie that ties the
+         *     answer to this browser. Same page and transport rules as the owner secret.
+         */
+        post: operations["auth_oidc_start_api_auth_oidc_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/oidc/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Oidc Callback
+         * @description The identity provider sends the browser back here. The state in the address must be the one
+         *     in this browser's cookie; then the account the provider vouches for must be the owner's.
+         */
+        get: operations["auth_oidc_callback_api_auth_oidc_callback_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8533,6 +8617,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kanban/events/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Events Ticket
+         * @description A ticket that opens ``/api/kanban/events`` once, within 30 seconds (H159).
+         */
+        post: operations["events_ticket_api_kanban_events_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/hermes/status": {
         parameters: {
             query?: never;
@@ -8646,6 +8750,26 @@ export interface paths {
         put?: never;
         /** Approval Decision */
         post: operations["approval_decision_api_hermes_approvals__task_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hermes/ws/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Websocket Ticket
+         * @description A ticket that opens ``/api/hermes/ws`` once, within 30 seconds (H159).
+         */
+        post: operations["websocket_ticket_api_hermes_ws_ticket_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -30877,6 +31001,86 @@ export interface operations {
             };
         };
     };
+    auth_providers_api_auth_providers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    auth_code_api_auth_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    auth_oidc_start_api_auth_oidc_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    auth_oidc_callback_api_auth_oidc_callback_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+        };
+    };
     auth_logout_api_auth_logout_post: {
         parameters: {
             query?: never;
@@ -41533,6 +41737,26 @@ export interface operations {
             };
         };
     };
+    events_ticket_api_kanban_events_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     status_api_hermes_status_get: {
         parameters: {
             query?: never;
@@ -41723,6 +41947,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    websocket_ticket_api_hermes_ws_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

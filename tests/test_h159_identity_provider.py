@@ -6,6 +6,7 @@ the PKCE check and the signatures run over real HTTP through the hub's own clien
 import base64
 import hashlib
 import json
+import logging
 import sys
 import threading
 import time
@@ -382,6 +383,7 @@ def test_failed_sign_ins_are_counted_but_an_outage_is_not(idp):
 def test_nothing_the_provider_sent_reaches_the_audit_or_the_log(idp, monkeypatch, caplog):
     rows = []
     monkeypatch.setattr(browser_auth, "submit_auth_event", lambda kind, **row: rows.append((kind, row)))
+    caplog.set_level(logging.INFO)                 # what a hub writes, whatever an earlier test left
     c = _browser()
     address = idp.sign_in(_start(c))
     assert _back(c, address).status_code == 303
@@ -390,5 +392,11 @@ def test_nothing_the_provider_sent_reaches_the_audit_or_the_log(idp, monkeypatch
     _back(c, idp.sign_in(_start(c)))
     assert [(kind, row["reason"], row["surface"]) for kind, row in rows] == [
         ("auth_success", "sign_in", "sign_in_provider"), ("auth_failure", "refused", "sign_in_provider")]
-    said = caplog.text + json.dumps(rows)
-    assert not any(word in said for word in (CLIENT_PASS, "owner-subject", "somebody", "id_token", address))
+    # The browser of this test writes down the addresses it opens too; the hub asks nobody at ORIGIN.
+    lines = [record.getMessage() for record in caplog.records
+             if not (record.name == "httpx" and f" {ORIGIN}/" in record.getMessage())]
+    assert any("/realm/token" in line for line in lines)      # the hub's own lines are read
+    said = "\n".join(lines) + json.dumps(rows)
+    query = parse_qs(urlsplit(address).query)
+    assert not any(word in said for word in (CLIENT_PASS, "owner-subject", "somebody", "id_token", address,
+                                             query["code"][0], query["state"][0]))
