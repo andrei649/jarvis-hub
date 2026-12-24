@@ -88,7 +88,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -200,6 +200,20 @@ class SendOutcome:
     fatal: str | None = None
     #: How long the platform asked to wait (429).
     retry_after: float | None = None
+    #: H090: the closed kind (``send_result.KINDS``) when *kind* alone does not say it.
+    family: str | None = None
+    #: The platform's ids of the messages it confirmed.
+    message_ids: list[int] = field(default_factory=list)
+    #: The common resend rule (``ChannelAdapter.with_retry``): when this message was first tried,
+    #: how often it went again, and whether its failure is final.
+    first_try: float | None = None
+    resends: int = 0
+    settled: bool = False
+
+    def forget_failure(self) -> None:
+        """A new try begins: only what it says counts. What already arrived stays noted."""
+        self.kind = self.family = self.fatal = self.retry_after = None
+        self.dead = self.settled = False
 
 
 _OUTCOME: contextvars.ContextVar[SendOutcome | None] = contextvars.ContextVar(
@@ -257,7 +271,14 @@ def classify_send_failure(*, status: int | None = None, description: str = "",
     if 500 <= status <= 599:
         # The platform failed while handling it; it may have stored the message.
         return SendOutcome(kind="server_error", ambiguous=True)
-    return SendOutcome(kind=f"http_{int(status)}")
+    return SendOutcome(kind=f"http_{int(status)}", family=_family_of_refusal(text))
+
+
+def _family_of_refusal(text: str) -> str | None:
+    """H090: what a refused request was refused for, when the platform's words say it."""
+    if "too long" in text or "too big" in text or "too large" in text:
+        return "too_long"
+    return None
 
 
 def _asked_wait(exc: BaseException | None) -> float | None:
@@ -281,7 +302,7 @@ def note_send_failure(*, status: int | None = None, description: str = "",
         found = SendOutcome(kind="error")
     if channel_level and found.dead:
         found.dead, found.fatal = False, found.kind
-    outcome.kind = found.kind
+    outcome.kind, outcome.family = found.kind, found.family
     outcome.ambiguous = outcome.ambiguous or found.ambiguous
     outcome.dead = found.dead
     outcome.fatal = found.fatal or outcome.fatal
@@ -303,8 +324,15 @@ def note_unconfirmed_ack() -> None:
     """
     outcome = _OUTCOME.get()
     if outcome is not None:
-        outcome.kind = "missing_ack"
+        outcome.kind, outcome.family = "missing_ack", None
         outcome.ambiguous = True
+
+
+def note_message_id(message_id: int) -> None:
+    """The platform confirmed a message under this id."""
+    outcome = _OUTCOME.get()
+    if outcome is not None and message_id not in outcome.message_ids:
+        outcome.message_ids.append(message_id)
 
 
 def watched() -> bool:

@@ -37,7 +37,7 @@ async def test_channel_send_contract_denial_blocks_adapter(monkeypatch):
 
     ok = await manager.send("telegram", "private body", chat_id=99)
 
-    assert ok is False
+    assert bool(ok) is False
     assert adapter.sent == []
 
 
@@ -69,7 +69,7 @@ async def test_channel_send_contract_payload_is_shape_only(monkeypatch):
         token="secret-token",
     )
 
-    assert ok is True
+    assert bool(ok) is True
     assert adapter.sent == [
         ("private body", {"chat_id": 99, "token": "secret-token"}),
     ]

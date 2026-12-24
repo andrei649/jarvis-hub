@@ -459,9 +459,9 @@ async def test_every_reply_gets_a_receipt_and_no_body_is_stored(tmp_path):
     manager, _channel = _manager(server, tmp_path)
     store = delivery_ledger.store()
     secret = "the alarm code is 4321"
-    assert await manager.send("telegram", secret, chat_id=OWNER) is True
+    assert bool(await manager.send("telegram", secret, chat_id=OWNER)) is True
     server.send_failure = (500, {"ok": False, "description": "Internal"})
-    assert await manager.send("telegram", "second", chat_id=OWNER) is False
+    assert bool(await manager.send("telegram", "second", chat_id=OWNER)) is False
     states = [r["state"] for r in _rows(store)]
     assert states == ["unknown", "sent"]      # a 5xx may have been stored: never claimed failed
     raw = sqlite3.connect(store.path).iterdump()
@@ -484,7 +484,7 @@ async def test_a_partial_send_is_recorded_as_partial(tmp_path):
         return await original(request)
 
     _channel.client = httpx.AsyncClient(transport=httpx.MockTransport(second_chunk_fails))
-    assert await manager.send("telegram", "word " * 2000, chat_id=OWNER) is False
+    assert bool(await manager.send("telegram", "word " * 2000, chat_id=OWNER)) is False
     assert _rows(delivery_ledger.store())[0]["state"] == "partial"
 
 
@@ -494,18 +494,18 @@ async def test_a_dead_chat_is_not_retried_is_listed_and_heals(tmp_path):
     manager, channel = _manager(server, tmp_path)
     store = delivery_ledger.store()
     server.send_failure = (403, {"ok": False, "description": "Forbidden: bot was blocked by the user"})
-    assert await manager.send("telegram", "hello", chat_id=55) is False
+    assert bool(await manager.send("telegram", "hello", chat_id=55)) is False
     assert store.is_dead("telegram", 55)
     assert store.dead_targets()[0]["reason"] == "forbidden"
     before = server.requests
-    assert await manager.send("telegram", "again", chat_id=55) is False
+    assert bool(await manager.send("telegram", "again", chat_id=55)) is False
     assert server.requests == before                       # not even tried
     assert _rows(store)[0]["state"] == "skipped" and _rows(store)[0]["error"] == "dead_target"
     # the chat writes to the bot again: the flag lifts and the next reply is tried
     channel._heal_dead_target({"update_id": 1, "message": {"chat": {"id": 55}, "from": {"id": 55}}})
     assert not store.is_dead("telegram", 55)
     server.send_failure = None
-    assert await manager.send("telegram", "back", chat_id=55) is True
+    assert bool(await manager.send("telegram", "back", chat_id=55)) is True
 
 
 @pytest.mark.asyncio
@@ -513,7 +513,7 @@ async def test_a_thread_level_not_found_does_not_kill_the_chat(tmp_path):
     server = FakeTelegram()
     manager, _channel = _manager(server, tmp_path)
     server.send_failure = (400, {"ok": False, "description": "Bad Request: message thread not found"})
-    assert await manager.send("telegram", "hello", chat_id=56) is False
+    assert bool(await manager.send("telegram", "hello", chat_id=56)) is False
     assert not delivery_ledger.store().is_dead("telegram", 56)
 
 
@@ -532,11 +532,11 @@ async def test_a_crash_never_double_sends(tmp_path, monkeypatch):
     assert store.get(in_flight.id)["state"] == "unknown"
     assert store.get(never_sent.id)["state"] == "failed"
     # The restarted hub produces the same keyed reply: it is not sent again...
-    assert await manager.send("telegram", "the reply", chat_id=OWNER, delivery_key="turn-1") is False
+    assert bool(await manager.send("telegram", "the reply", chat_id=OWNER, delivery_key="turn-1")) is False
     assert server.sent == []
     # ...but the provably unsent one may go out, once.
-    assert await manager.send("telegram", "other", chat_id=OWNER, delivery_key="turn-2") is True
-    assert await manager.send("telegram", "other", chat_id=OWNER, delivery_key="turn-2") is True
+    assert bool(await manager.send("telegram", "other", chat_id=OWNER, delivery_key="turn-2")) is True
+    assert bool(await manager.send("telegram", "other", chat_id=OWNER, delivery_key="turn-2")) is True
     assert len(server.sent) == 1
 
 

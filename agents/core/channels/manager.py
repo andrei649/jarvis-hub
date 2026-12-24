@@ -22,6 +22,9 @@ from ..log import log_error
 from . import delivery_ledger, redelivery, turn_answers, turn_key
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
+from .catalog import SHIPPED, sending
+from .descriptor import REPLY_KIND, SEND_KIND, ChannelDescriptor
+from .send_result import SendResult, result_of
 
 logger = logging.getLogger("jarvis.channels.manager")
 
@@ -38,6 +41,8 @@ class CardAttempt:
     """
 
     disposition: Literal["not_attempted", "skipped", "sent", "failed", "partial", "unknown"] = "not_attempted"
+    #: H090: how the send ended, in the words every send answers with; None when none was tried.
+    result: SendResult | None = None
 
 
 def _safe_mode_active() -> bool:
@@ -54,21 +59,19 @@ def _safe_mode_active() -> bool:
 CREDENTIAL_CHANGE_SETTLED = frozenset(
     {"resumed", "no_credential", "invalid_credential", "paused", "safe_mode", "shutdown", "unknown"})
 
-CHANNEL_SEND_CONTRACT_KIND = "channel.send"
+CHANNEL_SEND_CONTRACT_KIND = SEND_KIND
 CHANNEL_REPLY_TRANSPORT_CONTRACT_KIND = "channel.reply.transport"
 _SAFE_CONTRACT_TOKEN = re.compile(r"^[A-Za-z0-9_.:/@\-]{1,200}$")
-# Generic orchestrator responses are limited to the channels listed here; any other
-# channel name is refused by the contract, whatever adapter is registered under it.
-_SUPPORTED_SEND_CHANNELS = frozenset({"telegram", "web", "voice"})
-_SUPPORTED_REPLY_CHANNELS = frozenset({"telegram", "web"})
+# A message leaves only on a shipped channel, under a kind its own declaration names
+# (``catalog.SHIPPED``); any other channel name is refused by the contract, whatever adapter
+# is registered under it and whatever that adapter declares.
+_SUPPORTED_SEND_CHANNELS = frozenset(sending(SEND_KIND))
+_SUPPORTED_REPLY_CHANNELS = frozenset(sending(REPLY_KIND))
 
 
 #: H081 — which send kwarg names the chat a reply goes to, per channel (for the ledger
 #: row and the dead-target registry). A channel with no per-chat target is "default".
-_TARGET_KEYS = {
-    "telegram": ("chat_id",),
-    "web": ("client_id",),
-}
+_TARGET_KEYS = {name: shipped.target_keys for name, shipped in SHIPPED.items()}
 
 
 def _delivery_target(channel: str, adapter, kwargs: dict) -> str:
@@ -153,6 +156,21 @@ CHANNEL_SEND_CONTRACT = _channel_send_contract_template()
 CHANNEL_REPLY_TRANSPORT_CONTRACT = _channel_reply_transport_contract_template()
 
 
+def _require_contract(channel: ChannelAdapter) -> None:
+    """H090: raises TypeError for an adapter that does not keep the channel contract, so none is
+    ever reachable with a send that skips the common gate, resend rule and typed answer, or with
+    an outbound path nobody declared a governed kind for."""
+    if not isinstance(channel, ChannelAdapter):
+        return       # not of the hub: a stand-in, whose answers ``_ledgered`` types
+    name = type(channel).__name__
+    if not getattr(type(channel).send, "__outbound_safe__", False):
+        raise TypeError(f"{name}.send must be a coroutine function: the channel contract wraps it")
+    if not isinstance(channel.descriptor, ChannelDescriptor):
+        raise TypeError(f"{name}.descriptor must be a ChannelDescriptor")
+    if not channel.descriptor.send_kinds:
+        raise TypeError(f"{name}.descriptor names no send kind (send_kinds)")
+
+
 class ChannelManager:
     def __init__(self):
         self.channels: dict[str, ChannelAdapter] = {}
@@ -180,6 +198,7 @@ class ChannelManager:
         self._platform_retire_tasks: dict[tuple[str, int], asyncio.Task] = {}
 
     def register(self, channel: ChannelAdapter) -> None:
+        _require_contract(channel)
         cid = channel.channel_id
         old = self.channels.get(cid)
         if old is not channel:
@@ -834,37 +853,38 @@ class ChannelManager:
             return
         await self.send(other, text, voice=False, plain=True, **kwargs)
 
-    async def send(self, channel: str, response, **kwargs) -> bool:
+    async def send(self, channel: str, response, **kwargs) -> SendResult:
         """Dispatch a generic response on a direct-send channel. A channel outside
         ``_SUPPORTED_SEND_CHANNELS`` is refused, never sent."""
         ch = self.channels.get(channel)
         if not ch:
-            return False
+            return SendResult.refused("no_channel")
         from .outbound_safety import is_silence
 
         # Even a no-op reply must not silently accept an invalid supplied key.
         if "delivery_key" in kwargs and not delivery_ledger.valid_delivery_key(kwargs["delivery_key"]):
-            return False
+            return SendResult.refused("bad_delivery_key")
         if is_silence(_delivery_text(response)):
             # H069: the agent's choice to send nothing — no message and no receipt.
-            return True
+            return SendResult.sent("silence")
         delivery_key = kwargs.pop("delivery_key", None)
         if self._contract_denial(channel, response, kwargs) is not None:
-            return False
+            return SendResult.refused("contract")
         if channel in ("telegram", "web"):
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response, **kwargs), reply=True)
         elif channel == "voice":
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response))
-        return False
+        return SendResult.refused("no_channel")
 
-    async def send_again(self, channel: str, response, delivery: delivery_ledger.Delivery, **kwargs) -> bool:
+    async def send_again(self, channel: str, response, delivery: delivery_ledger.Delivery,
+                         **kwargs) -> SendResult:
         """H081 — one more try of a kept reply, as its own receipt (:mod:`.redelivery`)."""
         ch = self.channels.get(channel)
         if ch is None or self._contract_denial(channel, response, kwargs) is not None:
             delivery.give_up("not_sent")
-            return False
+            return SendResult.refused("contract")
         return await self._ledgered(channel, ch, response, kwargs, None,
                                     lambda: ch.send(response, **kwargs), delivery=delivery)
 
@@ -872,7 +892,7 @@ class ChannelManager:
     async def _ledgered(channel: str, adapter, response, kwargs: dict,
                         delivery_key, send, *, require_ack: bool = False,
                         card_attempt: CardAttempt | None = None, answer: bool = True, reply: bool = False,
-                        delivery: delivery_ledger.Delivery | None = None) -> bool:
+                        delivery: delivery_ledger.Delivery | None = None) -> SendResult:
         """H081 — one send with its ledger row: pending, attempting, then sent / failed /
         partial / unknown. A dead target or a duplicate ``delivery_key`` is not sent (a
         duplicate of a delivered send answers True). A caller's own key needs a durable
@@ -880,11 +900,12 @@ class ChannelManager:
         even when no receipt can be written. *reply*: words, whose text is kept when they
         belong to a chat's turn (a card is not: its buttons end with the process). *answer*
         False: the caller records the message in its inbox thread itself. *delivery*: the open
-        row of an earlier try, instead of a new one."""
+        row of an earlier try, instead of a new one. A resend of the common rule
+        (``ChannelAdapter.with_retry``) happens inside *send*: it is the same row and the same key."""
         keyed = delivery_key is not None
         claimed = keyed or delivery is not None
         if not delivery_ledger.valid_delivery_key(delivery_key):
-            return False
+            return SendResult.refused("bad_delivery_key")
         try:
             store = delivery_ledger.store()
         except asyncio.CancelledError:
@@ -893,7 +914,7 @@ class ChannelManager:
             logger.warning("Delivery ledger unavailable", exc_info=True)
             store = None
         if keyed and store is None:
-            return False
+            return SendResult.refused("not_recorded")
         target = _delivery_target(channel, adapter, kwargs)
         if store is not None and delivery is None:
             try:
@@ -906,25 +927,28 @@ class ChannelManager:
             except Exception:
                 logger.warning("Delivery ledger claim unavailable", exc_info=True)
                 if keyed:
-                    return False
+                    return SendResult.refused("not_recorded")
         if keyed and delivery is None:
-            return False
+            return SendResult.refused("not_recorded")
         if delivery is not None and not delivery.send:
             if card_attempt is not None:
                 card_attempt.disposition = "skipped"
-            return delivery.already_sent
+            if delivery.already_sent:
+                return SendResult.sent("duplicate")
+            return (SendResult.failed("not_found", "dead_target") if delivery.dead
+                    else SendResult.refused("already_tried"))
         outcome, token = delivery_ledger.begin_outcome()
         try:
             if delivery is not None:
                 if claimed:
                     try:
                         if delivery.attempting_checked() is not True:
-                            return False
+                            return SendResult.refused("not_recorded")
                     except asyncio.CancelledError:
                         raise
                     except Exception:
                         logger.warning("Delivery ledger attempt claim unavailable", exc_info=True)
-                        return False
+                        return SendResult.refused("not_recorded")
                 else:
                     delivery.attempting()
             try:
@@ -933,13 +957,15 @@ class ChannelManager:
                     # Keep the conservative state until the adapter returns.
                     card_attempt.disposition = "unknown"
                 with turn_answers.claimed():
-                    ok = bool(await send())
+                    result = result_of(await send(), outcome)
+                ok = bool(result)
                 if (require_ack and not ok and outcome.kind is None and not outcome.partial
                         and not outcome.ambiguous and not outcome.dead and not outcome.fatal):
                     # A card transport returned no usable native receipt. It may have
                     # reached the platform; retain an adapter's definite failure note.
                     outcome.kind = "missing_ack"
                     outcome.ambiguous = True
+                    result = result_of(False, outcome)
             except BaseException as exc:
                 if card_attempt is not None:
                     card_attempt.disposition = "unknown"
@@ -955,6 +981,7 @@ class ChannelManager:
                 "sent" if ok else "partial" if outcome.partial else
                 "unknown" if outcome.ambiguous else "failed"
             )
+            card_attempt.result = result
         if delivery is not None:
             delivery.finished(ok, outcome)
         if answer and (ok or outcome.partial or outcome.ambiguous):
@@ -966,7 +993,7 @@ class ChannelManager:
             # H100: the platform refused the credential on a send of a channel with no
             # healthy poll proving otherwise: show it, do not hide it.
             health.failed_fatally(outcome.fatal)
-        return ok
+        return result
 
     async def send_pending_card(self, channel: str, response, markup: dict, *,
                                 attempt: CardAttempt | None = None, **kwargs) -> int | None:
@@ -1000,7 +1027,7 @@ class ChannelManager:
                                   require_ack=True, card_attempt=attempt)
         return receipt if ok else None
 
-    async def send_channel_reply(self, channel: str, response, **kwargs) -> bool:
+    async def send_channel_reply(self, channel: str, response, **kwargs) -> SendResult:
         """Dispatch an already-governed `channel.reply` task.
 
         This is the transport seam consumed by ChannelReplyBroker.execute after the
@@ -1009,30 +1036,30 @@ class ChannelManager:
         """
         ch = self.channels.get(channel)
         if not ch:
-            return False
+            return SendResult.refused("no_channel")
         delivery_key = kwargs.pop("delivery_key", None)
         if self._reply_contract_denial(channel, response, kwargs) is not None:
-            return False
+            return SendResult.refused("contract")
         if channel in _SUPPORTED_REPLY_CHANNELS:
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response, **kwargs), answer=False)
-        return False
+        return SendResult.refused("no_channel")
 
     async def send_channel_file(self, channel: str, item, *, chat_id, message_thread_id=None,
-                                delivery_key=None, **_reply) -> bool:
+                                delivery_key=None, **_reply) -> SendResult:
         """H107: the file of an approved ``channel.reply`` task. The channel must carry files, and
         the chat must still be the owner's: who that is can change while a request waits. A file
         the platform does not take is answered there with the reason."""
         ch = self.channels.get(channel)
         owners = getattr(ch, "is_owner_chat", None)
         if ch is None or not ch.descriptor.supports_media or not callable(owners) or owners(chat_id) is not True:
-            return False
+            return SendResult.refused("recipient_not_allowed")
         label, where = f"[file: {item.name}]", {"chat_id": chat_id}
         if self._reply_contract_denial(channel, label, where) is not None:
-            return False
+            return SendResult.refused("contract")
         failed: list = []
 
-        async def transport() -> bool:
+        async def transport() -> SendResult:
             ok = await ch.send_file(chat_id, item, message_thread_id=message_thread_id)
             if not ok:
                 failed.append(delivery_ledger.current_outcome())

@@ -13,6 +13,8 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from .base import ChannelAdapter
+from .catalog import SHIPPED
+from .send_result import SendResult
 
 logger = logging.getLogger("jarvis.channels.web")
 
@@ -26,6 +28,8 @@ class WebClient:
 
 
 class WebChannel(ChannelAdapter):
+    descriptor = SHIPPED["web"]
+
     def __init__(self, handler: Optional[Callable] = None):
         super().__init__("web", handler)
         self.clients: dict[str, WebClient] = {}
@@ -40,6 +44,7 @@ class WebChannel(ChannelAdapter):
         self._running = False
         if self._cleanup_task:
             self._cleanup_task.cancel()
+        await self.close_lanes()
         for cid in list(self.clients):
             await self.disconnect(cid)
         logger.info("Web channel stopped")
@@ -62,17 +67,13 @@ class WebChannel(ChannelAdapter):
         self.clients.pop(client_id, None)
         logger.info(f"Web client disconnected: {client_id}")
 
-    async def send(self, message: str, client_id: str = None, **kwargs) -> bool:
-        if client_id:
-            client = self.clients.get(client_id)
-            if client:
-                await client.queue.put({"type": "message", "content": message})
-                return True
-            return False
-
-        for cid in list(self.clients):
-            await self.clients[cid].queue.put({"type": "message", "content": message})
-        return bool(self.clients)
+    async def send(self, message: str, client_id: str = None, **kwargs) -> SendResult:
+        windows = ([self.clients[client_id]] if client_id in self.clients else []) if client_id \
+            else list(self.clients.values())
+        for client in windows:
+            await client.queue.put({"type": "message", "content": message})
+        # A window that is not open is nobody to send to; it takes no resend.
+        return SendResult.sent() if windows else SendResult.failed("not_found", "no_client")
 
     async def send_token(self, token: str, client_id: str):
         client = self.clients.get(client_id)
@@ -88,6 +89,9 @@ class WebChannel(ChannelAdapter):
         payload = {"type": "dashboard", "content": data}
         for cid in list(self.clients):
             await self.clients[cid].queue.put(payload)
+
+    def session_key(self, options: dict):
+        return options.get("client_id") or "default"
 
     async def receive(self, text: str, client_id: str = None, **kwargs) -> Any:
         logger.info(f"Web input from {client_id}: {text[:40]}")

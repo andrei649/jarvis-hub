@@ -362,6 +362,6 @@ def test_the_voice_channel_deletes_the_clip_it_played(clip_dir, monkeypatch):
     channel = VoiceChannel.__new__(VoiceChannel)
     channel.pipeline = VoicePipeline.__new__(VoicePipeline)
     channel.pipeline.tts = TTSEngine()
-    assert asyncio.run(channel.send("Hello.", lang="en")) is True
+    assert bool(asyncio.run(channel.send("Hello.", lang="en"))) is True
     assert heard == [b"audio-1-Hello."]
     assert _left(folder) == []

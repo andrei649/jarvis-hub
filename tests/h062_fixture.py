@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from agents.core.channels.base import ChannelAdapter
-from agents.core.channels.descriptor import ChannelDescriptor
+from agents.core.channels.descriptor import SEND_KINDS, ChannelDescriptor
 from agents.core.channels.manager import ChannelManager
 from agents.core.commands import build_default_registry
 from agents.core.memory import conversation, persistence
@@ -24,7 +24,7 @@ OWNER_USER = 42
 class Telegram(ChannelAdapter):
     """A Telegram transport that records what it was asked to send."""
 
-    descriptor = ChannelDescriptor(max_message_length=4096)
+    descriptor = ChannelDescriptor(max_message_length=4096, send_kinds=SEND_KINDS)
     token = "fixture"
     api_base = "local"
 

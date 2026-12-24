@@ -106,7 +106,7 @@ def test_the_running_bot_goes_through_the_proxy_and_waits_for_it_when_it_is_down
                 if world.api.asked("getUpdates"):
                     break
                 await asyncio.sleep(0.02)
-            assert await channel.send("hello", chat_id=7) is True
+            assert bool(await channel.send("hello", chat_id=7)) is True
         finally:
             await channel.stop()
 
@@ -156,7 +156,7 @@ def test_an_unusable_address_written_by_hand_stops_the_channel_instead_of_going_
     async def story():
         channel = TelegramChannel(GOOD)
         await channel.start()
-        sent = await channel.send("hello", chat_id=7)
+        sent = bool(await channel.send("hello", chat_id=7))
         state = (channel._running, channel.health_snapshot()["fatal"], sent)
         await channel.stop()
         return state

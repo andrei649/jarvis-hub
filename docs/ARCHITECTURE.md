@@ -491,7 +491,9 @@ not participate as an `LLMBackend` in Jarvis's native tool loop.
 
 | Path | Purpose | Key symbols |
 |------|---------|-------------|
-| `agents/core/channels/base.py` | Abstract channel | `ChannelAdapter.start/stop/send/receive` |
+| `agents/core/channels/base.py` | Abstract channel, and what every channel shares (H090): the outbound gate and receipt around `send`; the one resend rule (`with_retry`: again only when nothing can have arrived and waiting helps, that is a platform that could not be reached (after 0.5 and 1.5 s) or one that asked for at most 10 s (once), and never later than 12 s after the first try); the typing sign (`typing`: from 1.5 s into a turn, every 4 s, until the turn ends, quiet while a question or an approval card waits for the person); one conversation at a time (`in_session` on `ChatLanes`; a stop, an approval, `/btw` and a look at background work go beside the running turn) | `ChannelAdapter.start/stop/send/receive`, `with_retry`, `typing`, `in_session` |
+| `agents/core/channels/send_result.py` | H090: the one answer of every send, by an adapter, the channel manager or a reply written in place: `SendResult` with `status` (`sent`, `partial`, `unknown`, `failed`), a `kind` from one closed list (`too_long`, `bad_format`, `forbidden`, `not_found`, `rate_limited`, `unauthorized`, `not_connected`, `unconfirmed`, `refused`, `unknown`), the wait a platform asked for and its message ids; true exactly when it was sent. A card whose buttons are bound to a message answers with that message's id instead (`send_pending_card`, owner-once and consent cards), and the typed result of a prompt card is in `CardAttempt.result` | `SendResult`, `KINDS`, `explain`, `confirmed` |
+| `agents/core/channels/catalog.py` | H090: the channels Nerva ships, each with its descriptor. Which channel takes a message under `channel.send` or `channel.reply`, and which option names a chat, is derived from it; any other name is refused, whatever is registered under it | `SHIPPED`, `sending` |
 | `agents/core/channels/web.py` | SSE streaming channel | `WebChannel` |
 | `agents/core/channels/voice.py` | Voice channel — wraps `VoicePipeline` (server-side mic) | `VoiceChannel` |
 | `agents/core/channels/telegram.py` | Telegram bot | `TelegramChannel`, `send_card`, `on_callback` |
@@ -1435,9 +1437,16 @@ Reference adopters: `agents/core/security/audit.py`, `agents/core/skills/marketp
 ### Add a channel
 
 1. Create `agents/core/channels/<name>.py` subclassing `ChannelAdapter`.
-2. Implement `start()`, `stop()`, `send(message, **kwargs)`.
-3. In `agents/web.py:lifespan`, instantiate and `await orch.register_channel(my_channel)`.
-4. Call `orch.start_channels()` already handles starting all registered channels.
+2. Implement `start()`, `stop()` and `async send(message, **kwargs)`: hand the message over once and
+   answer a `SendResult` (or a bool, with the cause given to `delivery_ledger.note_send_failure`).
+   The base class sends again when that is safe; a message of several parts passes each part
+   through `with_retry`. For the typing sign and the order of turns say where a message belongs:
+   `typing_target`, `_show_typing` and `session_key`; `stop()` calls `close_lanes()`.
+3. Declare the channel in `agents/core/channels/catalog.py` and use that entry as the class's
+   `descriptor`. Its `send_kinds` name the governed kinds it sends under; without one
+   `ChannelManager.register` refuses the adapter.
+4. In `agents/web.py:lifespan`, instantiate and `await orch.register_channel(my_channel)`.
+5. `orch.start_channels()` already handles starting all registered channels.
 
 ---
 

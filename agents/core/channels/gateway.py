@@ -364,9 +364,12 @@ class Gateway:
         self._rate_limits[channel].append(now)
         return True
 
-    def pre_lane_interrupt(self, *, channel: str, sender: str, chat_id,
+    def pre_lane_interrupt(self, *, channel: str, sender: str | None, chat_id=None, client_id=None,
                            message_thread_id=None, text: str = "", chat_type=None) -> bool:
-        """Probe Telegram's current admission before its occupied chat lane.
+        """Probe a channel's current admission before its occupied chat lane.
+
+        Telegram, and the owner's own surfaces: the browser and the host microphone name no
+        sender, exactly as in :meth:`route`, so there is nobody to look up in the pairing store.
 
         This does not reserve a rate slot or pair anyone. The later route still
         makes the actual admission decision against then-current state. *text* is the
@@ -374,7 +377,8 @@ class Gateway:
         never signals it, so it is not probed at all. *chat_type* rides along so the
         handler can tell a command this sender may not run (H058), which signals nothing.
         """
-        if channel != "telegram" or not callable(self.interrupt_handler):
+        own_surface = channel in ("web", "voice") and sender is None
+        if (channel != "telegram" and not own_surface) or not callable(self.interrupt_handler):
             return False
         from ..commands import side_question_command_name
 
@@ -384,13 +388,15 @@ class Gateway:
         if sum(now - stamp < self._window for stamp in self._rate_limits.get(channel, ())) >= self._max_rate:
             return False
         try:
+            if own_surface:
+                return bool(self.interrupt_handler(channel=channel, sender=None, client_id=client_id, text=text))
             if self.pairing is not None and self.pairing.is_allowed(channel, str(sender)) is not True:
                 return False
             return bool(self.interrupt_handler(
                 channel=channel, sender=str(sender), chat_id=chat_id,
                 message_thread_id=message_thread_id, text=text, chat_type=chat_type))
         except Exception:
-            logger.warning("Telegram pre-lane code interruption unavailable", exc_info=True)
+            logger.warning("pre-lane code interruption unavailable", exc_info=True)
             return False
 
     def pre_lane_refused(self, *, channel: str, sender: str, chat_id, text: str = "",

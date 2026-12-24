@@ -35,12 +35,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import directory, turn_key
+from .catalog import sending
+from .descriptor import SEND_KIND
+from .send_result import explain
 
 logger = logging.getLogger("jarvis.channels.outbound")
 
 #: Channels that can accept a message addressed to the owner with no prior thread.
-#: Mirrors the dispatch arms of ``ChannelManager.send``.
-DIRECT_SEND_CHANNELS = ("telegram", "web", "voice")
+#: The channels ``ChannelManager.send`` takes, from the same declarations.
+DIRECT_SEND_CHANNELS = sending(SEND_KIND)
 
 #: Longest message this seam will carry. The per-channel cap in the descriptor is
 #: usually smaller and the adapter chunks to it; this is only the outer bound that
@@ -268,20 +271,20 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
         # of the turn it may run in, and nothing sends it again after a restart.
         with turn_key.outside():
             if manager is not None:
-                delivered = bool(await manager.send(name, body, **kwargs))
+                result = await manager.send(name, body, **kwargs)
             else:
                 adapter = (getattr(orch, "channels", None) or {})[name]
-                delivered = bool(await adapter.send(body, **kwargs))
+                result = await adapter.send(body, **kwargs)
     except Exception as exc:
         logger.warning("channel.send failed on %s (type=%s)", name, type(exc).__name__)
         return {"ok": False, "reason": f"{name} raised {type(exc).__name__}"}
 
-    if not delivered:
+    if not result:
         # A refusal is still an attempt the owner made; record it or the log implies
         # nothing was tried.
         _audit(orch, {"channel": name, "chars": len(body), "source": source, "delivered": False,
                       **addressed})
-        return {"ok": False, "reason": f"{name} refused the message"}
+        return {"ok": False, "reason": explain(name, result)}
 
     audited = _audit(orch, {
         "channel": name, "chars": len(body), "source": source, "delivered": True, **addressed,

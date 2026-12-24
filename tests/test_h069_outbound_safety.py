@@ -155,8 +155,8 @@ async def test_a_direct_adapter_send_is_sanitized_and_silence_is_not_sent():
             return True
 
     probe = _Probe("probe")
-    assert await probe.send(f"k={ANTHROPIC}") is True
-    assert await probe.send("[SILENT]") is True
+    assert bool(await probe.send(f"k={ANTHROPIC}")) is True
+    assert bool(await probe.send("[SILENT]")) is True
     assert sent == ["k=[REDACTED:anthropic_key]"]
 
 
@@ -272,7 +272,7 @@ async def test_the_manager_sends_nothing_for_silence():
 
     manager = ChannelManager()
     manager.channels["telegram"] = _Fake()
-    assert await manager.send("telegram", "[SILENT]", chat_id=1) is True
+    assert bool(await manager.send("telegram", "[SILENT]", chat_id=1)) is True
     assert sent == []
 
 

@@ -744,7 +744,7 @@ async def test_a_voice_mode_chat_reads_the_footer_and_hears_only_the_reply(tmp_p
     """The finding's probe, on the real ``TelegramChannel.send``: the text message carries
     the recall lines and the notice, the voice note says the reply and nothing else."""
     channel, speech = _voice_chat(tmp_path)
-    assert await channel.send(_footed(), chat_id=42) is True
+    assert bool(await channel.send(_footed(), chat_id=42)) is True
     [text] = channel.client.texts("sendMessage")
     assert all(line in text for line in FOOTER)
     assert speech.said == [REPLY]
@@ -763,13 +763,13 @@ async def test_a_streamed_reply_reads_the_footer_and_hears_only_the_reply(tmp_pa
     draft = TelegramDraft(channel, 42, interval=0)
     await draft.push("Am ales ")
     await draft.push("varianta simpla.")
-    assert await draft.finish(_footed()) is True
+    assert bool(await draft.finish(_footed())) is True
     assert channel.client.texts("editMessageText") == []
     assert all(line in channel.client.texts("sendMessage")[-1] for line in FOOTER)
     assert speech.said == [REPLY]
 
     channel, speech = _voice_chat(tmp_path)                      # a draft that never started
-    assert await TelegramDraft(channel, 42, interval=0).finish(_footed()) is True
+    assert bool(await TelegramDraft(channel, 42, interval=0).finish(_footed())) is True
     assert all(line in channel.client.texts("sendMessage")[-1] for line in FOOTER)
     assert speech.said == [REPLY]
 

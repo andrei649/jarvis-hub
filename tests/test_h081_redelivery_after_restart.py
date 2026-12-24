@@ -181,7 +181,7 @@ async def test_a_long_reply_whose_second_part_failed_comes_back_whole_and_labell
 
         async def post(url, **kwargs):
             calls.append(url)
-            if len(calls) == 2:
+            if len(calls) >= 2:                         # and every time it is tried again
                 import httpx
                 raise httpx.ConnectError("no route")
             return await real(url, **kwargs)

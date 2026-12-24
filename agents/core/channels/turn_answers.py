@@ -24,6 +24,7 @@ from . import delivery_ledger
 from .ephemeral import EphemeralReply
 from .media_delivery import extract_directives
 from .outbound_safety import sanitize_outbound
+from .send_result import SendResult, result_of
 
 logger = logging.getLogger("jarvis.channels.turn_answers")
 
@@ -67,16 +68,18 @@ def is_claimed() -> bool:
     return _CLAIMED.get()
 
 
-async def reported(channel: str, target: object, message: object, send: Callable[[], Awaitable]):
-    """``await send()``, and the message reported unless a caller claimed it."""
-    if _CLAIMED.get():
-        return await send()
-    with claimed(), delivery_ledger.outcome_scope() as outcome:
-        try:
-            sent = await send()
-        except asyncio.CancelledError:
-            note(channel, target, message, confirmed=False)     # it may have left already
-            raise
+async def reported(channel: str, target: object, message: object,
+                   send: Callable[[], Awaitable]) -> SendResult:
+    """``await send()`` as a ``SendResult``, and the message reported unless a caller claimed it."""
+    with delivery_ledger.outcome_scope() as outcome:
+        if _CLAIMED.get():
+            return result_of(await send(), outcome)
+        with claimed():
+            try:
+                sent = result_of(await send(), outcome)
+            except asyncio.CancelledError:
+                note(channel, target, message, confirmed=False)     # it may have left already
+                raise
     if sent or outcome.partial or outcome.ambiguous:
         note(channel, target, message, confirmed=bool(sent))
     return sent

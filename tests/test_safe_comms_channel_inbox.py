@@ -164,8 +164,8 @@ async def test_approved_channel_reply_sends_and_records_outbound(tmp_path):
     manager.register(removed)
     assert inbox.record_inbound("email", "hello", sender="ana@example.com",
                                 metadata={"to": "ana@example.com"}) is None
-    assert await manager.send("email", "must not send", to="ana@example.com") is False
-    assert await manager.send_channel_reply("email", "must not send", to="ana@example.com") is False
+    assert bool(await manager.send("email", "must not send", to="ana@example.com")) is False
+    assert bool(await manager.send_channel_reply("email", "must not send", to="ana@example.com")) is False
     for channel, reply in (("email", {"to": "ana@example.com"}), ("slack", {"slack_channel": "C1"}),
                            ("discord", {"channel_id": "123"}), ("sms", {"sms_to": "+15551234567"}),
                            ("ntfy", {"ntfy_topic": "home", "ntfy_context": "a" * 64})):

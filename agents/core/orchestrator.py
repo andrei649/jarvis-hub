@@ -3080,8 +3080,8 @@ class Orchestrator:
             return None
         return await self._slash_access_denial(text) if busy else None
 
-    def interrupt_channel_message(self, *, channel: str, sender: str,
-                                  chat_id=None, message_thread_id=None, text: str = "",
+    def interrupt_channel_message(self, *, channel: str, sender: str | None,
+                                  chat_id=None, client_id=None, message_thread_id=None, text: str = "",
                                   chat_type=None) -> bool:
         """Trusted adapter hook, before its chat lane occupies the turn queue. A ``/btw``
         side question (H414) is asked beside the running work and never interrupts it, and
@@ -3095,7 +3095,7 @@ class Orchestrator:
         thread_id = str(chat_id) if chat_id is not None else None
         if channel == "telegram" and message_thread_id:
             thread_id = f"{thread_id}:topic:{message_thread_id}"
-        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id)
+        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id, client_id=client_id)
         return self._interrupt_for_channel_source(
             source, cross_channel=self.get_setting("memory.cross_channel_sessions", False),
             principal=self._channel_principal(channel, sender, chat_id))

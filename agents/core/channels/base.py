@@ -1,20 +1,53 @@
 """
-base.py — Abstract channel adapter interface.
+base.py — what every channel adapter shares.
 
-Each channel (voice, web, telegram) implements send/receive
-and registers with the orchestrator for routing.
+Each channel (voice, web, telegram) supplies its transport and registers with the
+orchestrator for routing. What a conversation needs on every channel lives here once (H090):
+
+* **One answer to a send.** ``send`` always answers a :class:`~.send_result.SendResult`, whatever
+  the adapter's own code returns or raises.
+* **One resend rule** (:meth:`ChannelAdapter.with_retry`): a message is sent again only when it
+  surely did not arrive and waiting helps, at most twice.
+* **One typing sign** (:meth:`ChannelAdapter.typing`): shown again and again while a turn runs, on
+  a channel whose descriptor says it can.
+* **One conversation at a time** (:meth:`ChannelAdapter.in_session`): the turns of one conversation
+  run in the order they came, different conversations side by side.
 """
 
+import asyncio
+import contextlib
 import functools
 import inspect
 import logging
+import time
 from abc import ABC, abstractmethod
-from typing import Callable, ClassVar, Optional
+from collections.abc import Awaitable, Hashable
+from typing import Any, Callable, ClassVar, Optional
 
+from .chat_lanes import ChatLanes
 from .descriptor import ChannelDescriptor
 from .reconnect import ChannelHealth
+from .send_result import SendResult, absorb, kind_of, result_of
 
 logger = logging.getLogger("jarvis.channels")
+
+#: The waits before a message that could not be handed over is tried a second and a third time.
+RESEND_AFTER_S = (0.5, 1.5)
+#: A platform that asks to wait is waited for once, and not at all when it asks for longer than
+#: this: the caller is told how long.
+MAX_ASKED_WAIT_S = 10.0
+#: No resend starts later than this after the first try, so a dead line never holds a turn.
+RESEND_WINDOW_S = 12.0
+#: A turn answered faster than this shows no typing sign.
+TYPING_AFTER_S = 1.5
+#: How often the sign is shown again (Telegram drops it after five seconds).
+TYPING_EVERY_S = 4.0
+#: At stop, how long the turns already in their conversations' lanes get to finish.
+LANE_DRAIN_BUDGET = 2.0
+
+
+async def _resend_pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 def _outbound_safe(send):
@@ -22,10 +55,11 @@ def _outbound_safe(send):
     not sent (and counts as delivered), except already-policy-checked job output;
     every delivered text is sanitized first
     (:mod:`.outbound_safety`), copied to the inbox thread of its chat
-    (:mod:`.turn_answers`), and has a receipt (H081) when the caller does not write one."""
+    (:mod:`.turn_answers`), and has a receipt (H081) when the caller does not write one.
+    H090: the transport runs under the common resend rule, and the answer is a ``SendResult``."""
 
     @functools.wraps(send)
-    async def safe_send(self, message, *args, **kwargs):
+    async def safe_send(self, message, *args, **kwargs) -> SendResult:
         from . import delivery_ledger, media_delivery, outbound_safety, turn_answers
         from .manager import ChannelManager, _delivery_target
 
@@ -36,22 +70,34 @@ def _outbound_safe(send):
         if not literal_job_output and outbound_safety.is_silence(message):
             logger.info("Channel %s: the reply was the agent's silence token; nothing sent",
                         getattr(self, "channel_id", "?"))
-            return True
+            return SendResult.sent("silence")
         clean = outbound_safety.sanitize_outbound(message)
         if not (literal_job_output or self.descriptor.supports_media or kwargs.get("plain") is True):
             clean = media_delivery.unattached(clean)
         channel = getattr(self, "channel_id", "?")
         target = args[0] if args else _delivery_target(channel, self, kwargs)
+
+        async def transport() -> SendResult:
+            return await self.with_retry(lambda: send(self, clean, *args, **kwargs))
+
         if delivery_ledger.watched():
-            return await turn_answers.reported(channel, target, clean,
-                                               lambda: send(self, clean, *args, **kwargs))
+            return await turn_answers.reported(channel, target, clean, transport)
         options = {**kwargs, "chat_id": args[0]} if args and channel == "telegram" else kwargs
         return await ChannelManager._ledgered(
-            channel, self, clean, options, None, lambda: send(self, clean, *args, **kwargs),
+            channel, self, clean, options, None, transport,
             answer=not turn_answers.is_claimed(), reply=True)
 
     safe_send.__outbound_safe__ = True
     return safe_send
+
+
+class _TypingSign:
+    """One turn's typing sign in one chat; quiet while the turn waits for the person."""
+
+    __slots__ = ("quiet",)
+
+    def __init__(self) -> None:
+        self.quiet = False
 
 
 class ChannelAdapter(ABC):
@@ -59,6 +105,13 @@ class ChannelAdapter(ABC):
     #: default is the honest minimum — plain text, no cap, no edits — so an adapter that
     #: declares nothing is rendered conservatively rather than assumed capable.
     descriptor: ClassVar[ChannelDescriptor] = ChannelDescriptor()
+
+    #: The lanes of this channel's conversations (class default: a channel built without
+    #: ``__init__`` has none yet).
+    _lanes: Optional[ChatLanes] = None
+    #: ``Gateway.pre_lane_interrupt``: a message that will wait for the running turn of its
+    #: conversation may stop code that turn runs (H595). Unset, it only waits.
+    pre_turn_interrupt: Optional[Callable] = None
 
     def __init_subclass__(cls, **kwargs):
         # H069: every adapter's own ``send`` passes the outbound gate, whoever calls it
@@ -116,10 +169,196 @@ class ChannelAdapter(ABC):
         ...
 
     @abstractmethod
-    async def send(self, message: str, **kwargs) -> bool:
-        ...
+    async def send(self, message: str, **kwargs) -> SendResult:
+        """Hand *message* to the platform. An adapter's own code may answer a ``SendResult`` or a
+        plain bool (a failure's cause goes to ``delivery_ledger.note_send_failure``) and may raise;
+        its caller always gets a ``SendResult``."""
+
+    # ── the one resend rule ──────────────────────────────────────────────────────
+
+    async def with_retry(self, attempt: Callable[[], Awaitable]) -> SendResult:
+        """Run *attempt* (one message, or one part of it) and answer how it ended. It runs again,
+        at most twice, only when nothing of it can have arrived and waiting helps: the platform
+        could not be reached, or asked for a short wait (granted once). A failure that may have arrived, or that
+        a second try would only repeat, is final. Nested calls resend at the innermost one."""
+        from . import delivery_ledger
+
+        with delivery_ledger.outcome_scope() as outcome:
+            if outcome.first_try is None:
+                outcome.first_try = time.monotonic()
+            for tries in range(len(RESEND_AFTER_S) + 1):
+                outcome.forget_failure()
+                try:
+                    value: Any = await attempt()
+                except Exception as exc:
+                    value = False
+                    delivery_ledger.note_send_failure(exc=exc)
+                    if outcome.kind == "error":
+                        # Nothing says how far the request got before the adapter raised.
+                        outcome.kind, outcome.family, outcome.ambiguous = type(exc).__name__, "unknown", True
+                    logger.warning("Channel %s: a send failed (%s)",
+                                   getattr(self, "channel_id", "?"), type(exc).__name__)
+                if absorb(value, outcome):
+                    break
+                wait = self._resend_wait(outcome, tries)
+                if wait is None:
+                    outcome.settled = True
+                    break
+                outcome.resends += 1
+                logger.info("Channel %s: sending again in %.1f s (%s)",
+                            getattr(self, "channel_id", "?"), wait, kind_of(outcome))
+                await _resend_pause(wait)
+            return result_of(value, outcome)
+
+    @staticmethod
+    def _resend_wait(outcome, tries: int) -> Optional[float]:
+        """Seconds until the failed message may go again, or None when it must not."""
+        if outcome.settled or outcome.partial or outcome.ambiguous or tries >= len(RESEND_AFTER_S):
+            return None
+        kind, wait = kind_of(outcome), None
+        if kind == "not_connected":
+            wait = RESEND_AFTER_S[tries]
+        elif kind == "rate_limited" and tries == 0 and 0 < (outcome.retry_after or 0) <= MAX_ASKED_WAIT_S:
+            wait = float(outcome.retry_after)
+        if wait is None or time.monotonic() + wait - outcome.first_try > RESEND_WINDOW_S:
+            return None
+        return wait
+
+    # ── the typing sign ──────────────────────────────────────────────────────────
+
+    def typing_target(self, options: dict) -> Optional[Hashable]:
+        """The chat that is shown the sign while the turn received with *options* runs, or None."""
+        return None
+
+    async def _show_typing(self, target: Hashable) -> None:
+        """Show the platform's sign in *target* once. Only a channel that declares it has one."""
+        return None
+
+    @contextlib.asynccontextmanager
+    async def typing(self, target: Optional[Hashable]):
+        """Show *target* that an answer is being worked on, until the block ends. The sign is
+        cosmetic: a platform that does not take it changes nothing."""
+        if target is None or not self.descriptor.supports_typing:
+            yield
+            return
+        sign = _TypingSign()
+        signs = self.__dict__.setdefault("_typing_signs", {})
+        signs.setdefault(target, []).append(sign)
+        ended = asyncio.Event()
+        beat = asyncio.create_task(self._keep_typing(target, sign, ended), name=f"{self.channel_id}-typing")
+        try:
+            yield
+        finally:
+            ended.set()
+            beat.cancel()
+            signs[target].remove(sign)
+            if not signs[target]:
+                del signs[target]
+            # Not later than the turn: a sign shown after the answer would announce another one.
+            await asyncio.wait({beat}, timeout=1.0)
+
+    async def _keep_typing(self, target: Hashable, sign: _TypingSign, ended: asyncio.Event) -> None:
+        pause = TYPING_AFTER_S
+        while True:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ended.wait(), pause)
+            if ended.is_set():
+                return
+            pause = TYPING_EVERY_S
+            if sign.quiet:
+                continue
+            try:
+                await self._show_typing(target)
+            except Exception as exc:
+                logger.debug("Channel %s: no typing sign (%s)", self.channel_id, type(exc).__name__)
+
+    def quiet_typing(self, target: Hashable, quiet: bool = True) -> None:
+        """The turns of *target* wait for the person now (*quiet*), or go on."""
+        for sign in self.__dict__.get("_typing_signs", {}).get(target, ()):
+            sign.quiet = quiet
+
+    # ── one conversation at a time ───────────────────────────────────────────────
+
+    def session_key(self, options: dict) -> Optional[Hashable]:
+        """The conversation of a message received with *options*; its turns run one after another.
+        None: the adapter has already put this message in its conversation's lane."""
+        return None
+
+    @staticmethod
+    def beside_lane(text: str) -> Optional[str]:
+        """The lane of a message that must not wait for its conversation's running turn, or None.
+        H414: a ``/btw`` is asked beside that turn. H065: an approval never waits behind a side
+        question's model call. H072: nor does a look at, or a stop of, background work. H060: nor
+        a stop, which must never wait behind the turn it stops."""
+        from ..commands import side_question_command_name
+
+        name = side_question_command_name(text)
+        if name is None:
+            return None
+        return ("approval" if name in {"approve", "deny"}
+                else "background" if name in {"bg", "agents"}
+                else "control" if name in {"stop", "pause", "resume", "queue"}
+                else "side-question")
+
+    def run_in_session(self, key: Hashable, turn: Callable[[], Awaitable]) -> asyncio.Task:
+        """Put *turn* in the lane of *key* and go on; it runs when the earlier ones have ended."""
+        if self._lanes is None:
+            self._lanes = ChatLanes(name=self.channel_id)
+        return self._lanes.submit(key, turn)
+
+    async def in_session(self, key: Hashable, turn: Callable[[], Awaitable]) -> Any:
+        """:meth:`run_in_session`, and wait for what *turn* answers or raises. A turn that is cut
+        off when the channel stops answers None."""
+        ended: list = []
+
+        async def run() -> None:
+            try:
+                ended.append((await turn(), None))
+            except Exception as exc:
+                ended.append((None, exc))
+
+        task = self.run_in_session(key, run)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if not ended:
+            return None
+        answer, failure = ended[0]
+        if failure is not None:
+            raise failure
+        return answer
+
+    async def close_lanes(self, budget: Optional[float] = None) -> None:
+        """Give the turns already in their lanes a bounded time to finish (the channel stops)."""
+        lanes, self._lanes = self._lanes, None
+        if lanes is not None:
+            await lanes.drain(LANE_DRAIN_BUDGET if budget is None else budget)
+
+    def lane_usage(self) -> Optional[dict]:
+        """H019 — this channel's lane slots (``ChatLanes.usage``) for ``GET /status``; None when
+        it holds no lanes."""
+        return self._lanes.usage() if self._lanes is not None else None
+
+    # ── a message arrives ────────────────────────────────────────────────────────
 
     async def receive(self, text: str, **kwargs):
-        if self.handler:
-            return await self.handler(text, channel=self.channel_id, **kwargs)
-        return None
+        """One message of a person: its turn runs in its conversation's order, under the typing
+        sign, and its answer comes back."""
+        if not self.handler:
+            return None
+        key = self.session_key(kwargs)
+        if key is None:
+            return await self._answer(text, kwargs)
+        beside = self.beside_lane(text)
+        if beside is not None:
+            key = (beside, key)
+        elif callable(self.pre_turn_interrupt):
+            self.pre_turn_interrupt(channel=self.channel_id, sender=kwargs.get("sender"),
+                                    chat_id=kwargs.get("chat_id"), client_id=kwargs.get("client_id"), text=text)
+        return await self.in_session(key, lambda: self._answer(text, kwargs))
+
+    async def _answer(self, text: str, options: dict):
+        async with self.typing(self.typing_target(options)):
+            return await self.handler(text, channel=self.channel_id, **options)

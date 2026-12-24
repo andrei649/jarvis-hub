@@ -46,6 +46,11 @@ this table in the same commit and say which implementations it breaks. The test 
 builds a minimal implementation of each seam with only the required methods, so a
 method that loses its default is caught the same way.
 
+A `ChannelAdapter` also names, in its `descriptor`, the governed kinds it sends under
+(`send_kinds`): the channel manager does not register one that names none, nor one whose `send`
+is no coroutine function. `send` answers a `SendResult`; sending again, the typing sign and the
+order of a conversation's turns come from the base class.
+
 What is not yet open: third-party packages cannot register a memory store, a chat
 platform, a media backend or a web search backend; those seams are in-tree classes
 selected by configuration.

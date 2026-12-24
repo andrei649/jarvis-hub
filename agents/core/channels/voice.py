@@ -10,6 +10,8 @@ import logging
 from typing import Callable, Optional
 
 from .base import ChannelAdapter
+from .catalog import SHIPPED
+from .send_result import SendResult
 from ..voice import mic
 from ..voice.pipeline import VoicePipeline
 
@@ -17,6 +19,8 @@ logger = logging.getLogger("jarvis.channels.voice")
 
 
 class VoiceChannel(ChannelAdapter):
+    descriptor = SHIPPED["voice"]
+
     def __init__(self, handler: Optional[Callable] = None,
                  wake_words: Optional[list[str]] = None):
         super().__init__("voice", handler)
@@ -61,6 +65,7 @@ class VoiceChannel(ChannelAdapter):
             self.pipeline.stop()
             self.pipeline = None
         mic.ARBITER.stop(self.SURFACE)
+        await self.close_lanes()
         logger.info("Voice channel stopped")
 
     def delivery_state(self):
@@ -68,21 +73,30 @@ class VoiceChannel(ChannelAdapter):
             return False, "Speech output is not running on this hub."
         return super().delivery_state()
 
-    async def send(self, message: str, **kwargs) -> bool:
+    async def send(self, message: str, **kwargs) -> SendResult:
         if not self.pipeline or not self.pipeline.tts:
             logger.warning("TTS not available")
-            return False
+            return SendResult.refused("no_speech_output")
         try:
             audio_path = await self.pipeline.tts.speak(
                 message, lang=kwargs.get("lang", "ro")
             )
-            if audio_path:
-                await self.pipeline._play_audio(audio_path)
-                return True
-            return False
         except Exception as e:
             logger.error(f"Voice send error: {e}")
-            return False
+            return SendResult.failed("unknown", "speech_failed")
+        if not audio_path:
+            return SendResult.failed("unknown", "speech_failed")
+        try:
+            await self.pipeline._play_audio(audio_path)
+        except Exception as e:
+            # A part of it may have been heard, so it is never spoken again by itself.
+            logger.error(f"Voice send error: {e}")
+            return SendResult.unconfirmed("playback_failed")
+        return SendResult.sent()
+
+    def session_key(self, options: dict):
+        # One microphone, one conversation.
+        return "default"
 
     async def handle_transcription(self, text: str) -> Optional[str]:
         # DEBUG, not INFO: the transcript is spoken user content. Keeping it below

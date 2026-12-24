@@ -11,8 +11,11 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobStore
+from agents.core.channels import base as channel_base
 from agents.core.channels import delivery_ledger, media_delivery
 from agents.core.channels import telegram as telegram_module
+from agents.core.channels.catalog import SHIPPED
+from agents.core.channels.gateway import Gateway
 from tests.telegram_hub import GIF, GUEST, MP4, OWNER, PDF, PNG, booted, methods, ogg_opus, words
 
 FILES = {"outputs/photo.png": PNG, "reports/report.pdf": PDF, "outputs/clip.mp4": MP4, "outputs/note.ogg": ogg_opus(3)}
@@ -128,7 +131,7 @@ def test_telegrams_own_refusals_fall_back_or_say_why(hub, monkeypatch):
     async def wait(seconds):
         waits.append(seconds)
 
-    monkeypatch.setattr(telegram_module, "_flood_pause", wait)
+    monkeypatch.setattr(channel_base, "_resend_pause", wait)
 
     def flood(seconds):
         return 429, {"parameters": {"retry_after": seconds}}
@@ -157,6 +160,15 @@ def test_telegrams_own_refusals_fall_back_or_say_why(hub, monkeypatch):
         assert "Attachment 2 was not sent: Telegram asked to wait." in words(calls)
     finally:
         hub.answers.clear()
+
+
+def test_every_channel_of_the_hub_keeps_the_one_contract(hub):
+    """H090: the wiring of the running hub, not of a channel built by a test."""
+    for name, adapter in hub.orch.channels.items():
+        assert adapter.descriptor is SHIPPED[name] and type(adapter).send.__outbound_safe__
+        # A message that has to wait for the running turn may stop the code that turn runs.
+        assert adapter.pre_turn_interrupt.__func__ is Gateway.pre_lane_interrupt
+    assert set(hub.orch.channels) == set(SHIPPED)
 
 
 @pytest.mark.asyncio
@@ -212,7 +224,7 @@ def test_a_scheduled_file_is_sent_again_only_after_a_definite_no(hub, status, tr
     async def send():
         return await hub.adapter.send_media(PNG, mime="image/png", filename="ba-" + "a" * 32, chat_id=OWNER)
 
-    assert hub.client.portal.call(send) is (status == 400)
+    assert bool(hub.client.portal.call(send)) is (status == 400)
     assert methods(hub.calls[before:]) == tried
 
 
@@ -276,9 +288,9 @@ def test_an_approved_file_leaves_only_for_a_chat_that_is_still_the_owners(hub, m
     async def send(chat):
         return await hub.orch.channel_manager.send_channel_file("telegram", item, chat_id=chat)
 
-    assert hub.client.portal.call(send, GUEST) is False
+    assert bool(hub.client.portal.call(send, GUEST)) is False
     monkeypatch.setattr(hub.adapter, "is_owner_chat", None)     # nobody can say whose chat it is
-    assert hub.client.portal.call(send, OWNER) is False
+    assert bool(hub.client.portal.call(send, OWNER)) is False
     assert not set(methods(hub.calls[before:])) & set(UPLOADS)
 
 

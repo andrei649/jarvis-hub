@@ -29,6 +29,7 @@ from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
 from .pending_input import SECRET_STORED, PendingInputs, parse_clarify, parse_confirmation
 from .pending_input_cards import NativePromptCards
+from .send_result import confirmed
 from .session import SessionSource, build_session_key
 
 
@@ -178,9 +179,12 @@ class ChannelPendingRuntime:
                 "telegram", EphemeralReply(text, 0), **binding.delivery, voice=False, plain=True)
         except Exception:
             return False
-        if sent is not True or not binding.active or not self._allowed(binding.source):
+        if not confirmed(sent) or not binding.active or not self._allowed(binding.source):
             return False
         self._delivered[prompt.id] = binding
+        quiet = getattr((getattr(self.orch, "channels", None) or {}).get("telegram"), "quiet_typing", None)
+        if callable(quiet):
+            quiet(binding.delivery.get("chat_id"))       # the turn waits for the person now
         return True
 
     def _retire(self, prompt):

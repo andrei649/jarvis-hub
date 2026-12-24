@@ -908,11 +908,13 @@ async def lifespan(application: FastAPI):
 
     if web_enabled:
         web_ch = WebChannel(handler=gateway.route)
+        web_ch.pre_turn_interrupt = gateway.pre_lane_interrupt
         await orch.register_channel(web_ch)
     else:
         logger.warning("Web chat channel disabled (/admin → channels.web_enabled)")
 
     voice_ch = VoiceChannel(handler=gateway.route, wake_words=orch.get_setting("general.wake_words", ["jarvis", "hub"]))
+    voice_ch.pre_turn_interrupt = gateway.pre_lane_interrupt
     await orch.register_channel(voice_ch)
 
     # H017: the owner can also connect the bot later, without a restart

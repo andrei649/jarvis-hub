@@ -105,11 +105,11 @@ async def test_real_manager_keyed_unconfirmed_ack_blocks_replay(ledger, partial,
     manager.channels["telegram"] = adapter
     key = "ack:1"
 
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key=key) is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key=key)) is False
     first = ledger.recent(1)[0]
     assert (first["state"], first["error"], first["keyed"]) == (
         expected, "missing_ack", True)
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key=key) is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key=key)) is False
     assert adapter.calls == 1
     assert ledger.stats()["by_state"][expected] == 1
     assert ledger.stats()["by_state"]["skipped"] == 1
@@ -129,7 +129,7 @@ async def test_request_errors_are_durable_unknown_keyed_tombstones(ledger, error
     manager = ChannelManager()
     adapter = Adapter()
     manager.channels["telegram"] = adapter
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key="response:1") is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="response:1")) is False
     assert ledger.recent(1)[0]["state"] == "unknown"
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key="response:1") is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="response:1")) is False
     assert adapter.calls == 1

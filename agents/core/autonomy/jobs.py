@@ -3093,6 +3093,7 @@ class JobRunner:
 
     async def _send(self, text: str, channel: str | None, destination=None) -> str:
         from ..channels.directory import parse_address
+        from ..channels.send_result import explain
         from .jobs_text import in_words, transport
 
         channel = (channel or "telegram").strip().lower()
@@ -3115,5 +3116,5 @@ class JobRunner:
         else:
             ok = await adapter.send(text, **send_options)
         if not ok:
-            raise RuntimeError(f"{in_words(channel)} refused the message")
+            raise RuntimeError(explain(in_words(channel), ok))
         return f"delivered to {channel}"

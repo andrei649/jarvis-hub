@@ -8,6 +8,7 @@ Uses the PermissionGate to enforce domain restrictions.
 
 import asyncio
 import contextvars
+import functools
 import logging
 import math
 import re
@@ -29,9 +30,10 @@ from .backfill import (
     is_backlog,
     looks_like_command,
 )
-from .base import ChannelAdapter
+from .base import LANE_DRAIN_BUDGET, ChannelAdapter
+from .catalog import SHIPPED
+from .chat_lanes import ChatLanes
 from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
-from .descriptor import DIALECT_TELEGRAM_HTML, ChannelDescriptor
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
 from . import inbound_place
@@ -45,8 +47,6 @@ from .inbound_media import (
     KIND_VIDEO,
     KIND_VIDEO_NOTE,
     KIND_VOICE,
-    READABLE_KINDS,
-    RECOGNISED_KINDS,
     classify,
     describe,
     turn_text,
@@ -94,9 +94,10 @@ from .sticker_reader import note as sticker_note
 from .sticker_reader import turn_text as sticker_turn_text
 from .outbound_safety import may_become_silence, safe_stream_prefix, sanitize_outbound
 from .render import chunk, to_plain, to_telegram_html
+from .send_result import SendResult, result_of
 from .spoken_reply import REASON_SEND, Audio, SpokenReply
 from ..approval_commands import names_requests
-from ..commands import MESSAGE_ARRIVED, side_question_command_name
+from ..commands import MESSAGE_ARRIVED
 from ..command_source import plaintext_restart, restart_command_text
 from ..log_safe import log_safe
 from ..settings_db import get_value
@@ -105,12 +106,9 @@ from ..owner_once_context import OwnerReplySource, bind_owner_reply_source, clos
 
 logger = logging.getLogger("jarvis.channels.telegram")
 
-TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+TELEGRAM_MAX_MESSAGE_LENGTH = SHIPPED["telegram"].max_message_length
 #: G16: the longest one attachment's checks may take before it is refused.
 MEDIA_RESOLVE_TIMEOUT_S = 10.0
-#: H107: Telegram's flood control names a wait. One this short is waited out, once, before the
-#: file is sent again; a longer one is told to the chat instead of holding its turn.
-MEDIA_FLOOD_WAIT_S = 10.0
 #: The file name ending of a scheduled artifact, whose stored name is only its id.
 ARTIFACT_SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
                    "application/pdf": ".pdf", "audio/wav": ".wav", "audio/ogg": ".ogg", "audio/mpeg": ".mp3",
@@ -121,13 +119,7 @@ VOICE_SUFFIX = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "au
 #: Seconds between two edits of a streaming draft — Telegram's per-message edit budget is
 #: about one a second; going faster earns a 429 and a frozen message.
 STREAM_EDIT_INTERVAL = 1.2
-#: H677: at stop, how long the turns already in their chats' lanes get to finish.
-LANE_DRAIN_BUDGET = 2.0
 _STREAM_CURSOR = " ▍"
-
-
-async def _flood_pause(seconds: float) -> None:
-    await asyncio.sleep(seconds)
 
 
 class _TurnScope:
@@ -364,14 +356,14 @@ class TelegramDraft:
     def _preview(self) -> str:
         return to_telegram_html(self._preview_source())
 
-    async def finish(self, final_text: Optional[str] = None) -> bool:
+    async def finish(self, final_text: Optional[str] = None) -> SendResult:
         """Deliver the final text: edit the streamed message, then send any overflow."""
         if self.finished:
-            return False
+            return SendResult.refused("already_finished")
         self.finished = True
         if self._refused:
-            return False
-        sent = False
+            return SendResult.refused("already_tried")
+        sent = SendResult.unconfirmed("no_answer")
         receipt = self._receipt
         if receipt is not None:
             self._keep(self._text if final_text is None else final_text)
@@ -379,12 +371,14 @@ class TelegramDraft:
         outcome, watch = delivery_ledger.begin_outcome() if receipt is not None else (None, None)
         try:
             with turn_answers.claimed():
-                sent = not self._uncertain and await self._finish_delivery(final_text)
+                if not self._uncertain:
+                    sent = await self._finish_delivery(final_text)
             if receipt is not None:
                 outcome.ambiguous = outcome.ambiguous or self._uncertain
-                receipt.finished(sent, outcome)
+                sent = result_of(sent, outcome)
+                receipt.finished(bool(sent), outcome)
                 delivery_ledger.note_target(receipt.store, self._channel.channel_id, str(self._chat_id),
-                                            sent, outcome)
+                                            bool(sent), outcome)
             return sent
         except BaseException as exc:
             if isinstance(exc, asyncio.CancelledError):
@@ -398,13 +392,17 @@ class TelegramDraft:
             # A draft bypasses the manager; once started, a part of it is in the chat either way.
             if sent or self.started:
                 turn_answers.note(self._channel.channel_id, self._chat_id,
-                                  self._text if final_text is None else final_text, confirmed=sent)
+                                  self._text if final_text is None else final_text, confirmed=bool(sent))
 
-    async def _finish_delivery(self, final_text: Optional[str]) -> bool:
-        """One final delivery attempt; the wrapper owns cancellation fencing."""
+    async def _finish_delivery(self, final_text: Optional[str]) -> SendResult:
+        """The final delivery; the wrapper owns cancellation fencing."""
+        with delivery_ledger.outcome_scope() as outcome:
+            return result_of(await self._deliver_final(final_text), outcome)
+
+    async def _deliver_final(self, final_text: Optional[str]) -> bool | SendResult | None:
         text = self._text if final_text is None else str(final_text or "")
         if not text.strip():
-            return False
+            return SendResult.refused("nothing_to_say")
         # G16 (H070): MEDIA: lines in a streamed reply are attached after the final edit.
         cleaned, media = self._channel._take_media(
             self._chat_id, final_text if final_text is not None else text, plain=False)
@@ -422,17 +420,22 @@ class TelegramDraft:
             return await self._channel.send(
                 final_text if isinstance(final_text, FootedReply) else text, chat_id=self._chat_id)
         pieces = chunk(text, self._cap)
-        try:
-            ok = await self._channel._edit_message(
-                self._chat_id, self._message_id, to_telegram_html(pieces[0]), plain=to_plain(pieces[0]),
-            )
-        except Exception as exc:
-            delivery_ledger.note_send_failure(exc=exc)
-            ok = None if delivery_ledger.classify_send_failure(exc=exc).ambiguous else False
-        if ok is None:
+
+        async def last_edit() -> bool | None:
+            done = await self._channel._edit_message(
+                self._chat_id, self._message_id, to_telegram_html(pieces[0]), plain=to_plain(pieces[0]))
+            if done is None:
+                delivery_ledger.note_unconfirmed_ack()
+            return done
+
+        edit = await self._channel.with_retry(last_edit)
+        ok = bool(edit)
+        if edit.kind == "unconfirmed":
             self._uncertain = True
             return False
-        if ok is False:
+        if ok:
+            delivery_ledger.note_message_id(self._message_id)
+        else:
             ok = await self._channel._send_chunk(self._chat_id, pieces[0])
             if not ok:
                 delivery_ledger.note_partial()       # what was shown so far is in the chat
@@ -542,15 +545,7 @@ class TelegramChannel(ChannelAdapter):
     _started_wall: Optional[float] = None
     _cutoff: Optional[float] = None
     _held: tuple = ()
-    descriptor = ChannelDescriptor(
-        dialect=DIALECT_TELEGRAM_HTML,
-        max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH,
-        supports_edit=True,
-        supports_media=True,
-        supports_threads=True,
-        recognises_media=RECOGNISED_KINDS,
-        reads_media=tuple(sorted(READABLE_KINDS)),
-    )
+    descriptor = SHIPPED["telegram"]
 
     def __init__(self, token: str, handler: Optional[Callable] = None,
                  allowed_user_ids: Optional[list[int]] = None,
@@ -631,9 +626,6 @@ class TelegramChannel(ChannelAdapter):
         self.consent_denial_pending: Optional[Callable] = None
         self.on_consent_denial_reply: Optional[Callable] = None
         self.on_consent_stop: Optional[Callable] = None
-        # H677: while the poll loop runs, each chat's turns go to that chat's lane, so
-        # one slow answer never holds another chat's messages.
-        self._lanes = None
         # Decision-inbox callback: on_callback(task_id, action, chat_id=..., user_id=...)
         self.on_callback: Optional[Callable] = None
         self.on_decision_reason: Optional[Callable] = None
@@ -1007,9 +999,7 @@ class TelegramChannel(ChannelAdapter):
                 menu_task.exception()
             if self._menu_refresh_task is menu_task:
                 self._menu_refresh_task = None
-        lanes, self._lanes = self._lanes, None
-        if lanes is not None:
-            await lanes.drain(LANE_DRAIN_BUDGET)
+        await self.close_lanes(LANE_DRAIN_BUDGET)
         self._sticker_captioner.clear()
         if not await self._ephemeral_deletes.aclose(timeout=LANE_DRAIN_BUDGET):
             logger.warning("Telegram ephemeral deletion did not finish within the shutdown budget")
@@ -1023,14 +1013,15 @@ class TelegramChannel(ChannelAdapter):
             self._poll_claim = None
         logger.info("Telegram channel stopped")
 
-    async def send(self, message: str, chat_id: int = None, **kwargs) -> bool:
+    async def send(self, message: str, chat_id: int = None, **kwargs) -> SendResult:
         """Deliver *message* as one or more Telegram messages the owner will actually see.
 
         The reply is chunked to Telegram's cap on the source and each chunk is rendered to
         the HTML subset Telegram accepts, with only balanced markers turned into markup. If
         Telegram still rejects a chunk's markup (HTTP 400), the same chunk is sent again as
-        plain text — the words always arrive; the formatting is best effort. Returns True
-        only when every chunk was delivered, in order.
+        plain text — the words always arrive; the formatting is best effort. The answer is
+        ``sent`` only when every chunk was delivered, in order; a chunk that surely did not
+        arrive is sent again by the common rule (``with_retry``), never the chunks before it.
 
         ``plain=True`` sends every chunk as it is, never rendered and with no link
         preview: a notice whose text came from outside (a webhook's sender) must not
@@ -1039,11 +1030,11 @@ class TelegramChannel(ChannelAdapter):
         cid = chat_id or kwargs.get("chat_id")
         if not cid:
             logger.warning("No chat_id provided for Telegram send")
-            return False
+            return SendResult.refused("not_sent")
         topic = kwargs.pop("message_thread_id", None)
         if topic is not None:
             if type(topic) is not int or topic <= 0:
-                return False
+                return SendResult.refused("not_sent")
             scope = _TurnScope(self, cid, topic)
             token = _TOPIC_REPLY.set(scope)
             try:
@@ -1056,7 +1047,8 @@ class TelegramChannel(ChannelAdapter):
             default = get_value("display", "ephemeral_system_ttl", 0) if message.ttl_seconds is None else 0
             ttl = ephemeral_ttl(message, default=default)
             for index, piece in enumerate(chunk(message.text, self.descriptor.max_message_length)):
-                if not await self._send_ephemeral_chunk(cid, piece, plain=plain, ttl=ttl):
+                if not await self.with_retry(functools.partial(
+                        self._send_ephemeral_chunk, cid, piece, plain=plain, ttl=ttl)):
                     if index:
                         delivery_ledger.note_partial()
                     return False
@@ -1068,7 +1060,7 @@ class TelegramChannel(ChannelAdapter):
         if media and not str(message or "").strip():
             return await self._deliver_media(cid, media)
         for index, piece in enumerate(chunk(str(message or ""), self.descriptor.max_message_length)):
-            sent = await self._send_plain_chunk(cid, piece) if plain else await self._send_chunk(cid, piece)
+            sent = await (self._send_plain_chunk if plain else self._send_chunk)(cid, piece)
             if not sent:
                 if index:
                     # H081: earlier parts arrived; the ledger records a partial delivery.
@@ -1104,6 +1096,7 @@ class TelegramChannel(ChannelAdapter):
             if not message_id:
                 delivery_ledger.note_unconfirmed_ack()
                 return False
+            delivery_ledger.note_message_id(message_id)
 
             client = self.client
 
@@ -1135,11 +1128,12 @@ class TelegramChannel(ChannelAdapter):
         return {'chat_id': chat_id, 'message_thread_id': message_thread_id}
 
     async def send_scheduled_text(self, text: str, *, chat_id: int,
-                                  message_thread_id: Optional[int] = None) -> bool:
-        """One bounded plain-text request, without fallback, retries or exception logging."""
+                                  message_thread_id: Optional[int] = None) -> SendResult:
+        """One bounded plain-text request, without fallback, resends or exception logging: the
+        job keeps the state of this delivery and decides about another try itself."""
         target = self._scheduled_target(chat_id, message_thread_id)
         if not isinstance(text, str) or not 0 < len(text) <= 2000 or target is None:
-            return False
+            return SendResult.refused("not_sent")
 
         async def post() -> bool:
             response = await self._post(self.api_base + '/sendMessage',
@@ -1150,17 +1144,22 @@ class TelegramChannel(ChannelAdapter):
 
         return await turn_answers.reported(self.channel_id, chat_id, text, post)
 
+    @classmethod
+    def _scheduled_ack(cls, response) -> bool:
+        return cls._acknowledged(response) if response.is_success else False
+
     @staticmethod
-    def _scheduled_ack(response) -> bool:
-        if not response.is_success:
-            return False
-        confirmed = _message_id_of(response) > 0
-        if not confirmed:
+    def _acknowledged(response) -> bool:
+        """Whether an accepted request names the message it made; its id goes with the result."""
+        message_id = _message_id_of(response)
+        if message_id <= 0:
             delivery_ledger.note_unconfirmed_ack()
-        return confirmed
+            return False
+        delivery_ledger.note_message_id(message_id)
+        return True
 
     async def send_media(self, data: bytes, *, mime: str, filename: str, chat_id: int,
-                         message_thread_id: Optional[int] = None) -> bool:
+                         message_thread_id: Optional[int] = None) -> SendResult:
         """Send captured bounded bytes to an already-bound chat, as what they are: a photo, a
         video, a voice note or a document. Never retried when it may have arrived: only a kind
         Telegram refuses outright (400) is sent once more, as a plainer one."""
@@ -1173,19 +1172,19 @@ class TelegramChannel(ChannelAdapter):
                 or target is None
                 or not isinstance(filename, str)
                 or not re.fullmatch(r'(?:ba-[a-f0-9]{32}|md-[a-f0-9]{12}|[a-f0-9]{32})', filename)):
-            return False
+            return SendResult.refused("not_sent")
         try:
             if sniff(data) != mime:
-                return False
+                return SendResult.refused("not_sent")
         except ValueError:
-            return False
+            return SendResult.refused("not_sent")
 
         item = media_delivery.DeliverableFile(filename + ARTIFACT_SUFFIX.get(mime, ''), data, mime,
                                               hashlib.sha256(data).hexdigest())
 
         async def post() -> bool:
             return await self._post_item({key: str(value) for key, value in target.items()}, item,
-                                         flood_wait=0)
+                                         resend=False)
 
         return await turn_answers.reported(self.channel_id, chat_id, f"[file: {mime}]", post)
 
@@ -1382,12 +1381,12 @@ class TelegramChannel(ChannelAdapter):
         return delivered_all
 
     async def send_file(self, cid, item: "media_delivery.DeliverableFile", *,
-                        message_thread_id: Optional[int] = None) -> bool:
+                        message_thread_id: Optional[int] = None) -> SendResult:
         """Post one checked file: a photo, a voice note for audio, a video, else a document.
         *message_thread_id* names the topic when no turn of that chat is running."""
         if message_thread_id is not None:
             if type(message_thread_id) is not int or message_thread_id <= 0:
-                return False
+                return SendResult.refused("not_sent")
             scope = _TurnScope(self, cid, message_thread_id)
             token = _TOPIC_REPLY.set(scope)
             try:
@@ -1416,20 +1415,20 @@ class TelegramChannel(ChannelAdapter):
             return False
 
     async def _post_item(self, target: dict, item: "media_delivery.DeliverableFile", *,
-                         flood_wait: float = MEDIA_FLOOD_WAIT_S) -> bool:
+                         resend: bool = True) -> bool | SendResult:
         """One file as what its bytes are; anything Telegram refuses in that form, as a document."""
         if item.kind == "audio":
             clip = await asyncio.to_thread(audio_container.prepare_voice, item.data,
                                            declared_mime=item.mime, stem=item.name.rsplit(".", 1)[0])
             return await self._upload(target, self._clip_forms(clip),
-                                      (clip.filename, clip.data, clip.mime), flood_wait=flood_wait)
+                                      (clip.filename, clip.data, clip.mime), resend=resend)
         native = {"image": ("sendPhoto", "photo", {}), "video": ("sendVideo", "video", {})}.get(item.kind)
         if item.mime == "image/gif":
             native = ("sendAnimation", "animation", {})      # a photo of it would stand still
         elif item.kind == "image" and len(item.data) > 10 * 1024 * 1024:
             native = None                                    # Telegram's photo limit
         forms = [form for form in (native, ("sendDocument", "document", {})) if form]
-        return await self._upload(target, forms, (item.name, item.data, item.mime), flood_wait=flood_wait)
+        return await self._upload(target, forms, (item.name, item.data, item.mime), resend=resend)
 
     @staticmethod
     def _clip_forms(clip: "audio_container.VoiceClip") -> list:
@@ -1443,36 +1442,38 @@ class TelegramChannel(ChannelAdapter):
         audio = [("sendAudio", "audio", {**length, **why}), ("sendDocument", "document", why)]
         return [("sendVoice", "voice", length), *audio] if clip.mode == "voice" else audio
 
-    async def _post_clip(self, cid, clip: "audio_container.VoiceClip") -> bool:
+    async def _post_clip(self, cid, clip: "audio_container.VoiceClip") -> bool | SendResult:
         return await self._upload(self._upload_target(cid), self._clip_forms(clip),
                                   (clip.filename, clip.data, clip.mime))
 
-    async def _upload(self, target: dict, forms: list, file: tuple, *,
-                      flood_wait: float = MEDIA_FLOOD_WAIT_S) -> bool:
+    async def _upload(self, target: dict, forms: list, file: tuple, *, resend: bool = True) -> bool | SendResult:
         """POST *file* in the first of *forms* (``(method, field, more form fields)``) Telegram
         takes. A 400 is a definite no to that form, so the next one is tried; every other answer
-        is final, because the file may have arrived. A 429 took nothing: one that asks for at
-        most *flood_wait* seconds is waited out once. True only for an acknowledged message."""
-        resp = None
-        for at, (method, field, more) in enumerate(forms):
-            for _ in range(2):
-                resp = await self._post(f"{self.api_base}/{method}", data={**target, **more}, files={field: file})
-                wait = self._flood_wait(resp)
-                if not 0 < wait <= flood_wait:
-                    break
-                flood_wait = 0
-                logger.info("Telegram asked to wait %.0f s before the next upload", wait)
-                await _flood_pause(wait)
-            if resp.status_code != 400:
+        is final for the forms, and under *resend* the common rule says whether the same form goes
+        again. True only for an acknowledged message."""
+        status = None
+
+        async def post(method: str, field: str, more: dict) -> bool:
+            nonlocal status
+            status = None
+            resp = await self._post(f"{self.api_base}/{method}", data={**target, **more}, files={field: file})
+            status = resp.status_code
+            if not resp.is_success:
+                delivery_ledger.note_send_failure(status=status)
+                outcome = delivery_ledger.current_outcome()
+                if outcome is not None:
+                    outcome.retry_after = self._flood_wait(resp) or None
+            return self._scheduled_ack(resp)
+
+        sent: bool | SendResult = False
+        for at, form in enumerate(forms):
+            attempt = functools.partial(post, *form)
+            sent = await self.with_retry(attempt) if resend else await attempt()
+            if status != 400:
                 break
             if at + 1 < len(forms):
-                logger.info("Telegram refused %s for this file; trying %s", method, forms[at + 1][0])
-        if not resp.is_success:
-            delivery_ledger.note_send_failure(status=resp.status_code)
-            outcome = delivery_ledger.current_outcome()
-            if outcome is not None:
-                outcome.retry_after = self._flood_wait(resp) or None
-        return self._scheduled_ack(resp)
+                logger.info("Telegram refused %s for this file; trying %s", form[0], forms[at + 1][0])
+        return sent
 
     @staticmethod
     def _flood_wait(resp) -> float:
@@ -1506,7 +1507,10 @@ class TelegramChannel(ChannelAdapter):
                                for field, part in files.items()}
         return await self.client.post(url, **kwargs)
 
-    async def _send_chunk(self, cid, piece: str) -> bool:
+    async def _send_chunk(self, cid, piece: str) -> SendResult:
+        return await self.with_retry(lambda: self._try_chunk(cid, piece))
+
+    async def _try_chunk(self, cid, piece: str) -> bool:
         try:
             return await self._send_message(cid, to_telegram_html(piece), plain=to_plain(piece)) > 0
         except Exception as e:
@@ -1515,7 +1519,10 @@ class TelegramChannel(ChannelAdapter):
             logger.error("Telegram send error: %s", type(e).__name__)
             return False
 
-    async def _send_plain_chunk(self, cid, piece: str) -> bool:
+    async def _send_plain_chunk(self, cid, piece: str) -> SendResult:
+        return await self.with_retry(lambda: self._try_plain_chunk(cid, piece))
+
+    async def _try_plain_chunk(self, cid, piece: str) -> bool:
         """One chunk as plain text: no parse mode, no link preview. False on any failure
         (logged by type only: an HTTP error names the URL, and the URL holds the token)."""
         try:
@@ -1523,10 +1530,7 @@ class TelegramChannel(ChannelAdapter):
                 "chat_id": cid, "text": piece, "link_preview_options": {"is_disabled": True},
                 **self._topic_args(cid)})
             resp.raise_for_status()
-            if _message_id_of(resp) <= 0:
-                delivery_ledger.note_unconfirmed_ack()
-                return False
-            return True
+            return self._acknowledged(resp)
         except Exception as e:
             delivery_ledger.note_send_failure(exc=e)
             logger.error("Telegram send error: %s", type(e).__name__)
@@ -1554,6 +1558,8 @@ class TelegramChannel(ChannelAdapter):
         message_id = _message_id_of(resp)
         if message_id <= 0:
             delivery_ledger.note_unconfirmed_ack()
+        else:
+            delivery_ledger.note_message_id(message_id)
         return message_id
 
     async def _edit_message(self, cid, message_id, html_text: str, *, plain: str) -> bool | None:
@@ -1589,7 +1595,7 @@ class TelegramChannel(ChannelAdapter):
             return None
         return TelegramDraft(self, cid)
 
-    async def send_card(self, chat_id: int, card: dict) -> bool:
+    async def send_card(self, chat_id: int, card: dict) -> SendResult:
         """Send a decision-inbox card (text + inline keyboard) built by inbox.py."""
         from .manager import ChannelManager
 
@@ -1605,7 +1611,7 @@ class TelegramChannel(ChannelAdapter):
 
         # H081: a receipt, but no copy: the card itself waits in the decision inbox.
         return await ChannelManager._ledgered(self.channel_id, self, card.get("text"), {"chat_id": chat_id},
-                                              None, post, answer=False)
+                                              None, lambda: self.with_retry(post), answer=False)
 
     def _owner_once_live(self, generation: str | None) -> bool:
         poller = self._poll_task
@@ -1710,12 +1716,14 @@ class TelegramChannel(ChannelAdapter):
             if message_id <= 0:
                 delivery_ledger.note_unconfirmed_ack()
                 return None
+            delivery_ledger.note_message_id(message_id)
             # A later part or lifecycle fence can fail after this part was accepted.
             # A fully acknowledged send is still recorded as sent by finished(True).
             delivery_ledger.note_partial()
             if not self._running or generation is not self._pending_callback_generation:
                 delivery_ledger.note_send_failure()
                 return None
+        self.quiet_typing(chat_id)       # the turn waits for the person now
         return message_id
 
     async def _handle_pending_callback(self, callback, generation, hook):
@@ -1782,6 +1790,7 @@ class TelegramChannel(ChannelAdapter):
                 return None
             if not self._owner_once_live(generation):
                 return None
+        self.quiet_typing(chat_id)       # the turn waits for the owner now
         return message_id
 
     async def send_consent_card(self, chat_id: int, card: dict) -> int | None:
@@ -1820,20 +1829,29 @@ class TelegramChannel(ChannelAdapter):
         try:
             await self._post(
                 f"{self.api_base}/sendChatAction",
-                json={"chat_id": chat_id, "action": action},
+                json={"chat_id": chat_id, "action": action, **self._topic_args(chat_id)},
             )
         except Exception as e:
-            logger.debug("Telegram sendChatAction failed (cosmetic): %s", e)
+            logger.debug("Telegram sendChatAction failed (cosmetic): %s", type(e).__name__)
 
-    def lane_usage(self) -> Optional[dict]:
-        """H019 — this channel's chat-lane slots (``ChatLanes.usage``) while its poll loop
-        runs, for ``GET /status``; None when no poll loop runs."""
-        lanes = self._lanes
-        return lanes.usage() if lanes is not None else None
+    def typing_target(self, options: dict):
+        """The chat of a turn whose sender Nerva answers. A message that is only observed and a
+        sender who would be held get no sign: it would say that Nerva reads them."""
+        chat_id = options.get("chat_id")
+        if type(chat_id) is not int or options.get("observe_only"):
+            return None
+        try:
+            allowed = self.may_receive(chat_id, options.get("sender"), options.get("message_thread_id"))
+        except Exception:
+            return None
+        return chat_id if allowed is True else None
+
+    async def _show_typing(self, target) -> None:
+        await self.send_action(target, "typing")
 
     async def _poll_loop(self):
-        from .chat_lanes import ChatLanes
-
+        # H677: while the poll loop runs, each chat's turns go to that chat's lane, so
+        # one slow answer never holds another chat's messages.
         self._lanes = ChatLanes(name="telegram")
         while self._running:
             cut_short: Optional[_Page] = None
@@ -1922,9 +1940,7 @@ class TelegramChannel(ChannelAdapter):
         # Stopping never drops what a sender already said: held pieces go out now, and
         # the turns already in their chats' lanes get a bounded time to finish.
         await self._flush_all_turns()
-        lanes, self._lanes = self._lanes, None
-        if lanes is not None:
-            await lanes.drain(LANE_DRAIN_BUDGET)
+        await self.close_lanes(LANE_DRAIN_BUDGET)
 
     def _ladder(self) -> Backoff:
         backoff = self.__dict__.get("_backoff")
@@ -2152,11 +2168,22 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             logger.debug("Telegram dead-target heal skipped", exc_info=True)
 
+    def _person_acted(self, up) -> None:
+        """A message or a tap from a chat: a turn there that waited for the person goes on."""
+        tap = up.get("callback_query")
+        msg = tap.get("message") if isinstance(tap, dict) else _update_message(up)
+        chat = msg.get("chat") if isinstance(msg, dict) else None
+        if isinstance(chat, dict):
+            chat_id = chat.get("id")
+            if type(chat_id) is int:
+                self.quiet_typing(chat_id, False)
+
     async def _handle_update(self, up: dict, page: Optional[_Page] = None) -> None:
         """One update: a button tap, an ignored message, a rejection's reason (H487), or a
         turn piece to batch (H117). *page* is when the update's getUpdates page came back
         (see ``_reason_arrival``); None for an update handled outside the poll loop."""
         self._heal_dead_target(up)
+        self._person_acted(up)
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
         if cb:
@@ -2619,8 +2646,9 @@ class TelegramChannel(ChannelAdapter):
         elif attachment is not None and not (attachment.kind in _COMMAND_ALONE
                                              and is_command(decision.text)):
             logger.info("Telegram inbound media: %s", attachment.to_dict())
-            read, why = await self._read_attachment(
-                attachment, decision.text, chat_id, uid)
+            async with self.typing(self.typing_target({**session_meta, "chat_id": chat_id, "sender": uid})):
+                read, why = await self._read_attachment(
+                    attachment, decision.text, chat_id, uid)
             if read:
                 turn = read
             else:
@@ -2694,7 +2722,7 @@ class TelegramChannel(ChannelAdapter):
         mark = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             mark += (session_meta["message_thread_id"],)
-        side_question = side_question_command_name(turn)
+        beside = self.beside_lane(turn)
         arrived = time.perf_counter()
 
         async def run(spoken):
@@ -2705,7 +2733,7 @@ class TelegramChannel(ChannelAdapter):
             finally:
                 MESSAGE_ARRIVED.reset(token)
 
-        if side_question or self._refused_here(chat_id, uid, turn, session_meta):
+        if beside or self._refused_here(chat_id, uid, turn, session_meta):
             # H414: a /btw is asked beside the running turn, so it does not queue behind
             # that chat's lane. It has a lane of its own (still counted by settle/drain),
             # takes no voice mark, and the held pieces were already flushed in order.
@@ -2716,13 +2744,7 @@ class TelegramChannel(ChannelAdapter):
             if chat_id is None or self._lanes is None:
                 await run(False)
             else:
-                # H065: an approval never waits behind a side question's model call.
-                lane = ("approval" if side_question in {"approve", "deny"}
-                        else "background" if side_question in {"bg", "agents"}
-                        # H060: a stop never waits behind the turn it stops, nor behind a /btw.
-                        else "control" if side_question in {"stop", "pause", "resume", "queue"}
-                        else "side-question" if side_question else "refused")
-                self._lanes.submit((lane, chat_id), lambda: run(False))
+                self.run_in_session((beside or "refused", chat_id), lambda: run(False))
             return
         spoken = mark in self._voice_pending
         self._voice_pending.discard(mark)
@@ -2754,7 +2776,7 @@ class TelegramChannel(ChannelAdapter):
             await lanes.settle()
             await work()
         else:
-            lanes.submit(chat_id, work)
+            self.run_in_session(chat_id, work)
 
     async def _run_turn(self, chat_id, uid, turn: str, *, spoken: bool = False, **session_meta) -> None:
         # Only this turn's own replies (sent in its context, see _RUNNING_TURN) may take the

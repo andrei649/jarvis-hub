@@ -219,13 +219,13 @@ async def test_the_telegram_adapter_sends_plain_text_as_it_is_and_speaks_none_of
     channel.client = _TelegramHttp()
     channel._voice_turns.add(7)               # the owner just sent a voice message
     text = "[x](https://a.example) <b>hi</b> **y**"
-    assert await channel.send(text, chat_id=7, plain=True, voice=False) is True
+    assert bool(await channel.send(text, chat_id=7, plain=True, voice=False)) is True
     assert channel.client.posts == [(f"{channel.api_base}/sendMessage",
                                      {"chat_id": 7, "text": text, "link_preview_options": {"is_disabled": True}})]
     assert 7 in channel._voice_turns          # the reply to that voice message is still spoken
     rendered = TelegramChannel("tok")
     rendered.client = _TelegramHttp()
-    assert await rendered.send("**y**", chat_id=7, voice=False) is True
+    assert bool(await rendered.send("**y**", chat_id=7, voice=False)) is True
     assert rendered.client.posts[0][1]["parse_mode"] == "HTML"      # the default is unchanged
 
 

@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**Telegram shows that an answer is being worked on, and a message that surely did not arrive is sent again (`H090`, mobile: frozen, 2026-11-25).**
+Every channel sends under one rule and answers with one typed result, so `nerva send`, a webhook's push and a job say why a message did not arrive. Mobile: frozen, 2026-11-25.
 **Let other programs ask Nerva over MCP (`H651`, mobile: frozen, 2026-11-25).**
 Desktop MCP servers (`frontend/src/panels/mcp-inbound.tsx`, `GET /api/admin/mcp/inbound`) and `nerva mcp inbound` open and close the door, choose the agents and make a token for each program. Mobile: frozen, 2026-11-25.
 **A Telegram bot is tested and connected without a restart (`H017`, `H101`, mobile: frozen, 2026-11-25).**
