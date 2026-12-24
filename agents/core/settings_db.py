@@ -666,6 +666,11 @@ DEFAULTS: list[dict[str, Any]] = [
          label="Process heap trim after turns and every minute (Linux/glibc; process RAM, not memory): enabled, cooldown_seconds, log_every_n, info_log_min_delta_mb", kind="json"),
     # mcp
     dict(category="mcp",     key="servers",          value=[],                    label="MCP servers",        kind="json"),
+    # H651 — programs that ask this hub's agents over MCP (docs/MCP_GUIDE.md). Off as shipped, and
+    # with a token per program until the owner says otherwise.
+    dict(category="mcp",     key="server_enabled",   value=False,                 label="Let other programs ask Nerva's agents over MCP", kind="toggle"),
+    dict(category="mcp",     key="oauth_required",   value=True,                  label="A program that asks over MCP needs a token made for it (off: the hub's own user token is enough, and nothing is asked on this computer while that is not set)", kind="toggle"),
+    dict(category="mcp",     key="exposed_agents",   value=None,                  label="Agents other programs may ask over MCP — JSON list of agent ids (null: every agent except frigga, ultron and howard, which stay on this machine)", kind="json"),
     # H285 — the owner's load set: comma lists of names read at boot (agents/core/load_set.py).
     # A "disabled" name does not load; a non-empty "only" list loads only what it names.
     # They only narrow: a name that is not installed is reported, never installed.
@@ -2257,6 +2262,8 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             err = unattended_problem(value)
         if err is None and (cat, key) == ("mcp", "servers"):
             err = _mcp_servers_problem(value)
+        if err is None and (cat, key) == ("mcp", "exposed_agents"):
+            err = _exposed_agents_problem(value)
         if err is None and (cat, key) == ("context", "memory_trim"):
             from .mem_trim import settings_problem as _memory_trim_problem
             err = _memory_trim_problem(value)
@@ -2391,6 +2398,15 @@ def _mcp_servers_problem(value: Any) -> str | None:
                 or not server["name"].strip():
             return f"servers: entry {n + 1} needs an object with a non-empty name"
     return None
+
+
+def _exposed_agents_problem(value: Any) -> str | None:
+    """H651 — ``mcp.exposed_agents`` is null or a list of agent ids. A list that reads as
+    something else would offer no agent, and the owner would not know why."""
+    if value is None or (isinstance(value, list) and len(value) <= 64
+                         and all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item) for item in value)):
+        return None
+    return "exposed_agents: null, or a list of agent ids such as [\"jarvis\"]"
 
 
 def _template_vars_problem(value: Any) -> str | None:

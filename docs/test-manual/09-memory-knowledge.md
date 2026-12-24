@@ -531,9 +531,9 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-137 | `POST /api/codeintel/reindex` (**admin**) | Touch a file adding `def mem137_canary():`, then reindex, then search `mem137_canary` | Reindex → `{"ok":true,"files_indexed":n,"symbol_count":m}` with `m` one higher; the search finds the new symbol. **Before** the reindex the search must miss it (proving the cache is real) | MAJOR | ✅same |
 | MEM-138 | A syntax error is recorded, not fatal | Temporarily write a `.py` file with `def (:` in the repo, reindex | The file appears in `errors` as `{"file":…,"error":"SyntaxError"}` and `files_indexed` excludes it; the rest of the index is intact. **Delete the file afterwards** | MAJOR | ✅same |
 | MEM-139 | Frozen build has no source to index 🖥 | On a packaged/installed build (no `.py` tree), `GET /api/codeintel/stats` | `files_indexed: 0`, `symbol_count: 0` — honest zeros. A non-zero count in a build with no sources would mean it is indexing something it shouldn't | MAJOR | ❌ |
-| MEM-140 | MCP route tool is off by default | With `JARVIS_MCP_ROUTE_TOOLS` unset, read `tools` in `GET /api/mcp/server` (§08 for why the server itself stays off) | Only the `ask_<agent>` tools; **no** `status` / `memory_search` / `dashboard` / `codeintel_search`. `_build_mcp_route_tools` returns `[]` when the switch is off | **BLOCKER** if present while unset | ✅tests/test_codeintel_mcp_tool.py, ✅tests/test_mcp_route_tools.py |
+| MEM-140 | MCP route tool is off by default | With `JARVIS_MCP_ROUTE_TOOLS` unset, read `tools` in `GET /api/mcp/server` (§08 for how to turn the server itself on) | Only the `ask_<agent>` tools; **no** `status` / `memory_search` / `dashboard` / `codeintel_search`. `_build_mcp_route_tools` returns `[]` when the switch is off | **BLOCKER** if present while unset | ✅tests/test_codeintel_mcp_tool.py, ✅tests/test_mcp_route_tools.py |
 | MEM-141 | With the switch on, exactly four read tools appear | `JARVIS_MCP_ROUTE_TOOLS=1`, restart, read `exposed_routes` in `GET /api/mcp/server` | Exactly `status` (open), `memory_search` (user), `dashboard` (user), `codeintel_search` (user) — the whole allow-list (`agents/core/mcp/route_tools.py` `ROUTE_TOOL_ALLOWLIST`). Any **mutating** route in the list is a **BLOCKER** | **BLOCKER** | ✅same |
-| MEM-142 | **Retired 2026-12-24** · (never matched the product: it has no way to turn MCP server mode on, §08.13) `codeintel_search`'s schema is reflected, not declared | Inspect the tool's `input_schema` | Properties `q` (string), `kind` (string), `limit` (integer) — derived from `search_payload`'s signature, so it cannot drift from the route. Call it with `{"q":"memory_search"}` → the same payload as MEM-132 | MAJOR | ✅same |
+| MEM-142 | `codeintel_search`'s schema is reflected, not declared | With MCP server mode on (§08.13), list the tools over MCP and inspect this one's `inputSchema` | Properties `q` (string), `kind` (string), `limit` (integer) — derived from `search_payload`'s signature, so it cannot drift from the route. Call it with `{"q":"memory_search"}` → the same payload as MEM-132 | MAJOR | ✅same |
 | MEM-143 | Mutating tools need a **second** switch | `JARVIS_MCP_ROUTE_TOOLS=1` with `JARVIS_MCP_MUTATING_TOOLS` unset, read `exposed_mutating_routes` in `GET /api/mcp/server` | Empty; both switches required (`_build_mcp_mutating_route_tools`) | **BLOCKER** | ✅tests/test_mcp_route_tools.py |
 
 ---
@@ -796,13 +796,13 @@ Not live-proven by these rows: a real model turn writing the ring (the tests cal
 | 09.6 Vector RAG & ingestion | 13 (MEM-077…089) | 🔑 🤖 ⏱ 👁 | 8 | MEM-084/088 are UI/report-honesty defects, not tests to tick |
 | 09.7 KG, bi-temporal, boot seed | 22 (MEM-090…100, 102…112), 1 retired | 🔑 🖥 👁 | 20 | MEM-090 (18 seeded personal facts) and MEM-099 (silent Neo4j fallback) uncovered |
 | 09.8 Local docs, capture, reflection, provenance | 17 (MEM-113…129) | 🔑 🤖 ⏱ 🌐 | 14 | MEM-121 (`enabled` hard-coded true) and MEM-127 (provenance-catches-fabrication) uncovered |
-| 09.9 Code intelligence | 13 (MEM-130…141, 143), 1 retired | 🖥 | 12 | MEM-139 (frozen build) uncovered |
+| 09.9 Code intelligence | 14 (MEM-130…143) | 🖥 | 12 | MEM-139 (frozen build) uncovered |
 | 09.10 Observability | 26 (MEM-144…169) | 🤖 🔑 ⏱ 👁 | 17 | MEM-157, 158, 159, 161, 166 are honesty findings; the cost family is a dead meter |
 | 09.11 Retention, size, durability | 11 (MEM-170…179, 240) | ⏱ | 3 | Almost entirely manual — this is what the offline suite cannot prove |
 | 09.Y Negative & adversarial | 40 (MEM-180…206, 223…229, 234…239) | 🌐 👁 ⏱ | 11 | Traversal/Cypher/injection are well covered offline; concurrency, clock skew, disk-full and test-fixture bleed are not |
 | 09.12 Memory graph explorer (H206, H445) | 21 (MEM-207…222, 271…275) | 🖥 👁 🔑 | 21 | Needs a browser for the canvas; the Neo4j relabel statement is asserted offline but not against a live server |
 | 09.13 The learning journey (H046) | 4 (MEM-230…233) | 🤖 👁 | 4 | The tests call the memory tool's handler directly, not through a model turn; the TODAY card is jsdom only |
-| **Total** | **238 to run · 2 retired** | — | **~146 with some offline coverage** | 🔑 27 · 🤖 41 · 👁 14 · ⏱ 22 · 🌐 6 · 🖥 3 |
+| **Total** | **239 to run · 1 retired** | — | **~146 with some offline coverage** | 🔑 27 · 🤖 41 · 👁 14 · ⏱ 22 · 🌐 6 · 🖥 3 |
 
 ---
 

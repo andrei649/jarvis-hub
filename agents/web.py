@@ -3741,7 +3741,7 @@ def _build_mcp_server():
             raise RuntimeError(reply)          # the client reads a tool error, not an answer
         return reply
 
-    allowed = orch.get_setting("mcp.exposed_agents", None)
+    allowed = _mcp_exposed_agents(agents)
     route_tools = _build_mcp_route_tools()
     mutating_route_tools = _build_mcp_mutating_route_tools()
     return JarvisMCPServer(
@@ -3757,6 +3757,18 @@ def _build_mcp_server():
         write_quota=shared_quota("write"),
         ask_quota=shared_quota("ask"),
     )
+
+
+def _mcp_exposed_agents(agents) -> list[str]:
+    """H651 — the agents another program may ask. Unset: all but the strictly local ones,
+    whose answers would otherwise go to a program that may hand them to a cloud model; the
+    owner can name them. Anything but a list of ids offers nobody."""
+    from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+    chosen = orch.get_setting("mcp.exposed_agents", None)
+    if chosen is None:
+        return [aid for aid in agents if aid not in LOCAL_ONLY_AGENTS]
+    return [aid for aid in chosen if isinstance(aid, str)] if isinstance(chosen, list) else []
 
 
 def _build_mcp_inbox_tools():
@@ -3885,11 +3897,11 @@ _mcp_rs = None
 
 
 def _get_mcp_rs():
-    """Process-stable MCP resource server (HMAC secret from settings or generated)."""
+    """Process-stable MCP resource server (HMAC key from settings, else the hub's kept one)."""
     global _mcp_rs
     if _mcp_rs is None:
-        from agents.core.mcp.oauth import MCPResourceServer, issued_tokens
-        secret = orch.get_setting("mcp.oauth_secret", "") if orch else ""
+        from agents.core.mcp.oauth import MCPResourceServer, issued_tokens, kept_signing_key
+        secret = (orch.get_setting("mcp.oauth_secret", "") if orch else "") or kept_signing_key()
         _mcp_rs = MCPResourceServer(secret=secret or None, record=issued_tokens())
     return _mcp_rs
 

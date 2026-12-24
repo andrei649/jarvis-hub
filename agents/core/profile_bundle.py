@@ -193,13 +193,14 @@ _RESTRICTIVE: dict[str, bool] = {
         | _names("cognition", "honesty_enabled affect_enabled memory_enabled learning_enabled personality_enabled")
         | _names("channels", "web_enabled")
         | _names("webhooks", "receiver_enabled")
+        | _names("mcp", "server_enabled")
         | _names("plugins", "weather news stock-quotes cloud-llm telegram gmail google-calendar spotify "
                             "apple-health homebridge crm-sync iot-control revenuecat meta-ads postiz")
         | _names("skills", "auto_generate")
         | _names("system", "observer_enabled watchers_enabled error_backlog_sync_enabled"), False),
     **dict.fromkeys(
         _names("voice", "local_only") | _names("security", "scan_input scan_output code_guidance")
-        | _names("skills", "sandbox_enabled") | _names("memory", "backup_auto_enabled"), True),
+        | _names("mcp", "oauth_required") | _names("skills", "sandbox_enabled") | _names("memory", "backup_auto_enabled"), True),
 }
 
 #: Numbers that travel only when they are at or below the shipped limit. Zero is no limit
@@ -265,7 +266,7 @@ _MACHINE = frozenset().union(
     _names("plugins", "twilio_account_sid twilio_from_number notion_database_id tuya_device_id gecko_csv_path "
                       "gecko_tx_csv_path stark_ga4_property_id"),
     _names("skills", "import_source"),
-    _names("mcp", "servers"),
+    _names("mcp", "servers exposed_agents"),
     _names("autonomy", "owner_chat_id owner_user_ids subagent_model subagent_provider priority_senders "
                        "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes"),
     _names("ambient", "generation"),

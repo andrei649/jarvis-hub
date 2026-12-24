@@ -14,11 +14,15 @@ the hub's answer is written back with the client's original request id.
       "mcpServers": {
         "nerva": {
           "command": "python",
-          "args": ["/path/to/jarvis-hub/scripts/nerva_mcp_stdio.py"],
-          "env": {"JARVIS_USER_TOKEN": "..."}
+          "args": ["/path/to/jarvis-hub/scripts/nerva_mcp_stdio.py", "--client-token"],
+          "env": {"MCP_CLIENT_TOKEN": "..."}
         }
       }
     }
+
+``nerva mcp inbound token NAME`` makes the token and prints this block with the paths of the
+machine it runs on. Without ``--client-token`` the hub's own user token is sent instead, for a hub
+whose owner turned ``mcp.oauth_required`` off.
 
 Governance — nothing is widened here:
 
@@ -26,8 +30,8 @@ Governance — nothing is widened here:
   itself; the hub's route keeps every gate (``mcp.server_enabled``, the
   user-token / localhost posture, OAuth when ``mcp.oauth_required``, the
   mutating-tool identity + Action Kernel gates);
-* the credential is read from an **environment variable** (default
-  ``JARVIS_USER_TOKEN``), never from argv — argv is visible to every process;
+* the credential is read from an **environment variable** (default ``MCP_CLIENT_TOKEN`` with
+  ``--client-token``, else ``JARVIS_USER_TOKEN``), never from argv — argv is visible to every process;
 * logging goes to stderr only, so stdout carries nothing but protocol frames;
 * the hub URL defaults to loopback; a remote hub must be given explicitly and
   still passes the SSRF guard (metadata hosts refused, DNS pinned).
@@ -59,6 +63,7 @@ from agents.core.mcp.server import open_stdio_streams, run_stdio_loop  # noqa: E
 DEFAULT_HUB_URL = "http://127.0.0.1:8080"
 DEFAULT_RPC_PATH = "/api/mcp/server/rpc"
 DEFAULT_TOKEN_ENV = "JARVIS_USER_TOKEN"  # nosec B105 - the NAME of the env var to read, never a token value
+CLIENT_TOKEN_ENV = "MCP_CLIENT_TOKEN"  # nosec B105 - likewise a name
 HUB_URL_ENV = "NERVA_HUB_URL"
 
 logger = logging.getLogger("nerva.mcp.stdio")
@@ -80,12 +85,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--token-env", default=DEFAULT_TOKEN_ENV,
-        help=f"Name of the env var holding the user/admin token (default {DEFAULT_TOKEN_ENV}). "
+        help=f"Name of the env var holding the token (default {DEFAULT_TOKEN_ENV}, "
+             f"or {CLIENT_TOKEN_ENV} with --client-token). "
              "Never pass the token itself on the command line.",
     )
     parser.add_argument(
         "--admin", action="store_true",
         help="Send the token as X-Admin-Token instead of X-User-Token.",
+    )
+    parser.add_argument(
+        "--client-token", action="store_true",
+        help="The variable holds a token made for this client (nerva mcp inbound token NAME): "
+             "send it as Authorization: Bearer.",
     )
     parser.add_argument("--timeout", type=float, default=30.0, help="Per-request timeout in seconds.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Debug logging on stderr.")
@@ -96,11 +107,24 @@ def rpc_url(hub_url: str, rpc_path: str) -> str:
     return hub_url.strip().rstrip("/") + "/" + rpc_path.strip().lstrip("/")
 
 
-def auth_headers(token: str, *, admin: bool = False) -> dict[str, str]:
+def auth_headers(token: str, *, admin: bool = False, client: bool = False) -> dict[str, str]:
     token = (token or "").strip()
     if not token:
         return {}
+    if client:
+        return {"Authorization": f"Bearer {token}"}
     return {"X-Admin-Token" if admin else "X-User-Token": token}
+
+
+def why_not(failure: str | None) -> str:
+    """What the person using the client reads when the hub gave no answer to a request."""
+    if failure == "http_status:401":
+        return ("Nerva refused this program's token: it is missing, was taken back, ran out, or was made for "
+                "another address of the hub. Make a new one with `nerva mcp inbound token NAME`")
+    if failure == "http_status:403":
+        return ("Nerva does not answer other programs, or not from this computer. Its owner can turn that on "
+                "with `nerva mcp inbound on`")
+    return f"Nerva gave no usable answer ({failure or 'no reply'}). Is the hub running at this address?"
 
 
 def make_forwarder(transport: StreamableHttpTransport):
@@ -127,11 +151,11 @@ def make_forwarder(transport: StreamableHttpTransport):
         try:
             response = await transport.request(method, params)
         except MCPTransportError as exc:
-            return {"jsonrpc": "2.0", "id": client_id,
-                    "error": {"code": -32000, "message": f"transport: {exc.reason}"}}
+            said = why_not("http_status:401") if exc.reason == "unauthorized" else f"transport: {exc.reason}"
+            return {"jsonrpc": "2.0", "id": client_id, "error": {"code": -32000, "message": said}}
         if not isinstance(response, dict) or not response:
             return {"jsonrpc": "2.0", "id": client_id,
-                    "error": {"code": -32000, "message": "hub unreachable or refused the request"}}
+                    "error": {"code": -32000, "message": why_not(getattr(transport, "last_failure", None))}}
         return {**response, "id": client_id}
 
     return _forward
@@ -177,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     if disagreeing:
         logger.error("%s", env_alias.conflict_message(disagreeing))
         return 2
+    if args.client_token and args.token_env == DEFAULT_TOKEN_ENV:
+        args.token_env = CLIENT_TOKEN_ENV
     # H272: a token written as {{secret:NAME}} is read from this machine's hub store; never sent as text.
     token = in_use(args.token_env, env_alias.lookup(os.environ, args.token_env)) or ""
     if not token:
@@ -186,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     try:
         transport = StreamableHttpTransport(
-            url, auth_headers(token, admin=args.admin), name="stdio-bridge", timeout=args.timeout,
+            url, auth_headers(token, admin=args.admin, client=args.client_token), name="stdio-bridge", timeout=args.timeout,
         )
     except MCPTransportError as exc:
         logger.error("cannot build transport (%s)", exc.reason)

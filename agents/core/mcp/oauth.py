@@ -24,11 +24,34 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from typing import Optional
 
 from agents.core.mcp.token_registry import TokenRegistry, issued_tokens  # noqa: F401 - web.py reads both here
+
+logger = logging.getLogger("jarvis.mcp")
+
+#: Where the hub keeps the key it signs client tokens with, in its encrypted store.
+SIGNING_KEY = "mcp.signing.client"
+
+
+def kept_signing_key() -> Optional[str]:
+    """H651 — the hub's own signing key, made at its first use: with a new one at each start,
+    every client the owner let in would be locked out by a restart. None when the store cannot
+    be read or written; tokens then last until the hub stops."""
+    from agents.core.mcp.catalog import _real_store
+
+    try:
+        store = _real_store()
+        if not store.get(SIGNING_KEY):
+            store.set(SIGNING_KEY, secrets.token_urlsafe(32))
+        return store.get(SIGNING_KEY) or None
+    except Exception as exc:  # noqa: BLE001 - whatever the store's trouble, clients keep working until a restart
+        logger.warning("MCP clients will have to be let in again after a restart: the encrypted store "
+                       "cannot be used (%s)", type(exc).__name__)
+        return None
 
 
 def _b64u(raw: bytes) -> str:

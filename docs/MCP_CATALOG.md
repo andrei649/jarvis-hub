@@ -1,5 +1,8 @@
 # MCP servers: the catalog, installing, and signing in
 
+New to MCP, or something does not work? Start with [MCP_GUIDE.md](MCP_GUIDE.md): when to use it, a tutorial, and
+letting other programs ask Nerva. This page is the reference for the servers Nerva connects to.
+
 Nerva can talk to MCP servers (tools other programs and services offer). Since G9 (2026-11-10)
 you can pick one from a reviewed catalog instead of typing its details, install it after reading
 exactly what will run, and sign in to a remote server that uses OAuth. Rows: H549 (catalog,

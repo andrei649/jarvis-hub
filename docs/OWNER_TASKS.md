@@ -1497,16 +1497,14 @@ built on your Windows box:
 - [ ] **P6 — MCP: connect Claude Desktop / Cursor, and (separately) let the hub call out**
       *(unblocks the live half of `H10.5`; makes `DRA-25`'s transport reachable from the admin UI)*
       **Client → Nerva** (no cloud hop, stdio only):
-      ```jsonc
-      // Claude Desktop config
-      {"mcpServers": {"nerva": {"command": "python",
-                                "args": ["<repo>/scripts/nerva_mcp_stdio.py"],
-                                "env": {"JARVIS_USER_TOKEN": "…"}}}}
+      ```bash
+      nerva mcp inbound on --agents jarvis
+      nerva mcp inbound token claude-desktop   # prints the block to paste into its config
       ```
-      Prerequisite on the hub: `mcp.server_enabled=true`. The token goes in the client's `env`
-      block, **never** in argv. The bridge widens no hub gate. It has been tested against a fake hub
-      route, not a live process — your run is the proof, and the Windows console fallback in
-      `open_stdio_streams` is untested on Windows.
+      The second block it prints is the one for Claude Desktop; the token goes in the client's `env`, **never** in
+      argv. CI connects the official MCP SDK's client to a running hub, over HTTP and through the bridge
+      (`tests/test_h651_mcp_independent_clients.py`). What only you can try is Claude Desktop or Cursor itself, and on
+      Windows the console fallback in `open_stdio_streams`. Guide: [MCP_GUIDE.md](MCP_GUIDE.md).
       **Nerva → a remote MCP server** (this *is* an outbound cloud hop — opt in deliberately):
       ```bash
       export JARVIS_MCP_HTTP_CLIENT=1

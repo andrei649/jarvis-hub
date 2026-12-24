@@ -11,8 +11,8 @@ for each check, so a revocation holds from the next request on.
 
 Tokens issued before this record existed carry no id, and are the exception. They stay good
 until they expire, or until :meth:`TokenRegistry.revoke_all`; what that remembered is gone when
-the record is lost, and an unexpired one is then accepted again. A new ``mcp.oauth_secret``
-voids them whatever the record says.
+the record is lost, and an unexpired one is then accepted again. Another signing key
+(``oauth.kept_signing_key``) voids them whatever the record says.
 """
 
 from __future__ import annotations

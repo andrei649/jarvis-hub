@@ -104,6 +104,10 @@ h mcp add x --url https://mcp.example --trust read-only --auth oauth --key-heade
 h mcp add x --url https://mcp.example --tools a --yes
 h mcp add x --url https://mcp.example --unchecked --no-ask-before-changes
 h mcp edit x --url https://mcp.example --test
+h mcp inbound on --agents jarvis
+h mcp inbound on --all-agents
+h mcp inbound token x --days 5
+h mcp inbound revoke x
 r moa list --offline
 w moa activate --clear --offline
 w moa set pair --proposers local,local-deep --aggregator local-deep --offline

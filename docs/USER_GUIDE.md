@@ -207,7 +207,7 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   `agents/core/code_env.py`. The panels also store only names they declare (a provider key the
   Integrations panel lists, an account's app, a Channels secret, the search and video choices); any other name is
   refused before anything is stored (H270). Installing an MCP server from the catalog or a link
-  meets the same list (`docs/MCP_CATALOG.md`), and so do a skill's own keys, the names passed to
+  ([`MCP_GUIDE.md`](MCP_GUIDE.md)) meets the same list (`docs/MCP_CATALOG.md`), and so do a skill's own keys, the names passed to
   scripts, credential bindings, the names mapped to a password manager or vault, and an imported or synced
   settings file.
 - **Shared key names.** A name several providers read (`DASHSCOPE_API_KEY`) is one key: the

@@ -110,15 +110,15 @@ Record what you **exercised**, not what you read. A short honest run beats a ful
 | 05 | Console panels B | 169 | 14 | | | | |
 | 06 | Standalone pages, desktop | 220 | 30 | | | | |
 | 07 | Autonomy, approvals & governance | 298 | 1 | | | | |
-| 08 | Security, auth & privacy | 215 | 12 | | | | |
-| 09 | Memory, knowledge & observability | 238 | 2 | | | | |
+| 08 | Security, auth & privacy | 220 | 8 | | | | |
+| 09 | Memory, knowledge & observability | 239 | 1 | | | | |
 | 10 | Workflows & the evaluation stack | 133 | 0 | | | | |
 | 11 | Channels, voice & mobile | 169 | 1 | | | | |
 | 12 | AI-OS owner-host proof (A8, optional) | 55 | 24 | | | | |
 | 13 | Scenarios, chaos & soak | 212 | 0 | | | | |
 | 14 | API surface sweep | its last table | — | | | | |
 | 15 | Adversarial-audit verification & gap ledger | 159 | 1 | | | | |
-| — | **Total without chapter 14** | **2,451** | **233** | | | | |
+| — | **Total without chapter 14** | **2,457** | **228** | | | | |
 
 ### 2.2 Blocker log
 
@@ -176,8 +176,8 @@ coverage ledger and an open-gaps list. Case IDs are stable — cite them in find
 | ✅ [05](test-manual/05-console-panels-b.md) | Console panels B — Observe/Build/Autonomy/Admin | `PNB` | 169 | 14 | The other panels + the operator UI, same bar | 👁 |
 | ✅ [06](test-manual/06-standalone-pages.md) | Standalone pages, legacy HUD, desktop | `PGE` | 220 | 30 | Mission Control, the PWA, the widget — and v2-vs-legacy divergence | 👁 |
 | ✅ [07](test-manual/07-autonomy-governance.md) | Autonomy, approvals & governance | `GOV` | 298 | 1 | The wedge: capability **with** governance, provably (`ungoverned_actions == 0`) | 🤖 |
-| ✅ [08](test-manual/08-security-privacy.md) | Security, auth, privacy & tier isolation | `SEC` | 215 | 12 | Guards hold, secrets don't leak, the audit chain is tamper-evident | 🌐 |
-| ✅ [09](test-manual/09-memory-knowledge.md) | Memory, knowledge, RAG & observability | `MEM` | 238 | 2 | It remembers, forgets, cites — and reports its own cost/latency truthfully | 🤖 🔑 |
+| ✅ [08](test-manual/08-security-privacy.md) | Security, auth, privacy & tier isolation | `SEC` | 220 | 8 | Guards hold, secrets don't leak, the audit chain is tamper-evident | 🌐 |
+| ✅ [09](test-manual/09-memory-knowledge.md) | Memory, knowledge, RAG & observability | `MEM` | 239 | 1 | It remembers, forgets, cites — and reports its own cost/latency truthfully | 🤖 🔑 |
 | ✅ [10](test-manual/10-workflows-eval.md) | Workflows, pipelines & the evaluation stack | `WFL` | 133 | 0 | Every step kind, and metrics that trace to real traffic | 🤖 |
 | ✅ [11](test-manual/11-channels-voice-mobile.md) | Channels, voice & mobile | `CHN` | 169 | 1 | Every way it reaches a human — draft-first, never auto-sending | 🔑 |
 | ✅ [12](test-manual/12-aios-owner-host.md) | AI-OS owner-host proof (A8, cleared 2026-08-28) | `AIO` | 55 | 24 | Real browser/desktop/media actuation, safely | 🖥 |

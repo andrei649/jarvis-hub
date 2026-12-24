@@ -29,6 +29,7 @@ import asyncio
 import logging
 import sys
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -55,6 +56,10 @@ def _web():
     # MCP server builders, the OAuth RS singleton (test-rebound), config persistence and
     # the user-auth layer stay in web.py; resolve them at request time, not import time.
     return sys.modules.get("agents.web")
+
+
+#: The variable a client's own settings hand its token to the stdio bridge in.
+CLIENT_TOKEN_ENV = "MCP_CLIENT_TOKEN"  # nosec B105 - a variable's name
 
 
 def _mcp_resource(request: Request) -> str:
@@ -1957,6 +1962,44 @@ async def mcp_protected_resource_metadata(request: Request):
     return nocache_json(protected_resource_metadata(resource, auth_servers or [resource]))
 
 
+def _stdio_bridge(hub: str) -> dict | None:
+    """The command a client that only starts programs (Claude Desktop) runs to reach *hub*.
+    None where there is no Python to run it with (the packaged app) or no bridge to run."""
+    from agents.core.paths import app_root, is_frozen
+
+    script = app_root() / "scripts" / "nerva_mcp_stdio.py"
+    if is_frozen() or not script.is_file():
+        return None
+    python = Path(sys.executable)
+    if python.stem.lower() == "pythonw":          # it has no standard streams to speak over
+        python = python.with_name("python" + python.suffix)
+    return {"command": str(python), "args": [str(script), "--hub-url", hub, "--client-token"],
+            "token_env": CLIENT_TOKEN_ENV}
+
+
+@router.get("/api/admin/mcp/inbound", dependencies=[Depends(admin_guard)])
+async def admin_mcp_inbound(request: Request):
+    """H651 — whether other programs may ask this hub over MCP, what they are offered, and
+    what to type into one so that it connects."""
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+    server = _web()._build_mcp_server()
+    offered = set(server._exposed())
+    return nocache_json({
+        "enabled": bool(orch.get_setting("mcp.server_enabled", False)),
+        "token_required": bool(orch.get_setting("mcp.oauth_required", False)),
+        "url": _mcp_resource(request) + "/rpc",
+        "agents": [{"id": aid, "offered": aid in offered, "local_only": aid in LOCAL_ONLY_AGENTS}
+                   for aid in server.agents],
+        "chosen": orch.get_setting("mcp.exposed_agents", None) is not None,
+        "tools": [tool["name"] for tool in server.list_tools(owner_tools=False)],
+        "bridge": await asyncio.to_thread(_stdio_bridge, str(request.base_url).rstrip("/")),
+    })
+
+
 #: The scopes ``POST /api/mcp/token`` may mint (G10 review m1).
 MCP_TOKEN_SCOPES = ("mcp", "mcp:owner")
 #: Lifetime caps: an owner token (approvals, conversations) 30 days, any other 90 days.
@@ -2096,7 +2139,9 @@ async def mcp_server_rpc(message: dict, request: Request):
         return nocache_json({"error": "not initialized"}, status_code=503)
     if not bool(orch.get_setting("mcp.server_enabled", False)):
         return nocache_json(
-            {"error": "MCP server mode disabled (set mcp.server_enabled)"},
+            {"error": "MCP server mode disabled (set mcp.server_enabled)",
+             "message": "Nerva does not answer other programs. Its owner can turn that on under "
+                        "MCP servers, or with `nerva mcp inbound on`."},
             status_code=403,
         )
     w = _web()

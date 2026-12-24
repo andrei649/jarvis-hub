@@ -816,8 +816,8 @@ move, so re-grep before relying on one (see the note at the end).
     (`_runtime_settings.get("autonomy")`), so a row alone would not make it work.
     `autonomy.learning_loop_interval_hours` has no settings row: the job is weekly.
     `autonomy.company_tick_seconds` has no settings row: a sweep runs every 300 s.
-    `mcp.server_enabled` and `mcp.oauth_required` have no settings row: MCP server mode stays off (§08.13).
-    Severity: MAJOR for the escalation list and MCP server mode, MINOR for the rest.
+    ~~`mcp.server_enabled` and `mcp.oauth_required` have no settings row.~~ **FIXED 2026-12-24** (H651, §08.13).
+    Severity: MAJOR for the escalation list, MINOR for the rest.
 12. ~~**`GET /api/autonomy/tasks/{id}/preview` is tier `open`** while every other task read is user or
     admin; its body can echo payload-derived `target`/`effects`.~~ **FIXED** — the route now carries
     `Depends(admin_guard)` (`routers/autonomy.py:92`) and is pinned `admin` in `route_auth.json`, so it

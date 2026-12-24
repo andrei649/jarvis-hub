@@ -451,12 +451,12 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   `GET /api/memory/profile?agent=<id>` returns **only** those categories; an
   unassigned agent (or no `agent`) sees everything.
 - [ ] **Ingestion pipeline** 🔑 — Feed a source; confirm it lands in memory/graph.
-- [ ] **MCP server mode is off (H10.5)** ✅ — `GET /api/mcp/server` reads `enabled: false` and
+- [ ] **MCP server mode is off until you turn it on (H10.5)** ✅ — `GET /api/mcp/server` reads `enabled: false` and
   lists the agents that would be governed tools (`ask_<agent>`); `POST /api/mcp/server/rpc` with
   `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` answers **403**.
-- **Retired 2026-12-24** — **MCP server mode with a client** 🔑 — Connect an MCP client; confirm Jarvis
-  agents are exposed as governed tools. The product has no way to turn the mode on:
-  `mcp.server_enabled` has no settings row.
+- [ ] **MCP server mode with a client** 🔑 — `nerva mcp inbound on`, then `nerva mcp inbound token qa`, and type
+  what it prints into an MCP client. Confirm it lists `ask_<agent>` tools and gets an answer from `ask_jarvis`. Then
+  `nerva mcp inbound revoke ID`: its next request is refused. `nerva mcp inbound off` ends it.
 - [ ] **Webhooks / ambient triggers (H10.8)** 🔑 — Create a hook that targets an agent (admin
   `POST /api/webhooks`; the token is shown once), then `POST /api/webhooks/{hook_id}` with an
   `X-Webhook-Token` header. Confirm the answer names that agent and carries its reply, that the same

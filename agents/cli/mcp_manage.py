@@ -20,7 +20,7 @@ BASE = "/api/admin/mcp"
 #: A test or a connect may wait for the server's own connect timeout (at most 600 s).
 WAIT = 660.0
 ACTIONS = frozenset({"list", "add", "choose", "test", "edit", "connect", "disconnect", "refresh", "tools", "logs",
-                     "revoke", "remove", "logout"})
+                     "revoke", "remove", "logout", "inbound"})
 #: What the switch means for the owner, said when it is turned on.
 ASKS = ("each call of a tool that can make changes now needs Allow once or Allow session on the MCP page, "
         "given before you accept its approval card (at read-only trust such calls are refused anyway)")
@@ -63,6 +63,9 @@ def register_actions(actions) -> None:
     revoke.add_argument("--credentials", action="store_true", help="also delete its stored secrets and sign out")
     verb("remove", "remove a server, its secrets and its sign-in", ("rm",))
     verb("logout", "sign out of an OAuth server and delete its tokens")
+    from .mcp_inbound import register
+
+    register(verb("inbound", "let other programs ask Nerva over MCP: on, off, a token for each", server=False))
 
 
 def _settings(parser) -> None:
@@ -184,6 +187,10 @@ def _probed(ctx, reply) -> int:
 def run(ns, ctx) -> int:
     from .nerva import EXIT_FAILED
 
+    if ns.mcp_action == "inbound":
+        from . import mcp_inbound
+
+        return in_its_words(lambda: mcp_inbound.run(ns, ctx))
     action = _ALIASES.get(ns.mcp_action, ns.mcp_action)
     reply = in_its_words(lambda: _DO[action](ns, ctx))
     if isinstance(reply, int):

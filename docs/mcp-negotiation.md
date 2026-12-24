@@ -51,11 +51,11 @@ A tool result, a resource and a prompt can carry `_meta`. The keys a server's ve
 
 Nerva's own MCP server answers `initialize` in the revision the client asked for, or offers `2025-11-25` when it does not speak that one. A request that names a revision it does not speak in `MCP-Protocol-Version`, `2026-07-28` included, gets HTTP 400 with the revisions it does, so a newer client can fall back to the handshake.
 
-With `mcp.oauth_required` on, a client needs a token from `POST /api/mcp/token` (owner only). The answer carries a `token_id`. **MCP servers > Client tokens** lists the live ones and takes back one or all; over HTTP that is `GET /api/mcp/tokens`, `DELETE /api/mcp/tokens/{token_id}` and `DELETE /api/mcp/tokens`. A revoked token is refused from its next request on, also after a restart.
+The hub answers other programs only while the owner lets it ([MCP_GUIDE.md](MCP_GUIDE.md#let-other-programs-ask-nerva)). With `mcp.oauth_required` on, as shipped, a client needs a token from `nerva mcp inbound token NAME`, the MCP page or `POST /api/mcp/token` (owner only). The answer carries a `token_id`. **MCP servers > Client tokens** lists the live ones and takes back one or all; over HTTP that is `GET /api/mcp/tokens`, `DELETE /api/mcp/tokens/{token_id}` and `DELETE /api/mcp/tokens`. A revoked token is refused from its next request on, also after a restart.
 
 The hub keeps the id, client name, scopes and times of each token in `security/mcp_tokens.json` under its data folder, never the token. If that file is lost or damaged, every token with an id is refused; revoke all, then issue new ones. At most 256 can be live at once.
 
-A token issued before tokens had ids is the exception. It keeps working until it expires or until you revoke all, and if the file is lost after that, one that has not expired is accepted again. To void them for good, change `mcp.oauth_secret` and restart the hub; that voids every token.
+A token issued before tokens had ids is the exception. It keeps working until it expires or until you revoke all, and if the file is lost after that, one that has not expired is accepted again. The key that signs tokens is made at the first one and kept in the hub's encrypted store, so tokens outlive a restart.
 
 See the [independent consent trial](mcp-independent-consent.md) and [catalog change trial](mcp-catalog-change.md). Review runtime grants after reconnect. A refreshed credential cannot move a queued request to a replacement connection.
 

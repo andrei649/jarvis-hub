@@ -21,6 +21,8 @@
    - Deep link: `/v2/console/mcp?install=<catalog name>` (or `?link=<name>&config=<base64>`
      for a vendor's server, at most 32 KB) opens the install card. It is inert: it only fills
      the card the owner then reads and confirms.
+   - Other programs that ask this hub (./mcp-inbound, H651): the switch, the agents they may
+     ask, and a token for each.
    - Client tokens (`GET /api/mcp/tokens`): the tokens this hub issued to MCP clients that
      connect to it, each with a revoke button, and revoke all (H618).
    - Sign-in: the browser opens the server's sign-in page and returns to the hub's callback.
@@ -33,6 +35,7 @@ import { apiDelete, apiGet, apiPost } from '../api/client';
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
 import { ServerFacts } from './mcp-facts';
+import { McpInbound } from './mcp-inbound';
 import { FailureNote, Output, RevokeCard, ServerForm, ServerLog, endReview, said, useLook, type Failure, type Review } from './mcp-manage';
 import { showDateTime } from '../clock';
 
@@ -462,6 +465,7 @@ export function McpPanel() {
     const ids = Array.isArray((servers.d as any)?.pending_elicitations) ? (servers.d as any).pending_elicitations : [];
     return ids.map((id: string) => ({ id, server: 'mcp', fields: [], required: [] }));
   }, [servers.d]);
+  const [tokensMade, setTokensMade] = useState(0);   // a new token: the list is read again
   const reloadAll = () => { servers.reload(); catalog.reload(); };
   const [open, setOpen] = useState<{ name: string; view: 'edit' | 'log' | 'revoke' } | null>(null);
   const [adding, setAdding] = useState(false);
@@ -651,7 +655,8 @@ export function McpPanel() {
           </li>
         ))}
       </ul>
-      <ClientTokens />
+      <McpInbound onToken={() => setTokensMade((n) => n + 1)} />
+      <ClientTokens key={tokensMade} />
     </Card>
   );
 }

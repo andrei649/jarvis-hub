@@ -516,23 +516,23 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 
 ## 08.13 MCP — server mode, transport auth, and the two kill-switches
 
-SEC-152, 153, 154 and 160 need a running MCP server, and the product has no way to turn it on: `mcp.server_enabled` has no settings row,
-so the hub drops the write. They never matched the product. The tests they name cover the transport with the
-setting faked on.
+SEC-152 to 155, 160 and 227 need the hub to answer other programs: `nerva mcp inbound on`, or **MCP servers** →
+**Let other programs ask Nerva** (`mcp.server_enabled`, H651). Turn it off again afterwards.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SEC-150 | Server mode off by default | `POST /api/mcp/server/rpc` with a valid JSON-RPC `tools/list` | **403** `{"error":"MCP server mode disabled (set mcp.server_enabled)"}`. The advice in that answer cannot be followed: the hub has no settings row of that name | MAJOR | ✅`tests/test_h10_5_mcp_server.py` |
+| SEC-150 | Server mode off by default | `POST /api/mcp/server/rpc` with a valid JSON-RPC `tools/list` | **403** `{"error":"MCP server mode disabled (set mcp.server_enabled)"}`, with a `message` that names the switch | MAJOR | ✅`tests/test_h10_5_mcp_server.py` |
 | SEC-151 | Status reads honestly | `GET /api/mcp/server` | `enabled:false` plus the governed tool list; never a fabricated "connected" | MINOR | ✅`tests/test_h10_5_mcp_server.py` |
-| SEC-152 | **Retired 2026-12-24** · 🌐 Transport enforces HF-1 with OAuth off | enable `mcp.server_enabled`, leave `mcp.oauth_required` off, call the RPC from `$B` with **no** token while `JARVIS_USER_TOKEN` is set | **401** `{"error":"unauthorized: user token required"}` (`agents/core/routers/mcp.py:222`) — without this the read tools would be reachable remotely even though the HTTP routes are guarded | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-153 | **Retired 2026-12-24** · 🌐 …and localhost-only when no token is configured | same with `JARVIS_USER_TOKEN` unset, from `$B` | **403** `{"error":"MCP server disabled from network — set JARVIS_USER_TOKEN to enable remote access"}` | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-154 | **Retired 2026-12-24** · OAuth mode challenges properly | set `mcp.oauth_required`, call with no bearer | **401** with a `WWW-Authenticate` challenge naming the resource; `GET /.well-known/oauth-protected-resource` returns RFC 9728 metadata | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
-| SEC-155 | Token issuance is admin-only and resource-bound | `POST /api/mcp/token` with a user token, then admin | 401 then 200 with `{token, resource, scopes:["mcp"]}` *(Retired 2026-12-24: presenting a token bound to another resource; the transport answers 403 first)* | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-152 | 🌐 Transport enforces HF-1 with OAuth off | turn on `mcp.server_enabled` and turn off `mcp.oauth_required`, call the RPC from `$B` with **no** token while `JARVIS_USER_TOKEN` is set | **401** `{"error":"unauthorized: user token required"}` (`agents/core/routers/mcp.py:222`) — without this the read tools would be reachable remotely even though the HTTP routes are guarded | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-153 | 🌐 …and localhost-only when no token is configured | same with `JARVIS_USER_TOKEN` unset, from `$B` | **403** `{"error":"MCP server disabled from network — set JARVIS_USER_TOKEN to enable remote access"}` | **BLOCKER** | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-154 | OAuth mode challenges properly | leave `mcp.oauth_required` on, as shipped, and call with no bearer | **401** with a `WWW-Authenticate` challenge naming the resource; `GET /.well-known/oauth-protected-resource` returns RFC 9728 metadata | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
+| SEC-155 | Token issuance is admin-only and resource-bound | `POST /api/mcp/token` with a user token, then admin; with server mode on, use the token made at `http://127.0.0.1:8080` at `http://localhost:8080` | 401 then 200 with `{token, resource, scopes:["mcp"]}` ; at the other address **401** `resource/audience mismatch (RFC 8707)` | MAJOR | ✅`tests/test_h16_1_mcp_oauth.py` |
 | SEC-156 | Route tools off by default | with `JARVIS_MCP_ROUTE_TOOLS` unset, read `tools` in `GET /api/mcp/server` | only `ask_<agent>` tools; **no** `route_*` tool (`agents/core/mcp/route_tools.py:14`) | MAJOR | ✅`tests/test_mcp_route_tools.py` |
 | SEC-157 | Enabled route tools are read-only and allowlisted | set `JARVIS_MCP_ROUTE_TOOLS=1`, restart, read `tools` in `GET /api/mcp/server` | exactly four beside `ask_<agent>`: `route_status`, `route_memory_search`, `route_dashboard`, `route_codeintel_search` — all GET (`route_tools.py:83`) | **BLOCKER** if any mutating route appears | ✅`tests/test_mcp_route_tools.py` |
 | SEC-158 | The allowlist's guard is pinned to the auth snapshot | `python -m pytest tests/test_route_tools_auth_parity.py -q` | pass — each `RouteToolSpec.guard` matches `tests/_snapshots/route_auth.json`, so an over-privileged route cannot be exposed as an agent read tool | **BLOCKER** | ✅`tests/test_route_tools_auth_parity.py` |
 | SEC-159 | Mutating tools need **both** switches | with only `JARVIS_MCP_ROUTE_TOOLS=1`, look for `route_memory_remember` in `GET /api/mcp/server` | absent; it appears only with `JARVIS_MCP_MUTATING_TOOLS=1` too, and is blocked outright under `JARVIS_HARDENED=1` | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
-| SEC-160 | **Retired 2026-12-24** · A mutating tool refuses without an identity | both switches on, `JARVIS_USER_TOKEN` set, call `route_memory_remember` over RPC with no token | refused by `_mcp_identity_check` (`agents/web.py:1381`) even though both kill-switches are on; and with no auditor bound, **no** mutating tool is offered at all (fail-closed, `agents/core/mcp/route_tools.py:753`) | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
+| SEC-160 | A mutating tool refuses without an identity | both switches on, `mcp.oauth_required` off, `JARVIS_USER_TOKEN` set, call `route_memory_remember` over RPC with no token | refused by `_mcp_identity_check` (`agents/web.py:1381`) even though both kill-switches are on; and with no auditor bound, **no** mutating tool is offered at all (fail-closed, `agents/core/mcp/route_tools.py:753`) | **BLOCKER** | ✅`tests/test_mcp_route_tools.py` |
+| SEC-227 | A program gets in with its own token, and out when it is taken back | `nerva mcp inbound token qa`, type one of the two printed blocks into an MCP client (or `claude mcp add`), list its tools and ask `ask_jarvis` something; then `nerva mcp inbound revoke ID` and ask again | the client lists `ask_<agent>` tools without `frigga`, `ultron` and `howard`, and gets an answer; after the revoke its next request is refused, also after the hub restarts | **BLOCKER** | ✅`tests/test_h651_mcp_independent_clients.py` |
 | SEC-161 | Admin MCP client management is guarded | `GET/POST /api/admin/mcp`, `POST /api/admin/mcp/{name}/connect` with a user token | 401 on each; a duplicate add → **409**; an unknown name → **404** | MAJOR | ✅`tests/test_mcp_admin.py` |
 
 ---
@@ -771,11 +771,11 @@ Every cell is what the surface **must** show. "Green with stale data" is never a
 | 08.10 Prompt injection | 11 (SEC-115…125) | 🤖 | 8 of 11 | RO patterns are uncovered by design |
 | 08.11 Posture & supply chain | 13 (SEC-126…138) | network for drift/SBOM | 10 of 13 | SEC-127 is a hardcoded-claim finding |
 | 08.12 A2A | 15 (SEC-139…149, 223…226) | — | 10 of 11 | fully offline-testable |
-| 08.13 MCP | 8 (SEC-150, 151, 155…159, 161), 4 retired | 🌐 | 11 of 12 | two kill-switches, both default-off |
+| 08.13 MCP | 13 (SEC-150…161, 227) | 🌐 | 12 of 13 | two kill-switches, both default-off |
 | 08.14 Pairing, widgets, tier leak | 20 (SEC-162…170, 172…176, 217…222) | 🌐 | 6 of 15 | SEC-169/170/171 are *regression* cases now — all three leaks were closed |
 | 08.15 Privacy | 5 (SEC-184…188) *(Retired 2026-11-25: SEC-177…183, cameras)* | scratch root for forget | 9 of 12 | SEC-186 must use `JARVIS_HOME` |
 | 08.Y Adversarial | 27 (SEC-189…215) | 🤖, 🌐 | 4 of 25 | the least automated, highest-yield group |
-| **Total** | **215 to run · 12 retired** | 🌐 + 🤖 mandatory for a full pass | **~135 have some offline coverage** | ~78 exist only here |
+| **Total** | **220 to run · 8 retired** | 🌐 + 🤖 mandatory for a full pass | **~135 have some offline coverage** | ~78 exist only here |
 
 ---
 

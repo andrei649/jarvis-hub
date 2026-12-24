@@ -455,11 +455,12 @@ def test_every_hub_setting_an_active_step_names_can_be_set() -> None:
     assert seen == set(_NOT_SETTINGS), f"no active line needs these any more: {set(_NOT_SETTINGS) - seen}"
 
 
-def test_no_active_step_needs_the_mcp_server_mode_while_it_has_no_switch() -> None:
-    assert ("mcp", "server_enabled") not in _SETTABLE, "it has a row now: bring the retired MCP steps back"
-    needs = re.compile(r"(?i)(?:enable|start|turn on) the MCP server|connect an MCP client|over RPC\b|list (?:MCP )?tools\b")
-    found = [f"{name}:{number} {line.strip()[:160]}" for name in DOCS for number, line in _lines(name) if needs.search(line)]
-    assert not found
+def test_the_steps_that_need_mcp_server_mode_say_how_to_turn_it_on() -> None:
+    assert {("mcp", "server_enabled"), ("mcp", "oauth_required")} <= _SETTABLE
+    assert "nerva mcp inbound on" in _active(CHECKLIST)
+    section = _active("docs/test-manual/08-security-privacy.md").split("## 08.13 ")[1].split("\n## ")[0]
+    assert "nerva mcp inbound on" in section
+    assert all(f"| SEC-{number} |" in section for number in range(150, 162))   # none of them is retired
 
 
 _SETTINGS_WRITE = re.compile(r'(?:settings|\u2026)/([a-z_]+)`?[^{\n]*?(\{"values": ?\{[^{}]*\}\})')
