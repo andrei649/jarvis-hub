@@ -341,6 +341,11 @@ class CuratorOperations:
             for aside in place.glob(f"{_MOVING}*"):
                 if not aside.is_symlink():
                     shutil.rmtree(aside, ignore_errors=True)
+        if not self.state_dir.is_symlink():
+            for name in ("curator-verify-*", "curator-rollback-*"):      # unpacked for one act only
+                for stage in self.state_dir.glob(name):
+                    if not stage.is_symlink():
+                        shutil.rmtree(stage, ignore_errors=True)
 
     def _save(self, state: dict) -> None:
         if self.state_dir.is_symlink() or self.backup_dir.is_symlink() or self.archive_dir.is_symlink():
@@ -1508,7 +1513,8 @@ class CuratorOperations:
         return files, modes
 
     def _verify_backup(self, target: Path, digest: str) -> dict:
-        with tempfile.TemporaryDirectory(prefix="curator-verify-", dir=self.state_dir) as stage:
+        with tempfile.TemporaryDirectory(prefix="curator-verify-", dir=self.state_dir,
+                                         ignore_cleanup_errors=True) as stage:
             files, _modes = self._unpack_backup(target, digest, Path(stage))
         return files
 

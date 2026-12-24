@@ -21,16 +21,23 @@ def held(monkeypatch):
     """Another program is inside *folder*: it can be neither renamed nor removed; its files can."""
     def hold(folder):
         name, rename, rmdir = str(folder), os.rename, os.rmdir
+        this = os.stat(folder)
 
-        def no_rename(source, dest, *args, **kwargs):
-            if str(source) == name:
+        def is_held(path, dir_fd=None):      # the folder itself: a copy elsewhere may have its name
+            try:
+                return os.path.samestat(os.stat(path, dir_fd=dir_fd, follow_symlinks=False), this)
+            except OSError:
+                return False
+
+        def no_rename(source, dest, *, src_dir_fd=None, dst_dir_fd=None):
+            if is_held(source, src_dir_fd):
                 raise PermissionError(13, "in use", name)
-            return rename(source, dest, *args, **kwargs)
+            return rename(source, dest, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-        def no_rmdir(path, *args, **kwargs):
-            if str(path) == name or (kwargs.get("dir_fd") is not None and path == os.path.basename(name)):
+        def no_rmdir(path, *, dir_fd=None):
+            if is_held(path, dir_fd):
                 raise PermissionError(32, "in use", name)
-            return rmdir(path, *args, **kwargs)
+            return rmdir(path, dir_fd=dir_fd)
 
         monkeypatch.setattr(os, "rename", no_rename)
         monkeypatch.setattr(os, "rmdir", no_rmdir)
@@ -123,6 +130,27 @@ def test_a_restore_that_would_take_out_a_skill_in_use_changes_nothing(library, h
     assert undo(library, back["ledger_id"])["status"] == "applied"
     assert not library.old.exists() and standing(library)[3] == ["old-notes"]
     assert library.invoke("list-archived")["items"][0]["id"] == archived["archive_ids"][0]
+
+
+def test_a_checked_copy_that_cannot_be_deleted_changes_no_answer_and_goes_with_the_next_act(library, monkeypatch):  # noqa: F811
+    """A snapshot is unpacked once to check it; a virus scanner may still be reading that copy."""
+    unlink, state = os.unlink, library.operations.state_dir
+
+    def copies():
+        return list(state.glob("curator-verify-*/**/SKILL.md"))
+
+    def scanned(path, *, dir_fd=None):
+        this = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+        if any(os.path.samestat(this, copy.stat()) for copy in copies()):
+            raise PermissionError(13, "in use", str(path))
+        return unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", scanned)
+    done = apply(library, "run")
+    monkeypatch.setattr(os, "unlink", unlink)
+    assert copies() and done["status"] == "applied" and not library.old.exists()
+    apply(library, "pin", "local-curation")
+    assert not list(state.glob("curator-verify-*"))
 
 
 # ── taking a skill out ───────────────────────────────────────────────────────
