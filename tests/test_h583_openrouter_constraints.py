@@ -28,6 +28,7 @@ from tests.test_h277_nous_vision_consumer import body as nous_body
 from tests.test_h277_nous_vision_consumer import route as nous_route  # noqa: F401
 from tests.test_h277_openrouter_vision_consumer import approved_body
 from tests.test_h277_openrouter_vision_consumer import route as vision_route  # noqa: F401
+from tests.test_h513_approval_judge_policy import SNAPSHOT, dh, grant, wire_judge  # noqa: F401
 from tests.test_settings_db import temp_db  # noqa: F401
 
 LLM = "/api/admin/settings/llm"
@@ -328,6 +329,62 @@ def test_a_video_sent_to_openrouter_under_the_compatible_name_is_bound_to_them(t
     assert bound.policy == "unknown"
     monkeypatch.setenv("JARVIS_ROLE_VIDEO_BASE_URL", "https://models.example.test/v1")
     assert describe_video_data_target().provider_block == ""
+
+
+@pytest.mark.parametrize("temperature_refused", [False, True])
+async def test_the_approval_judge_at_openrouters_address_is_held_to_them(
+        dh, monkeypatch, temperature_refused):  # noqa: F811
+    """The judge is sent the tool, its arguments and the summary of what waits for approval."""
+    bodies = []
+
+    def answer(request):
+        bodies.append(json.loads(request.content))
+        if temperature_refused and "temperature" in bodies[-1]:
+            return httpx.Response(400, json={"error": {"message": "Unsupported parameter: temperature",
+                                                       "param": "temperature", "code": "unsupported_parameter"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"risk": 4, "why": "Review"}'}}]})
+
+    async def ask(endpoint="https://openrouter.ai/api/v1"):
+        judge, _ = await wire_judge(monkeypatch, endpoint=endpoint, handler=answer)
+        return await judge.score(SNAPSHOT, judge.status())
+
+    async def refused():
+        before = len(bodies)
+        with pytest.raises(dh.DataHandlingRefused):
+            await ask()
+        assert len(bodies) == before
+
+    settings_db.put_category("llm", {"openrouter_only": ["anthropic"]})
+    await wire_judge(monkeypatch, endpoint="https://openrouter.ai/api/v1")
+    grant(dh)
+    assert (await ask())["score"] == 4
+    assert len(bodies) == (2 if temperature_refused else 1)
+    assert all(body["provider"] == {"only": ["anthropic"], "data_collection": "deny"} for body in bodies)
+    # Other limits are another destination: the owner's consent was for the ones shown.
+    settings_db.put_category("llm", {"openrouter_only": []})
+    await refused()
+    grant(dh)
+    assert (await ask())["score"] == 4 and bodies[-1]["provider"] == {"data_collection": "deny"}
+    store("openrouter_only", "")
+    await refused()
+    # A server that is not OpenRouter does not know the object, whatever the rows hold.
+    await wire_judge(monkeypatch, endpoint="https://openrouter.ai.example.test/v1")
+    grant(dh)
+    assert (await ask("https://openrouter.ai.example.test/v1"))["score"] == 4 and "provider" not in bodies[-1]
+
+
+def test_an_adapter_that_cannot_carry_them_is_not_pointed_at_openrouter(temp_db, monkeypatch):  # noqa: F811
+    from agents.core.autonomy.approval_judge import describe_data_target
+    from agents.core.llm.backend_factory import BackendUnavailable
+    for provider in ("lm-studio", "ollama", "anthropic"):
+        with pytest.raises(BackendUnavailable, match="chat completions only"):
+            construct_backend(provider, model="m", api_key="k", base_url="https://openrouter.ai/api/v1")
+    for name, value in (("PROVIDER", "lm-studio"), ("MODEL", "m"), ("KEY", "or-synthetic-key-0001"),
+                        ("BASE_URL", "https://openrouter.ai/api"), ("ALLOW_REMOTE", "1")):
+        monkeypatch.setenv(f"JARVIS_ROLE_APPROVAL_JUDGE_{name}", value)
+    assert describe_data_target() is None
+    monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL", "https://judge.example.test")
+    assert describe_data_target() is not None
 
 
 # ── pictures made through OpenRouter ────────────────────────────────────────────

@@ -295,7 +295,9 @@ A key is named and not sent when:
 ### "Nothing was sent: the OpenRouter routing setting …"
 
 The `llm.openrouter_*` settings say which upstream providers may serve a request that goes to
-OpenRouter: chat, images you send, video you have described, and pictures you ask it to make.
+OpenRouter: chat, images you send, video you have described, pictures you ask it to make, and
+the approval judge when its address is OpenRouter's. The judge gives no opinion while a limit cannot
+be used, or after you change one until you confirm its data handling again; the request waits for you.
 Nerva does not send a request it cannot put under them, and Gemini does not answer it in their
 place.
 

@@ -168,6 +168,7 @@ def construct_backend(provider_id, *, model="", api_key=None, base_url=None, set
     """Construct one registered declaration. No auth or HTTP request is made."""
     from . import providers
     from .host_protocol import protocol_refusal
+    from .provider_routing import at_openrouter
 
     if str(provider_id).startswith('custom:'):
         raise BackendUnavailable('custom endpoint requires current owner runtime')
@@ -223,6 +224,9 @@ def construct_backend(provider_id, *, model="", api_key=None, base_url=None, set
     refusal = protocol_refusal(protocol_backend, base) if base else ""
     if refusal:
         raise BackendUnavailable(refusal)
+    if kind[1] is not _compatible and at_openrouter(base):
+        # H583: only this adapter carries the owner's routing constraints to OpenRouter.
+        raise BackendUnavailable("OpenRouter is reached through its chat completions only")
     if isinstance(profile, AdmittedProviderProfile):
         # Signed metadata may name arbitrary environment variables. Admission
         # never grants a package the right to select a host credential.

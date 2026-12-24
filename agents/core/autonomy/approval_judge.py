@@ -301,6 +301,18 @@ def _wire_identity(backend, provider):
     return endpoint, authorization
 
 
+def _openrouter_block(endpoint) -> dict | None:
+    """The owner's routing constraints when the judge's address is OpenRouter's (H583), else
+    ``None``. Raises when they are not usable: the judge then has no target and sends nothing."""
+    from ..llm.provider_routing import at_openrouter
+
+    if not at_openrouter(endpoint):
+        return None
+    from ..llm.vision_openrouter import current_provider_block
+
+    return current_provider_block()
+
+
 def _data_target(provider, model, mode, endpoint, authorization):
     from ..llm.providers import get_profile
 
@@ -310,6 +322,11 @@ def _data_target(provider, model, mode, endpoint, authorization):
         policy, note = "unknown", "The local adapter points outside loopback; data handling is unknown."
     binding = ("approval_judge-wire-v1", provider, model, mode, endpoint, authorization,
                profile.data_policy, tuple(profile.data_policy_models))
+    routing = _openrouter_block(endpoint)
+    if routing is not None:
+        if provider != "openai-compatible":
+            raise ValueError("this judge adapter cannot carry the OpenRouter routing constraints")
+        binding += ("openrouter_provider", json.dumps(routing, sort_keys=True))
     return JudgeDataTarget("role:approval_judge", provider, model, mode, policy, note, binding)
 
 
@@ -516,7 +533,8 @@ class _CompatibleJudgeBackend:
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
-        payload = _compatible_judge_body(model, prompt, system, max_tokens, temperature)
+        payload = _compatible_judge_body(model, prompt, system, max_tokens, temperature,
+                                         _openrouter_block(self.base_url))
         resp = await self.client.post("/chat/completions", json=payload, headers=headers)
         resp.raise_for_status()
         return str(resp.json()["choices"][0]["message"].get("content") or "")
@@ -526,11 +544,13 @@ class _CompatibleJudgeBackend:
 
 
 def _compatible_judge_body(model: str, prompt: str, system: str, max_tokens: int,
-                           temperature: float | None) -> dict:
+                           temperature: float | None, routing: dict | None = None) -> dict:
     body = {"model": model, "max_tokens": max_tokens, "stream": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
     if temperature is not None:
         body["temperature"] = temperature
+    if routing is not None:
+        body["provider"] = routing
     return body
 
 
@@ -831,7 +851,8 @@ class ApprovalJudge:
             target.provider == "openai-compatible" and type(backend) is _CompatibleJudgeBackend
             and getattr(backend.generate, "__func__", None) is _CompatibleJudgeBackend.generate
         )
-        expected_body = (_compatible_judge_body(model, prompt, system, max_tokens, 0)
+        routing = json.loads(target.binding[9]) if len(target.binding) > 8 else None
+        expected_body = (_compatible_judge_body(model, prompt, system, max_tokens, 0, routing)
                          if native_compatible else None)
         body_fingerprint = (json.dumps(expected_body, sort_keys=True, separators=(",", ":"),
                                        ensure_ascii=False, allow_nan=False)
@@ -925,7 +946,7 @@ class ApprovalJudge:
                                 raise RuntimeError("approval judge provider request failed") from None
                             check()
                             expected_body = _compatible_judge_body(
-                                model, prompt, system, max_tokens, None)
+                                model, prompt, system, max_tokens, None, routing)
                             body_fingerprint = json.dumps(
                                 expected_body, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=False, allow_nan=False)
