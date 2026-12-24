@@ -36,6 +36,8 @@ Then use the product’s own controls to inspect the change, export the result a
 
 The [trial register](../research/2026-12-03-peer-trials.csv) maps each observed action to the [40-workflow matrix](../research/2026-12-02-ai-app-capabilities.csv). Count a product and workflow once, even when several clients ran it. Of 240 pairs, 44 have a trial in the named product, 17 have only a related interface or harness trial, and 179 have no mapped local trial. A trial can fail or cover only part of a workflow.
 
+Those counts are from December 3. `python scripts/peer_trials.py status` prints the current ones. For another trial of this task, `kit <folder>` writes the input files, the two prompts, the expected values and an answer sheet, `check <answer sheet>` verifies the filled-in sheet and `add` appends it to the register. A wrong total is recorded as a failed step.
+
 Here, OpenCode and OpenClaw include their own CLI and web clients. Claude Code is separate from the hosted Claude app. The Antigravity SDK, the Nerva ChatGPT connector and the harness driving individual Hermes tools also count as related. Read the entry point and observation before inferring what a person can complete.
 
 The [40-workflow register](../research/2026-12-02-ai-app-capabilities.csv) lists documented behavior for every product. In the table below, an ID means the fixture exercised the action described in that cell. Every other ID for that entry point retains **no direct trial**. An SDK or CLI result applies only to that interface.

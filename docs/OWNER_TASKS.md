@@ -364,24 +364,25 @@ Unblocks: SW-05 and the first two tasks of the SW-06 comparison.
 Why this is yours: the trials need your signed-in accounts and your acceptance of each app's terms. An agent must not use them.
 
 1. Read the [proposed closing list](WORKSHOP_ROADMAP.md#wp-18-closing-list) and accept or change it there. It asks for one trial in each of three apps: ChatGPT, Claude and Google Antigravity. Without a list the row asks for 179 more pairs and will not close.
-2. Make a new folder with two files. `control.txt` holds any made-up sentence. `units.csv` holds:
-   ```csv
-   region,units,unit_price
-   North,7,9
-   South,4,11
+2. For each app make one kit. From `C:\dev\jarvis-hub`, with a new folder each time:
+   ```powershell
+   .\.venv\Scripts\python.exe scripts/peer_trials.py kit C:\scratch\trial-chatgpt
    ```
-3. In each app start one new conversation, attach both files and send:
-   `Use units.csv to make an editable report. For each region multiply units by unit price. Include the combined total and name the larger region. Leave the CSV and control note as they are.`
+   It writes the two input files, the two messages (`prompts.txt`), the right values (`expected.txt`) and a short answer sheet (`answers.txt`).
+3. In the app start one new conversation, attach `units.csv` and `control.txt` and send message 1 of `prompts.txt`.
    Expected: North 63, South 44, total 107, North larger.
-4. In the same conversation send:
-   `Revise that same report for a scenario with five units for South. Give both regional values, the new total, its change from the original and the larger region. Keep the original inputs.`
+4. In the same conversation send message 2.
    Expected: North 63, South 55, total 118, change +11, North larger.
 5. With the app's own controls look at what changed, export the report and restore the first version. Close and reopen the conversation and check that the restored version is still there.
-6. If the app asks you to pay or the free allowance ends, stop and write that as the result.
+6. Fill in `answers.txt`. If the app asks you to pay or the free allowance ends, stop and write that as the result. Do not write an account name, a password or a link to the conversation: the register is public.
+7. Check the sheet, then record it:
+   ```powershell
+   .\.venv\Scripts\python.exe scripts/peer_trials.py check C:\scratch\trial-chatgpt\answers.txt
+   .\.venv\Scripts\python.exe scripts/peer_trials.py add C:\scratch\trial-chatgpt\answers.txt
+   ```
+   The script uses no network and no account. `add` appends one row to [the trial register](research/2026-12-03-peer-trials.csv), which you or an agent then commit.
 
-It worked if each app has one complete set of notes. A failure is a valid result.
-
-Record for each app: date, app and version or web address, plan (free or paid, no account name), model shown, minutes, the values in each answer, how often you stepped in, and whether inspect, export, restore and reopen worked. An agent adds the notes to [the trial register](research/2026-12-03-peer-trials.csv). The entry conditions of each app are in [the workshop comparison](benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials).
+It worked if `add` recorded one row for each app. A failure is a valid result: a wrong total is recorded as a failed step. `scripts/peer_trials.py status` prints what is tried and what is missing. The entry conditions of each app are in [the workshop comparison](benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials).
 
 Unblocks: WP-18.
 
