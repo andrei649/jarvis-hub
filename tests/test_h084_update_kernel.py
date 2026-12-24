@@ -71,8 +71,8 @@ def _request(rig):
 def test_exact_update_kind_is_registered_without_wildcard():
     assert classify("hub.update") is Mediation.KERNEL
     assert "hub.update" in known_broker_action_kinds()
-    assert classify("hub.update_trust") is None
-    assert classify("hub.update_rollback") is None
+    # Two kinds of their own (H624), each named exactly; nothing else that begins the same way counts.
+    assert classify("hub.update_trust") is classify("hub.update_rollback") is Mediation.KERNEL
     assert classify("hub.arbitrary") is None
 
 

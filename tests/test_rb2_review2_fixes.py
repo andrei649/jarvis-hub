@@ -120,7 +120,13 @@ def test_a_root_written_out_boots_from_the_process_and_from_a_file(clean, tmp_pa
         clean.setenv(key, value)
         env_alias.normalize_process_env()
         ep.load_layered_env(None, None)
-        boot_guards.assert_parseable_posture_flags()
+        if f"JARVIS_{name}" in boot_guards._VALUE_CHECKS and boot_guards._folders_problem(value.strip()):
+            # H274: a list of folders this computer cannot read (another system's drive) limits
+            # nothing, so it is refused by name, whatever it was meant to be.
+            with pytest.raises(env_alias.ConfigurationRefused, match=name):
+                boot_guards.assert_parseable_posture_flags()
+        else:
+            boot_guards.assert_parseable_posture_flags()
         os.environ.pop(f"JARVIS_{name}", None)
         clean.delenv(key, raising=False)
     said = caplog.text + "".join(capsys.readouterr())

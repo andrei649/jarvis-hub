@@ -645,7 +645,8 @@ async def test_a_real_telegram_turn_routed_to_howard_carries_the_archive_line(mo
     finally:
         reset_turn_principal(token)
     assert any("am ales varianta simpla" in call["prompt"] for call in fake.calls)
-    assert reply.endswith("\n\n🧠 Message archive — recalled 2 memories")
+    # Its own model is not on this computer either, which the reply also says below the line.
+    assert "\n\n🧠 Message archive — recalled 2 memories" in reply
     stored = await orch.memory.get_history(orch.session_id, 10)
     assert any(row.get("role") == "assistant" for row in stored)
     assert all("🧠" not in str(row) for row in stored)

@@ -87,6 +87,7 @@ async def _account_at_transport(request):
 
 class ChatGPTPlanBackend(ResponsesBackend):
     supports_tools = False
+    auth_pool = None                    # the plan signs in with one account, never with a list of keys
     error = "[OpenAI Responses error: ChatGPT plan request could not be completed]"
 
     def __init__(self, model, generation, *, transport=None):

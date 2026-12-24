@@ -7,8 +7,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'agents'))
 
 import pytest
-from core.agent import Agent
-from core.router import IntentRouter
+from agents.core.agent import Agent
+from agents.core.router import IntentRouter
 
 
 class _FakeConfig:

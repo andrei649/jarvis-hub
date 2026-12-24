@@ -335,6 +335,8 @@ async def test_non_owner_turn_is_never_asked_for_a_secret(tmp_path, monkeypatch)
     store = TokenStore(str(tmp_path / "tokens.db"))
     user = store.issue("user")
     store.issue("admin")  # the box has an owner credential, and this terminal does not hold it
+    # A real hub puts this request on a conversation of the guests' own (H435); this stand-in has one.
+    monkeypatch.setattr("agents.core.session_access.guest_may_read", lambda *_a, **_k: True)
     orch, cap, stream = await _host(tmp_path, monkeypatch, store=store)
     orch.secret_broker = SecretBroker()
     _declare_skill_keys(orch)

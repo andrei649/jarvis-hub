@@ -232,10 +232,7 @@ def test_every_offered_provider_tool_names_its_missing_setup(hub, monkeypatch, t
         registry=registry, local_roots=(tmp_path,), drivers={"speaker": _Driver()}))
     monkeypatch.setenv("JARVIS_UNIFIED_ACTION_API", "1")
     monkeypatch.setattr(speak_tool, "tts_installed", lambda: True)
-    # What is left is the hub's: it can sign an image or video request, not a speech one.
-    left = _setup(look())
-    assert set(left) == set(notes) and "JARVIS_TASK_MEDIATION=off" in left["speak"]
-    assert "JARVIS_MEDIA_ROOTS" not in left["speak"]
+    gone("speak")                                       # the hub signs a spoken request like the others
     o.autonomy_queue.mediation_mode = "off"
     out = look()
     left = _setup(out)

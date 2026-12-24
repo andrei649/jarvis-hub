@@ -530,6 +530,7 @@ async def test_a_file_reminder_saved_for_one_chat_is_refused_after_the_home_move
     assert run.status != "ok" and "save" in run.summary and telegram.sent == [(reply, telegram.sent[0][1])]
     telegram.sent.clear()
     jobs.edit(job.id, action=dict(job.action))
+    jobs.resume(job.id)                          # the refused run paused it, and an edit never resumes (H452)
     assert (await jobs.fire(job.id)).status == "ok"
     assert telegram.sent[0][1] == {"chat_id": GROUP, "message_thread_id": 7}
 

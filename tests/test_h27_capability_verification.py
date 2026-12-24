@@ -303,18 +303,19 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     # - plugin:signal-layer and the nine messaging manifests (ntfy, whatsapp-bridge, sms-alerts,
     # channel_sms and the five webhook channels), removed 2026-11-25; - plugin:osint_enrich (F25).
     # + plugin:provider-key-check (H008): the egress rail of `nerva doctor --providers`.
-    assert len(records) == len(cases) == len(by_ref) == 81 - len(H696_OPTIONAL_SKILL_TITLES) == 74
+    # + plugin:stock-quotes: the quotes of the owner's watchlist (T-0.39).
+    assert len(records) == len(cases) == len(by_ref) == 82 - len(H696_OPTIONAL_SKILL_TITLES) == 75
     assert by_ref["reality-v1:plugin:cloud-image"].capability_id == "plugin:cloud-image"
     assert by_ref["reality-v1:plugin:kanban-attachments"].capability_id == "plugin:kanban-attachments"
     assert {
         kind: sum(case.capability_id.startswith(f"{kind}:") for case in cases)
         for kind in ("plugin", "component", "skill")
     } == {
-        "plugin": 43,
+        "plugin": 44,
         "component": 26,
         "skill": 5,
     }
-    assert len({case.capability_id for case in cases}) == 74
+    assert len({case.capability_id for case in cases}) == 75
     assert by_ref["reality-v1:plugin:provider-key-check"].capability_id == "plugin:provider-key-check"
     for name in ("browser_broker", "pets"):
         assert orch.components.status[name] == "ok"
@@ -326,7 +327,7 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
 
     combined = all_reality_cases(orch)
     assert combined[: len(CASES)] == CASES
-    assert len(combined) == len(CASES) + 74
+    assert len(combined) == len(CASES) + 75
     all_refs = [case.ref for case in combined]
     assert len(all_refs) == len(set(all_refs))
 
@@ -343,7 +344,7 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
     # + plugin:room-peers (H658), browser_broker, pets, and 47 DRA-59 task kinds; - osint_enrich (F25)
-    assert len(verification_pairs) == 91 + 2 + 74 == 167
+    assert len(verification_pairs) == 91 + 2 + 75 == 168
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1
@@ -363,8 +364,8 @@ async def test_registry_policy_cases_pass_while_default_off_plugins_remain_seams
     _assert_h696_boot_skill_split(records.values())
     # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests;
     # - osint_enrich; + provider-key-check
-    assert result["total"] == 74
-    assert result["passed"] == 73, rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
+    assert result["total"] == 75
+    assert result["passed"] == 74, rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
     assert by_id["component:browser_broker"]["passed"] is True
     assert by_id["component:pets"]["passed"] is True
     assert by_id["plugin:provider-key-check"]["passed"] is True

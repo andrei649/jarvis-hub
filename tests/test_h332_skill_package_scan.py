@@ -152,7 +152,8 @@ def test_the_package_list_answers_while_an_approved_package_is_scored(owner, mon
         "name": "odd", "expected_revision": revision,
         "expected_source": install_preview.source_revision(owner.home / "odd")})
     assert reply.status_code == 200, reply.text
-    assert listed == [["odd"], "answered"] and (owner.home / "odd").is_dir()
+    # Scored for the card and again for what is put in place; the list answered each time.
+    assert listed and listed == [["odd"], "answered"] * (len(listed) // 2) and (owner.home / "odd").is_dir()
 
 
 def test_no_parameter_gets_a_dangerous_package_past_the_scan(owner):

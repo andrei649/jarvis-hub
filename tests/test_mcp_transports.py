@@ -538,10 +538,15 @@ def test_per_server_env_has_no_owner_reachable_config_surface():
     a real surface (POST body + ``to_config`` + ``load_from_config``), this test goes red
     and the CHANGELOG / FLAGS.md wording that says "not a remedy you can reach" must be
     updated with it — extend this assertion in place, do not drop it.
-    """
-    from agents.core.routers.mcp import MCPServerConfig
 
-    assert "env" not in MCPServerConfig.model_fields
+    H270 — the route names the field to refuse it aloud (``env_not_accepted``), never to use it:
+    a variable for a server is one of its ``secrets``.
+    """
+    from agents.core.routers import mcp as routes
+
+    with pytest.raises(routes._ConfigRefused) as refused:
+        routes._checked_server(routes.MCPServerConfig(name="s", command="x", env={"K": "v"}))
+    assert refused.value.args[0] == "env_not_accepted"
     mgr = MCPManager()
     mgr.servers["s"] = MCPServer("s", transport="stdio", command="x", env={"K": "v"})
     exported = mgr.to_config()[0]

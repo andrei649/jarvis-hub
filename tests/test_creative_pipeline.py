@@ -284,6 +284,7 @@ async def test_only_a_cut_a_person_approved_is_rendered_and_a_stopped_or_paused_
 
     monkeypatch.setattr(export_render, "_run_ffmpeg", no_ffmpeg)
     monkeypatch.setattr(export_render, "_probe", no_ffmpeg)
+    monkeypatch.setattr(export_render.shutil, "which", lambda name: f"/usr/bin/{name}")    # on any machine
     data = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 200
     cut_id = await studio.cut(data)
     made = studio.files()[0]

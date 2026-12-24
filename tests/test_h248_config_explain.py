@@ -389,7 +389,8 @@ def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart
         row = ep.provenance().get("JARVIS_OLLAMA_URL")             # the name the hub reads (RB-2)
         assert os.environ.get("JARVIS_OLLAMA_URL") == value == ep.hub_value("NERVA_OLLAMA_URL", shell)
         assert (row or {}).get("layer") == layer
-        assert view["supplied_by"] == (ep.LABELS[layer] if layer else "unset") and view["set"] is bool(layer)
+        nobody = "default" if any(row["plane"] == "default" for row in view["layers"]) else "unset"
+        assert view["supplied_by"] == (ep.LABELS[layer] if layer else nobody) and view["set"] is bool(layer)
 
     first, second = "http://127.0.0.1:11434", "http://127.0.0.1:11435"
     home.write_text(f"NERVA_OLLAMA_URL={first}\n", encoding="utf-8")

@@ -126,9 +126,9 @@ class SpyDecay(DecayMemory):
         self._record("forget_candidates")
         return super().forget_candidates(threshold, now=now)
 
-    def reviewed_removal(self, item_id, tiers, review=None):
+    def reviewed_removal(self, item_id, tiers, approval=None, situations=None):
         self._record("reviewed_removal")
-        return super().reviewed_removal(item_id, tiers, review)
+        return super().reviewed_removal(item_id, tiers, approval, situations)
 
 
 class SpyConsolidation(ConsolidationEngine):

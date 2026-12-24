@@ -134,8 +134,10 @@ async def test_status_and_sessions_read_the_orchestrator(estop_state, user_tier_
     status = await registry.dispatch("/status", orch=_orch(), principal=GUEST)
     assert "backend lm-studio, 2 agents loaded" in status.reply
     assert "autonomy mode: ask" in status.reply and "e-stop: not engaged" in status.reply
-    sessions = await registry.dispatch("/sessions", orch=_orch(), principal=GUEST)
+    sessions = await registry.dispatch("/sessions", orch=_orch(), principal=OWNER)
     assert "s-1  2026-09-07" in sessions.reply
+    theirs = await registry.dispatch("/sessions", orch=_orch(), principal=GUEST)      # H435: not the owner's
+    assert "s-1" not in theirs.reply
 
 
 @pytest.mark.asyncio

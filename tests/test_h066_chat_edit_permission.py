@@ -1500,8 +1500,7 @@ def test_only_the_known_places_vouch_for_text():
         ("core/llm/selection_proof.py", "_send", "WebTurn"),       # a fixed check of a key, in no chat
         ("core/session_heartbeat.py", "run_turn", "WebTurn"),      # taken back: the hub started it
         ("core/orchestrator.py", "_channel_turn", "_note_turn_message"),
-        ("core/orchestrator.py", "_handle_input", "_note_turn_message"),
-        ("core/orchestrator.py", "_handle_input_stream_prepared", "_note_turn_message"),
+        ("core/orchestrator.py", "_preprocess_turn", "_note_turn_message"),   # plain and streamed chat
         ("core/orchestrator.py", "complete_selected_image_turn", "_note_turn_message"),  # its text is not the message
         (routes, "note_message", "own"),
         # the prompt a model reads, and the answer it gave

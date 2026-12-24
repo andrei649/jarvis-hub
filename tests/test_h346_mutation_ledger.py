@@ -1459,6 +1459,7 @@ _RECORDED = {
     ("mutation_ledger.py", "SkillMutationLedger._swap"), ("mutation_ledger.py", "SkillMutationLedger._write_tree"),
     ("pinned_update.py", "UpdatePlan._publish"), ("pinned_update.py", "recover_interrupted"),
     ("proposals.py", "SkillProposalStore._write_approved"), ("proposals.py", "_write_via"), ("signing.py", "sign_skill"),
+    ("transfer.py", "_recover"), ("transfer.py", "_swap_in"), ("transfer.py", "approve"),
     ("umbrella.py", "_apply_undo"), ("umbrella.py", "_apply_undo.stage"), ("umbrella.py", "_apply_undo.take_out"),
     ("umbrella.py", "_apply_undo.put_aside_back"),
 }
@@ -1516,6 +1517,9 @@ _NOT_A_SKILL = {
     **{("bench_nerva_differentiators.py", name): "a benchmark's temporary folders and results" for name in (
         "_run_staging_preservation_permutations", "_switch_db", "bench_5_secret_stripped_e2e_sync", "write_artifacts")},
     ("e2e_sync.py", "E2ESync._stage_candidate"): "the inbox of skills from another machine",
+    ("e2e_sync.py", "E2ESync._drop_mailbox"): "the inbox of skills from another machine",
+    ("transfer.py", "SkillInbox._open"): "the list of skills another hub offered",
+    ("transfer.py", "_keep_copy"): "copies kept of replaced folders", ("transfer.py", "_write_tree"): "a staging copy",
     ("e2e_sync.py", "_write_private_json"): "the inbox of skills from another machine",
     ("nerva_import.py", "ImportRunner._persona"): "the imported persona",
     ("nerva_import.py", "_copy_file_restricted"): "a copy of the folder that is imported from",

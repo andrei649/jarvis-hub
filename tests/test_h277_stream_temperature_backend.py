@@ -314,7 +314,7 @@ async def test_oversized_scoped_status_body_is_read_with_bounded_bytes():
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for chunk in (b'{"error":', b'x' * 5000, b'x' * 5000):
+            for chunk in (b'{"error":', *[b'x' * 5000] * 40):
                 yielded.append(len(chunk))
                 yield chunk
 
@@ -327,7 +327,8 @@ async def test_oversized_scoped_status_body_is_read_with_bounded_bytes():
         with auxiliary_temperature_recovery_scope(backend, "m"):
             assert is_degraded_reply(await backend.generate_stream("m", "p"))
         assert len(sent) == 1
-        assert sum(yielded) < 10008
+        # At most 16 KB are read for the words of a refusal (H372), then no more of the 200 KB.
+        assert sum(yielded) < 16 * 1024 + 5000
     finally:
         await backend.client.aclose()
 

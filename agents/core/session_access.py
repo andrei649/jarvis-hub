@@ -492,7 +492,7 @@ async def _guest_session(orch: Any) -> str:
         if sid is None or not await _open(orch, sid):
             sid = f"guest_{secrets.token_hex(16)}"
             await open_session(orch, sid, "web", HOUSE_GUEST)
-    orch._guest_session_id = sid
+    orch.__dict__["_guest_session_id"] = sid
     return sid
 
 

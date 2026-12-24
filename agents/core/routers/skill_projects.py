@@ -18,6 +18,7 @@ from agents.core.skills import project_skills
 from agents.core.skills.approval import SkillApprovalStoreError
 from agents.core.web_helpers import nocache_json
 
+from ._component import require_component
 from ._deps import admin_guard
 
 router = APIRouter(tags=["skills"], dependencies=[Depends(admin_guard)])
@@ -39,10 +40,9 @@ class ProjectSkillBody(ProjectBody):
 
 async def _answer(work, *args) -> Any:
     """``work(loader, *args)`` off the event loop (it reads and scores files), as a reply."""
-    orch = get_orch()
-    loader = getattr(orch, "skills", None) if orch else None
-    if loader is None:
-        return nocache_json({"error": "skills are not available", "reason": "unavailable"}, status_code=503)
+    _orch, loader, missing = require_component("skills", "skills are not available")
+    if missing is not None:
+        return missing
     try:
         return nocache_json(await asyncio.to_thread(work, loader, *args))
     except project_skills.ProjectRefused as exc:

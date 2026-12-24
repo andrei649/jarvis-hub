@@ -45,6 +45,9 @@ async def chat(tmp_path, monkeypatch):
     orch.channels["telegram"] = adapter
     monkeypatch.setattr(orch, "_telegram_owner_settings",
                         lambda: {"autonomy.owner_chat_id": "42", "autonomy.owner_user_ids": [42]})
+    setting = orch.get_setting
+    monkeypatch.setattr(orch, "get_setting", lambda key, default=None:
+                        "42" if key == "autonomy.owner_chat_id" else setting(key, default))
     orch.heartbeat_scheduler = SimpleNamespace(
         scheduler=SimpleNamespace(running=True, get_job=lambda job: None if job.startswith("job-") else True,
                                   add_job=lambda *args, **kwargs: None,
