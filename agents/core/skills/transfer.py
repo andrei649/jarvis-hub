@@ -181,8 +181,15 @@ _IN_OPTION = re.compile(
     r"""(?a)(?<![\w-])(?:-[A-Za-z]{0,8}u|--(?:proxy-)?user)[ =]?["']?(?![:"'/]|\+["']?%)[!-.0-9;-~]{1,64}:([!#-&(-.0-~]{8,256})""")
 #: What an example writes for the password: the word itself, a blank, a variable, or a template's field.
 _STANDS_FOR_A_PASSWORD = re.compile(
-    r"(?i)(?:[a-z]+[-_])*(?:pass|passwd|password|pwd|pw|passphrase|secret|token|key|changeme|value|x+|[a-z])"
-    r"|[\W_]+|%[a-z]|%\w+%|[$#%]?[{(].*[)}]s?")
+    r"(?i)(?:[a-z]+[-_])*(?:my|your|the|user|db|api|auth|access)?"
+    r"(?:pass|passwd|password|pwd|pw|passphrase|secret|token|key|changeme|value|x+|[a-z])"
+    r"|[\W_]+|\$\d|%[a-z]|%\w+%|[$#%]?[{(].*[)}]s?")
+#: A list that goes on behind a port: ``http://localhost:3000,me@example.com``. Only for this computer
+#: itself, which is no user name; behind any other word it can be a password.
+_THIS_COMPUTER = re.compile(r"(?i)localhost|127(?:\.\d{1,3}){3}")
+_PORT_AND_MORE = re.compile(r"\d{1,5}[,;].*")
+#: Programs whose ``-u`` is something else: "only newer files", or a user and a group.
+_OTHER_OPTION = re.compile(r"(?:\brsync|\b(?:docker|podman)\s+(?:run|exec|create))(?:\s+-\S+){0,16}\s+$")
 #: Digits in two places, which a person's name with a year or a number behind it does not have.
 _A_TOKEN = re.compile(r"\d[^\d]*[A-Za-z][^\d]*\d")
 
@@ -190,12 +197,15 @@ _A_TOKEN = re.compile(r"\d[^\d]*[A-Za-z][^\d]*\d")
 def _holds_login(text: str) -> bool:
     """A password or a token written into an address, or into the option that takes both."""
     for user, word in _IN_ADDRESS.findall(text):
+        if _THIS_COMPUTER.fullmatch(user) and _PORT_AND_MORE.fullmatch(word):
+            continue
         if word and not _STANDS_FOR_A_PASSWORD.fullmatch(word):
             return True
         if not word and len(user) >= 16 and _A_TOKEN.search(re.sub(r"%[0-9A-Fa-f]{2}", "", user)):
             return True                         # https://<token>@host
-    return any(_letters_and_digits(word) and not _STANDS_FOR_A_PASSWORD.fullmatch(word)
-               for word in _IN_OPTION.findall(text))
+    return any(_letters_and_digits(found[1]) and not _STANDS_FOR_A_PASSWORD.fullmatch(found[1])
+               and not _OTHER_OPTION.search(text[max(0, found.start() - 200):found.start()])
+               for found in _IN_OPTION.finditer(text))
 
 
 def _letters_and_digits(word: str) -> bool:
