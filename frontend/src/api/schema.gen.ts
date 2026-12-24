@@ -17173,7 +17173,8 @@ export interface paths {
          * @description Present content on a device — kernel-mediated through the O27 facade.
          *
          *     The facade path is the only execution path: with the unified action API off
-         *     this refuses honestly instead of driving devices unmediated.
+         *     this refuses honestly instead of driving devices unmediated. When the kernel
+         *     asks for a person, ``task_id`` names the card that waits in the decision queue.
          */
         post: operations["media_present_api_media_present_post"];
         delete?: never;

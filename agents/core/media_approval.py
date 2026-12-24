@@ -67,8 +67,21 @@ _FIELDS = {
 }
 
 
+def _private(kind: str, fields: Mapping[str, Any]) -> bool:
+    """Whether the card is about content marked ``private``."""
+    if kind == PRESENT_KIND:
+        return fields["privacy"] == "private"
+    return "private" in (fields["session"]["privacy"], (fields["back_to"] or {}).get("privacy"))
+
+
 def _card(kind: str, fields: Mapping[str, Any]) -> tuple[str, dict]:
-    """The title and the lines a person reads before deciding."""
+    """The title and the lines a person reads before deciding. The title also goes out in the
+    daily brief, so it does not name private content; the lines do."""
+    private = _private(kind, fields)
+
+    def named(value: Any) -> str:
+        return "private content" if private else _shown(value)
+
     device = fields["device"]
     where = f"{_shown(device['name'])} ({_shown(device['id'])})"
     lines = {"device": where, **({"room": _shown(device["room"])} if device["room"] else {})}
@@ -76,9 +89,9 @@ def _card(kind: str, fields: Mapping[str, Any]) -> tuple[str, dict]:
         now, back_to = fields["session"]["content"], fields["back_to"]
         lines["playing now"] = _shown(now["value"])
         if back_to is None:
-            return f"Stop {_shown(now['value'])} on {where}", {
+            return f"Stop {named(now['value'])} on {where}", {
                 **lines, "effect": "Stops the device. Nothing played there before."}
-        return f"Go back to {_shown(back_to['content']['value'])} on {where}", {
+        return f"Go back to {named(back_to['content']['value'])} on {where}", {
             **lines, "content": _shown(back_to["content"]["value"]),
             "effect": "Starts again what played before."}
     value = _shown(fields["content"]["value"])
@@ -87,7 +100,7 @@ def _card(kind: str, fields: Mapping[str, Any]) -> tuple[str, dict]:
              **({"duration": f"{seconds} seconds".replace(".0 ", " ")} if seconds is not None else {})}
     if fields["urgency"] == "high":
         lines["effect"] = "May stop what plays there. That uses one of the day's interruptions."
-    return f"{_VERBS[fields['mode']]} {value} on {where}", lines
+    return f"{_VERBS[fields['mode']]} {named(fields['content']['value'])} on {where}", lines
 
 
 # ── asking ───────────────────────────────────────────────────────────────────────────────
@@ -107,12 +120,12 @@ def request_approval(orch: Any, director: MediaDirector, kind: str, asked: Mappi
             if _fields_of(task, kind) == fields:
                 return {"pending": int(task.id)}
         title, preview = _card(kind, fields)
-        if kind == PRESENT_KIND:
+        private = _private(kind, fields)
+        if kind == PRESENT_KIND:       # each name spelled out: the source is read for the kinds it queues
             return irreversible.enqueue(orch, PRESENT_KIND, title=title, payload=fields, preview=preview,
-                                        private=fields["privacy"] == "private")
-        return irreversible.enqueue(
-            orch, RESTORE_KIND, title=title, payload=fields, preview=preview,
-            private="private" in (fields["session"]["privacy"], (fields["back_to"] or {}).get("privacy")))
+                                        private=private)
+        return irreversible.enqueue(orch, RESTORE_KIND, title=title, payload=fields, preview=preview,
+                                    private=private)
 
 
 def _fields_of(task: Any, kind: str) -> dict:

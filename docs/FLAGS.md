@@ -129,8 +129,9 @@ command.
 `task_id`: that card waits in Work > Decisions and names the file or address and the device.
 Accepting it runs the action once, on the hub's next autonomy pass (`agents/core/media_approval.py`);
 rejecting it runs nothing. The same request again answers with the card that
-already waits, or that was accepted and has not run yet. A card for content marked `private` stays
-in the hub's own queue; it is not pushed to Telegram.
+already waits, or that was accepted and has not run yet. A card for content marked `private` is not
+pushed to Telegram, and its title says "private content", so the daily brief there does not name the
+file either. The file is on the card itself.
 
 - A request that could not run gets no card: an unknown device, a missing file, a device without
   a driver, a busy device (`session_etiquette`; `urgency: "high"` may interrupt it) or a restore
@@ -140,9 +141,10 @@ in the hub's own queue; it is not pushed to Telegram.
   again when it runs.
 - The hub checks again before it plays. It refuses when the device was registered anew under
   another name, kind or room (`device_changed`), when something else plays than what a restore card
-  showed (`session_changed`), when the file is gone, when the device is busy again, when the emergency
-  stop is on or when one of the flags above is off. Editing the card is not supported: reject it and
-  ask again.
+  showed (`session_changed`), when the file is gone, when the device is busy again or when one of the
+  flags above is off. Editing the card is not supported: reject it and ask again.
+- An accepted card waits, and then plays, when the emergency stop is released or the hours of the
+  night shift end (`autonomy.night_shift`, off by default).
 - To try it without a real player, set `JARVIS_MEDIA_DRIVERS=local_file`, name a folder in
   `JARVIS_MEDIA_ROOTS` and register a device of kind `local`. It keeps the state of a player and
   makes no sound.

@@ -266,6 +266,52 @@ async def test_a_private_card_is_not_pushed_to_a_channel(hub):
     assert (card["attention_mode"], card["payload"]["preview"]["duration"]) == ("interrupt", "1234.5678 seconds")
 
 
+async def test_the_daily_brief_on_telegram_does_not_name_private_content(hub):
+    from types import SimpleNamespace
+
+    sent = []
+
+    async def send(text, **_where):
+        sent.append(text)
+        return True
+
+    hub.orch.channels["telegram"] = SimpleNamespace(send=send)
+    hub.orch.get_setting = lambda key, default=None: 42 if key == "autonomy.owner_chat_id" else default
+
+    async def retro():
+        assert await hub.scheduler.run_daily_digest("evening") is None
+        return sent[-1]
+
+    first, second = hub.file("private-first.mp4"), hub.file("private-second.mp4")
+    asked = hub.present(first, privacy="private")
+    text = await retro()                                     # it waits
+    assert "Play private content on Desk player (desk)" in text and "private-" not in text
+    card, = hub.cards()                                      # the card itself names the file
+    assert card["payload"]["preview"]["content"] == first
+    assert (await hub.approve(asked)).result["status"] == "ok" and hub.playing() == first
+    assert (await hub.approve(hub.present(second, urgency="high"))).result["status"] == "ok"
+    asked = hub.restore()                                    # back to the private one
+    assert (await retro()).count("private-first") == 0
+    assert (await hub.approve(asked)).result["status"] == "ok" and hub.playing() == first
+    asked = hub.restore()
+    text = await retro()
+    assert "Stop private content on Desk player (desk)" in text and "private-first" not in text
+
+
+async def test_an_accepted_card_waits_while_the_emergency_stop_is_on(hub):
+    from types import SimpleNamespace
+
+    film = hub.file()
+    asked = hub.present(film)
+    hub.decide(asked["task_id"])
+    hub.worker._kill_switch = SimpleNamespace(is_halted=lambda _scope="global": True)
+    await hub.worker.tick(limit=5)
+    assert hub.queue.get(asked["task_id"]).status == TaskStatus.APPROVED.value and hub.playing() is None
+    hub.worker._kill_switch = None
+    await hub.worker.tick(limit=5)
+    assert hub.playing() == film
+
+
 async def test_a_catalog_search_is_pinned_to_the_file_the_card_names(hub):
     film, other = hub.file("lake.mp4"), hub.file("lake-two.mp4")
     hub.director._catalog.add(kind="video", path=film, prompt="lake at dawn", now=1.0)
