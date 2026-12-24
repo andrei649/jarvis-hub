@@ -1,7 +1,7 @@
 """``nerva trial`` (SW-01, SW-06): the owner's own record of the daily trial, and the report on it.
 
 Everything stays in this process and in the selected profile's folder. The one thing asked of a
-hub is what it runs, so that a Nerva row names the build, profile and model that really answered.
+hub is what it runs, so that a Nerva row names its build, its profile and its configured model.
 """
 
 from __future__ import annotations
@@ -132,6 +132,10 @@ def _identity(ns: argparse.Namespace, ctx: Any) -> tuple[dict[str, str], list[st
     for name in by_hand:
         if said[name] is not None:
             ctx.err.write(f"The hub says {name} {said[name]}. This row keeps what you typed, and says so.\n")
+    asked = [name for name in daily_trial.IDENTITY if typed[name] is None]
+    if asked and ns.day not in (None, daily_trial.today()):
+        ctx.err.write(f"Read from the hub as it runs now, not on {ns.day}: {', '.join(asked)}. "
+                      "If it ran something else that day, withdraw this row and type what it was.\n")
     return {name: typed[name] or said[name] for name in daily_trial.IDENTITY}, by_hand
 
 

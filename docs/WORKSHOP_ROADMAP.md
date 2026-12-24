@@ -96,7 +96,7 @@ nerva trial list
 nerva trial report
 ```
 
-Choose your own five tasks as T1 to T5 and keep what they stand for in your notes. Give the same input the same `--input` name on both products, and let the name say whether it was simulated or live. Add `--interrupted` when the run was interrupted. Add `--incident` with `lost-edit`, `wrong-profile`, `disclosure`, `duplicate-effect` or `unexplained-delivery` when one happened. `nerva trial remove ROW` withdraws a wrong row; it stays in the log and the report says how many were withdrawn. If the hub is down, type `--build`, `--used-profile` and `--model` for Nerva too. The row then says they were typed.
+Choose your own five tasks as T1 to T5 and keep what they stand for in your notes. Give the same input the same `--input` name on both products, and let the name say whether it was simulated or live. Add `--interrupted` when the run was interrupted; the report names such runs and counts them like the others. Add `--incident` with `lost-edit`, `wrong-profile`, `disclosure`, `duplicate-effect` or `unexplained-delivery` when one happened. `nerva trial remove ROW` withdraws a wrong row; it stays in the log and the report says how many were withdrawn. For a run of an earlier day add `--day`; the hub still answers with what it runs now, so type what was different then. If the hub is down, type `--build`, `--used-profile` and `--model` for Nerva too. The row then says they were typed.
 
 **Read the report.** `nerva trial report` applies the switch rule to each task and names every clause that does not hold. It makes no decision.
 

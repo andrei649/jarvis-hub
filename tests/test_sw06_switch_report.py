@@ -142,6 +142,14 @@ def test_a_withdrawn_incident_no_longer_blocks_but_the_report_says_a_row_is_gone
     assert "T1: the rule holds" in text and "Withdrawn entries, not counted: 1" in text
 
 
+def test_an_interrupted_run_in_the_comparison_is_named(nerva):
+    for row in (run(D1, "other", interventions=3, extra=["--interrupted"]), *GOOD[1:]):
+        nerva("trial", *row)
+    assert "Interrupted runs, counted like the others: #1\n" in nerva("trial", "report").out
+    nerva("trial", "remove", "1")
+    assert "Interrupted" not in nerva("trial", "report").out
+
+
 def test_an_empty_log_is_no_verdict(nerva):
     done = nerva("trial", "report")
     assert done.code == EXIT_OK and done.out.startswith("No trial rows yet")

@@ -163,6 +163,12 @@ def test_a_typed_model_that_differs_from_the_hubs_is_kept_and_said(hub):
     assert MODEL in done.err
 
 
+def test_a_run_of_an_earlier_day_says_that_the_hub_answered_for_today(hub):
+    late = nerva(*row("T1", "nerva"), "--day", "2026-12-01", "--build", "older", hub=hub.dial)
+    assert late.code == EXIT_OK and "as it runs now, not on 2026-12-01: profile, model." in late.err
+    assert "as it runs now" not in nerva(*row("T1", "nerva"), hub=hub.dial).err
+
+
 def test_a_stranger_to_the_hub_records_nothing(hub, folder, monkeypatch):
     from agents.core.routers._deps import user_guard
 
@@ -237,10 +243,11 @@ def test_two_windows_recording_at_once_lose_no_row():
     assert [at["id"] for at in json.loads(nerva("trial", "list", "--json").out)] == list(range(1, 13))
 
 
-def test_a_damaged_log_is_neither_half_read_nor_overwritten(folder):
+@pytest.mark.parametrize("damage", [b'{"id": 2, "kind": "run"', b"[" * 200_000], ids=["cut off", "nested"])
+def test_a_damaged_log_is_neither_half_read_nor_overwritten(folder, damage):
     nerva(*row())
     log = folder / "daily.jsonl"
-    log.write_bytes(log.read_bytes() + b'{"id": 2, "kind": "run"')
+    log.write_bytes(log.read_bytes() + damage)
     damaged = log.read_bytes()
     for words in (row(), ("trial", "list"), ("trial", "report"), ("trial", "remove", "1")):
         done = nerva(*words)

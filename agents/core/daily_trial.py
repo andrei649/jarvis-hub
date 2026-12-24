@@ -156,7 +156,7 @@ def _read(path: Path) -> list[dict]:
     for number, line in enumerate(path.read_bytes().splitlines(), 1):
         try:
             entry = json.loads(line)
-        except ValueError:                                  # UnicodeDecodeError is one too
+        except (ValueError, RecursionError):                # UnicodeDecodeError is a ValueError too
             entry = None
         if not _valid(entry) or entry["id"] != len(entries) + 1:
             raise TrialError(f"line {number} of {path} cannot be read, so nothing was counted or changed. "
@@ -325,6 +325,7 @@ def report(found: list[dict], since: str | None = None) -> dict:
                                                                 for row in earlier)},
         "withdrawn": sum(row["kind"] == "withdrawn" for row in found),
         "typed": [row["id"] for row in mine if row["typed"]],
+        "interrupted": [row["id"] for row in runs if row["interrupted"] and row not in earlier],
         "builds": {"nerva": sorted({row["build"] for row in mine}), "other": sorted({row["build"] for row in base})},
         "tasks": [_task(task, days, [row for row in mine if row["task"] == task],
                         [row for row in base if row["task"] == task],
@@ -351,6 +352,8 @@ def render(made: Mapping) -> str:
         lines.append(f"Withdrawn entries, not counted: {made['withdrawn']} (nerva trial list --all shows them)")
     if made["typed"]:
         lines.append(f"Typed by hand, not read from the hub: #{_listed(made['typed'])}")
+    if made["interrupted"]:
+        lines.append(f"Interrupted runs, counted like the others: #{_listed(made['interrupted'])}")
     if len(made["tasks"]) < TRIAL_TASKS:
         lines.append(f"{len(made['tasks'])} of the roadmap's {TRIAL_TASKS} tasks are in the log")
     for task in made["tasks"]:
