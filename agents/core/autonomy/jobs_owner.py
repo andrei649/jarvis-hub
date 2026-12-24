@@ -12,6 +12,7 @@ import errno
 import json
 import logging
 import os
+import sys
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -39,6 +40,8 @@ def _started_at(start: str) -> str | None:
     try:
         if os.name == "nt":
             seconds = int(start) / 10_000_000 - 11_644_473_600
+        elif sys.platform == "darwin":
+            seconds = float(start)              # the time itself (exec_cache)
         else:
             lines = Path("/proc/stat").read_text(encoding="ascii", errors="replace").splitlines()
             boot = next(int(line.split()[1]) for line in lines if line.startswith("btime "))

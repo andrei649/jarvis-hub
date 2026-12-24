@@ -664,3 +664,11 @@ async def test_forgetting_everything_keeps_the_lock_that_says_who_owns_the_sched
     report = data_purge._purge_everything_but_keep(tmp_path)
     assert one.lock.stat().st_ino == inode and not report.get("failed")
     assert json.loads(one.record.read_text("utf-8"))["pid"] == os.getpid()
+
+
+def test_a_start_time_that_macos_gives_is_read_as_a_time(monkeypatch):
+    """There the marker is the time itself (``exec_cache._mac_start``), not a count since the start of the computer."""
+    monkeypatch.setattr(jobs_owner.sys, "platform", "darwin")
+    monkeypatch.setattr(jobs_owner.os, "name", "posix")
+    assert jobs_owner._started_at("1798130718.907372") == "2026-12-24T16:45:18+00:00"
+    assert jobs_owner._started_at("") is None
