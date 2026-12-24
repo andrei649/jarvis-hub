@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import quote
 
 from agents.core import backup, profile_lifecycle
@@ -333,22 +334,12 @@ def _own_keys(root: Path) -> Iterator[None]:
     """Read the copy's stores with the keys its own ``.env`` names, as its hub will."""
     from dotenv import dotenv_values
 
-    names = ("JARVIS_SECRET_KEY", "JARVIS_AUDIT_KEY")
-    before = {name: os.environ.get(name) for name in names}
-    try:
-        path = root / ".env"
-        held = dotenv_values(path, interpolate=False, encoding="utf-8") if path.is_file() else {}
-        for name in names:
-            value = held.get(name) or held.get(name.replace("JARVIS_", "NERVA_"))
-            if value:
-                os.environ[name] = value
+    path = root / ".env"
+    held = dotenv_values(path, interpolate=False, encoding="utf-8") if path.is_file() else {}
+    named = {name: held.get(name) or held.get(name.replace("JARVIS_", "NERVA_"))
+             for name in ("JARVIS_SECRET_KEY", "JARVIS_AUDIT_KEY")}
+    with patch.dict(os.environ, {name: value for name, value in named.items() if value}):
         yield
-    finally:
-        for name, value in before.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 class _Values:
