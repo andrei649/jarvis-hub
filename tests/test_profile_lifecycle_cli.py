@@ -364,4 +364,23 @@ def test_the_doctor_of_a_named_profile_checks_the_hub_that_runs_that_profile(tmp
         (tmp_path / "install-profiles" / "house").mkdir()
         (tmp_path / "install-profiles" / "house" / "hub.endpoint.json").write_text(
             json.dumps({"port": port, "run": "a" * 32}), encoding="utf-8")
-        assert address("house") == "http://127.0.0.1:8080", "a stale record does not lead to another profile's hub"
+        assert address("house") != f"http://127.0.0.1:{port}", "a stale record does not lead to another profile's hub"
+
+
+@pytest.mark.parametrize("mode", [(), ("--local-pilot",)])
+def test_the_doctor_of_a_profile_without_a_hub_asks_no_other_hub(tmp_path, capsys, mode):
+    """The default address is where another profile's hub answers: neither its health nor a token
+    belongs in this profile's report."""
+    install = tmp_path / "install"
+    with _profile_hub(install, "demo", {}) as asked:
+        port = json.loads((tmp_path / "install-profiles" / "demo" / "hub.endpoint.json").read_text())["port"]
+        (tmp_path / "install-profiles" / "house").mkdir()
+        ctx = nerva.Context(environ={"JARVIS_HOME": str(install), "JARVIS_PORT": str(port),
+                                     "JARVIS_ADMIN_TOKEN": "synthetic-owner"}, out=io.StringIO(), err=io.StringIO())
+        nerva.main(["-p", "house", "doctor", "--json", *mode], context=ctx)
+        rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
+        assert asked == []
+        row = rows["hub" if mode else "readyz"]
+        assert row["reason"] == "server_not_running"
+        if not mode:
+            assert "nerva profile start" in row["detail"] and rows["runtime_resolves"]["reason"] == "skipped:hub_down"

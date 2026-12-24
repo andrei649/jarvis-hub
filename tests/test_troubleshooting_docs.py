@@ -680,6 +680,8 @@ def test_the_checklist_finds_a_wrong_default_model_and_a_missing_skill_and_the_f
         # the two faults
         nerva("config set llm.backend_type lm-studio", f"config set llm.default_model {WRONG_MODEL}")
         (hub.checkout / "skills" / "weather" / "SKILL.md").unlink()
+        with (hub.checkout / "skills" / "brief" / "SKILL.md").open("ab") as edited:
+            edited.write(b"\nAn edit of the owner's own.\n")
         hub.start()
 
         said, row, asked = follow("Which skills can you use today?")
@@ -697,10 +699,12 @@ def test_the_checklist_finds_a_wrong_default_model_and_a_missing_skill_and_the_f
         assert "weather <location>" not in json.dumps(asked["messages"])
 
         # the fixes the two steps give
-        for fix in ("nerva config set llm.default_model MODEL", "git restore skills"):
+        for fix in ("nerva config set llm.default_model MODEL", "git restore skills/weather"):
             assert f"`{fix}`" in model_step + skill_step
         assert nerva(f"config set llm.default_model {RIGHT_MODEL}")[0][0] == 0
-        hub.git("restore", "skills")
+        hub.git("restore", "skills/weather")
+        assert (hub.checkout / "skills" / "brief" / "SKILL.md").read_text(encoding="utf-8").endswith(
+            "An edit of the owner's own.\n"), "the fix undoes nothing else"
         hub.stop()
         hub.start()
 

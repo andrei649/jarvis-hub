@@ -173,9 +173,11 @@ this order — the first ones are the most common and the cheapest to rule out:
    switch it back with `nerva skills on NAME`, then accept the task it names
    (`nerva approvals accept 12`); it runs within about a minute. This approval needs the
    Action Kernel: the command says so when `NERVA_ACTION_KERNEL=1` is not set. `missing`: a
-   skill that ships with Nerva lost its files; put them back (`git restore skills` in the
-   checkout, or install a packaged Nerva again) and restart. A skill of your own that is
-   not in the list is not installed: install it again, or put its folder back and restart.
+   skill that ships with Nerva lost its files; put back the folder the line names, for example
+   `git restore skills/weather` in the checkout (without the folder name, git also undoes
+   your edits to the other shipped skills), or install a packaged Nerva again, and restart.
+   A skill of your own that is not in the list is not installed: install it again, or put
+   its folder back and restart.
    The agent tool loop is opt-in: `llm.tool_loop_enabled`. With it on, two symptoms point
    at the model rather than the tools. On Ollama, a model without tool support fails every
    turn with "The local Ollama model can't call tools" (the hub log says "does not support

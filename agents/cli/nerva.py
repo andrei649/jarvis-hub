@@ -1680,15 +1680,16 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
 def _doctor_environ(ctx: Context, key: str) -> Mapping[str, str]:
     """The doctor's environment with the address of the selected named profile's hub under *key*,
     so that it checks the hub ``nerva status`` reads. The client asks for the profile's own run
-    first: a stale record never sends the doctor, or a token, to another program."""
+    first: a stale record never sends the doctor, or a token, to another program. When no hub of
+    the profile answers, the address is empty and the doctor asks none."""
     if not any(name != "default" for name in profile_endpoint.selections(ctx.environ)) or (
             ctx.environ.get("NERVA_HUB_URL") or "").strip():
         return ctx.environ
     try:
         client = ctx.client()
         client.get("/healthz")
-    except HubError:                      # none runs: the doctor says so itself
-        return ctx.environ
+    except HubError:
+        return {**ctx.environ, key: ""}
     return {**ctx.environ, key: client.base_url}
 
 

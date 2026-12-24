@@ -689,6 +689,8 @@ def check_runtimes(opener=urllib.request.urlopen) -> Check:
 
 #: Where ``nerva -p NAME doctor`` puts the address of that profile's running hub. The hyphens keep
 #: it from being an environment variable, so no shell or .env file sets it and no table lists it.
+#: Empty means that no hub of the profile answered: then no hub is asked at all, because the
+#: default address can be another profile's.
 PROFILE_HUB = "profile-hub-url"
 
 
@@ -847,6 +849,10 @@ def format_local_pilot(report: DoctorReport) -> str:
 
 def check_readyz(opener=None, url: str | None = None, timeout: float = 2.0,
                  *, env=None) -> Check:
+    given = os.environ if env is None else env
+    if not url and given.get(PROFILE_HUB) == "" and not (given.get("NERVA_HUB_URL") or "").strip():
+        return _result("readyz", False, "server_not_running", "no hub that runs the selected profile answers; "
+                       "start it with `nerva profile start NAME --port PORT`")
     url = url or hub_url(env) + READYZ_PATH
     opener = opener or hub_open
     try:
