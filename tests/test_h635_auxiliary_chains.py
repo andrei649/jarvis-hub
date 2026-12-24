@@ -492,3 +492,31 @@ async def test_a_provider_that_refused_the_key_gets_the_text_once(desk):
     await desk.begin()
     assert desk.title() == "Adding small numbers" and "claude-sonnet-4-5" not in {row.model for row in desk.sent}
     assert "refused the key" in (await desk.view("session_title"))["last"]["tried"][-1]["reason"]
+
+
+async def test_a_tasks_own_time_limit_starts_no_rest(desk, monkeypatch):
+    """The model may only be slow, and its rest would move the conversation to the next row too."""
+    await desk.save("review", local("side-b"))
+
+    async def silent(row):
+        await asyncio.sleep(30)
+
+    desk.answers["lm-studio"] = silent
+    desk.sent.clear()
+    monkeypatch.setattr(desk.orch, "_FACT_EXTRACTION_TIMEOUT_S", 0.5, raising=False)
+    with pytest.raises(TimeoutError):
+        await desk.orch._extract_facts("My sister moved to Bergen last spring", None, desk.orch._fact_extractor())
+    assert desk.wires() == [("lm-studio", "side-a")] and model_rests.Rests().names() == []
+
+
+async def test_a_model_that_sends_nothing_of_a_summary_rests(desk):
+    await desk.save("compression", local("side-b"))
+
+    async def silent(row):
+        await asyncio.sleep(30)
+
+    desk.answers["lm-studio"] = silent
+    with pytest.raises(RuntimeError, match="sent nothing"):
+        await generate_local_auxiliary(desk.orch.llm_router, "compression", system="s", prompt="text", max_tokens=8,
+                                       temperature=0, summary_idle=0.3)
+    assert [name[2] for name in model_rests.Rests().names()] == ["side-a"]

@@ -6,6 +6,7 @@ import { useSelectionGuard, type GuardFlags } from '../selection-guard';
 import { useRomanian } from './memory-removal';
 
 const PATH = '/api/admin/local-fallbacks';
+const RESTS_PATH = '/api/admin/local-fallbacks/rests';
 type LocalRow = { provider: string; origin: string; model: string };
 /* H374 — a cloud model; `host` is the destination the owner accepts. */
 type CloudRow = { provider: string; model: string; host: string };
@@ -187,7 +188,7 @@ export function LocalFallbacks({ task, name }: { task?: string; name?: string } 
     const ticket = ++sequence.current;
     setBusy(true); setError('');
     try {
-      const answer = await apiDelete<unknown>(`${PATH}/rests${of && `?${of}`}`, { admin: true });
+      const answer = await apiDelete<unknown>(RESTS_PATH + (of && `?${of}`), { admin: true });
       if (ticket !== sequence.current) return;
       if (!validView(answer)) throw new Error('invalid local fallback response');
       // Unsaved edits stay; a list changed elsewhere is still refused at Save by its old revision.

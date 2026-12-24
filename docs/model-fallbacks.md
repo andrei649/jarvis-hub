@@ -110,9 +110,10 @@ The desktop has the same list under Model Setup, Local conversation fallbacks.
 
 ### A model that failed rests
 
-A model that failed is passed over for 30 seconds. If it fails again after its rest,
-the next rest is twice as long, up to 15 minutes. If the provider names a wait itself, that wait is used,
-within the same limit. A refused key or account rests every model of the provider.
+A model that failed is passed over for 30 seconds. If it fails again within 15 minutes
+after its rest, the next rest is twice as long, up to 15 minutes. If the provider names
+a wait itself, that wait is used, within the same limit. A refused key or account rests
+every model of the provider.
 During a rest the next message starts at the first model in the list that does not
 rest, and the reply's notice names the model that answered, the one that rests, and
 until when. So while a local model rests, a cloud row under it gets the messages.
@@ -217,10 +218,16 @@ local server.
 The model chosen for the task is asked first, then the list. When you gave the task a
 cloud provider on the Model Panel, the order is that provider, the list, then the
 task's local model. The next model is asked only after a failure that produced
-nothing, under the same rules as above, and failed models rest in the same way, in
-both kinds of list. One exception: rewording a memory search has only a few seconds
-of its own, and running out of them does not count as a failure. After a cloud request that may still be running, only local
-models are asked.
+nothing, under the same rules as above. After a cloud request that may still be
+running, only local models are asked. Failed models rest in the same way, in both kinds
+of list.
+
+Some tasks also have a time limit of their own: a few seconds to reword a memory search,
+a minute to describe an agent or to look for facts in a message. When that limit ends the
+wait, the task ends without an answer. The list does not move on and nothing rests: the
+model may only be slow, and a rest would also take your conversation away from it. A
+model that sends nothing of a summary for `memory.compression_summary_idle_seconds`
+does rest.
 
 Only three tasks can have a cloud row: `session_title`, `query_rewrite` and
 `compression`. The others read whole conversations, identity files or code to run,
