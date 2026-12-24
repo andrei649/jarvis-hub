@@ -617,24 +617,8 @@ async def test_what_the_pages_say_a_turn_cost_is_the_sum_of_its_models(hub, ledg
     assert ledger()[0] == pytest.approx(CLAUDE_ROUND_USD)
     assert shown[0]["cost"] == pytest.approx(CLAUDE_ROUND_USD) and shown[0]["tokens_in"] > 1_000_000
     assert (shown[0]["model"], shown[0]["locality"], shown[0]["unpriced_calls"]) == ("backup", "local", 0)
-    run = hub.orch.run_history.timeline("steve")[0]
+    run = hub.orch.run_history.list("steve")[0]
     assert run["cost"] == pytest.approx(CLAUDE_ROUND_USD) and run["priced"] is True
-
-
-@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
-async def test_a_paid_round_of_a_named_endpoint_keeps_the_price_the_owner_declared(hub, ledger, path):
-    """The endpoint serves a model name with a vendor price; the declared one counts after the hop too."""
-    effect = []
-    hub.tools(effect)
-    order(local_row())
-    hub.orch.llm_router._claude_backend._custom_endpoint_runtime = SimpleNamespace(
-        endpoint=SimpleNamespace(identity="custom:alpha", price={"input": 1.0, "output": 2.0}))
-    hub.answers = {"anthropic": lambda row: httpx.Response(529) if effect else paid_call(),
-                   "lm-studio": lambda row: local_reply(stream=row.stream)}
-    assert (await hub.ask(path=path))["said"] == "local answer"
-    spent, rows = ledger()
-    assert set(rows) == {f"custom:alpha/{CLAUDE}", "backup"}
-    assert spent == pytest.approx(1.2)
 
 
 @pytest.fixture

@@ -11266,7 +11266,8 @@ export interface paths {
         };
         /**
          * Admin Local Fallbacks
-         * @description Review the saved order. Only an explicit catalog request lists local models.
+         * @description Review the saved order. Only an explicit catalog request lists local models and
+         *     the cloud providers that have a key.
          */
         get: operations["admin_local_fallbacks_api_admin_local_fallbacks_get"];
         /**
@@ -11274,6 +11275,30 @@ export interface paths {
          * @description Replace the reviewed order under the same settings lock as terminal edits.
          */
         put: operations["admin_edit_local_fallbacks_api_admin_local_fallbacks_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/llm/builtin-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Builtin Models
+         * @description The built-in cloud providers and models an owner may choose. No provider is contacted.
+         */
+        get: operations["admin_builtin_models_api_admin_llm_builtin_models_get"];
+        /**
+         * Admin Choose Builtin Model
+         * @description Choose one reviewed built-in provider and model, then use it from the next turn.
+         */
+        put: operations["admin_choose_builtin_model_api_admin_llm_builtin_models_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -42399,6 +42424,82 @@ export interface operations {
                     }[];
                     /** Acknowledge Context */
                     acknowledge_context: boolean;
+                    /**
+                     * Acknowledge Cloud
+                     * @default false
+                     */
+                    acknowledge_cloud?: boolean;
+                    /**
+                     * Confirm Expensive
+                     * @default false
+                     */
+                    confirm_expensive?: boolean;
+                    /**
+                     * Acknowledge Training
+                     * @default false
+                     */
+                    acknowledge_training?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_builtin_models_api_admin_llm_builtin_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_choose_builtin_model_api_admin_llm_builtin_models_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Provider */
+                    provider: string;
+                    /** Model */
+                    model: string;
+                    /**
+                     * Confirm Expensive
+                     * @default false
+                     */
+                    confirm_expensive?: boolean;
+                    /**
+                     * Acknowledge Training
+                     * @default false
+                     */
+                    acknowledge_training?: boolean;
                 };
             };
         };

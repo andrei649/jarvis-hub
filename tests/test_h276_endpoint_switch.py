@@ -54,6 +54,7 @@ class Provider(ThreadingHTTPServer):
         self.answers = {}                 # extra response headers
         self.status = 200
         self.reply = f"answer from {name}"
+        self.calls = None                 # tool calls instead of a text answer
         super().__init__(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
@@ -103,7 +104,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if self.connection.recv(1) == b"":
                     self.server.gone.set()
             return
-        self._send({"choices": [{"message": {"content": self.server.reply}, "finish_reason": "stop"}],
+        message = ({"content": "", "tool_calls": self.server.calls} if self.server.calls
+                   else {"content": self.server.reply})
+        self._send({"choices": [{"message": message,
+                                 "finish_reason": "tool_calls" if self.server.calls else "stop"}],
                     "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}})
 
 
@@ -487,3 +491,47 @@ async def test_the_model_tier_view_reads_the_model_and_not_the_name_of_the_endpo
     assert where == {"mini-pc": ("standard", "custom:mini-pc/big-model"),
                      "localbox": ("heavy", "custom:localbox/claude-opus-5"),
                      "plain": ("fast", "custom:plain/gpt-5.4-mini")}
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_an_endpoints_round_keeps_its_declared_price_when_a_fallback_row_finishes_the_turn(
+        hub, providers, path, monkeypatch):
+    """H374 with H633: the owner's list takes over after a tool round the endpoint was paid for."""
+    from agents.core.agent_runtime import AgentToolRuntime
+    from agents.core.llm.base import LMStudioBackend
+    from agents.core.llm.egress import llm_async_client
+    from agents.core.tool_rpc import ToolRPCServer
+
+    alpha, local = providers["alpha"], "http://127.0.0.1:1234"
+    await add(hub, alpha)
+    await activate(hub, "alpha")
+    alpha.calls = [{"id": "call-1", "type": "function", "function": {"name": "stamp", "arguments": "{}"}}]
+
+    async def stamp(args):
+        alpha.status = 529
+        return {"receipt": "one-stamp"}
+
+    rpc = ToolRPCServer()
+    rpc.register_tool("stamp", stamp, description="Make one stamp.", input_schema={"type": "object"})
+    hub.orch.agents[AGENT].tool_runtime = AgentToolRuntime(rpc, enabled=lambda: True)
+    lm = LMStudioBackend(local, trust_env=False)
+    await lm.client.aclose()
+    # The hub's own client: its request check is what writes down which model was asked.
+    lm.client = llm_async_client("lm-studio", base_url=local, transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={
+            "choices": [{"message": {"content": "local answer"}, "finish_reason": "stop"}]})))
+    lm.supports_tools = True
+    monkeypatch.setattr(hub.orch.llm_router, "_backend", lm)
+    monkeypatch.setattr(hub.orch.llm_router, "_backend_name", "lm-studio")
+    settings_db.put_category("llm", {"local_fallbacks": [
+        {"provider": "lm-studio", "origin": local, "model": "backup"}]})
+    cost_tracker.reset()
+    try:
+        reply = await turn(hub, path)
+        assert reply["reply" if path == "/chat" else "text"] == "local answer"
+    finally:
+        await lm.client.aclose()
+    rows = {row["model"]: row for row in cost_tracker.daily_report()["rows"]}
+    assert set(rows) == {f"custom:alpha/{MODEL}", "backup"}
+    assert rows[f"custom:alpha/{MODEL}"]["cost_usd"] == pytest.approx((1000 * 1.0 + 500 * 2.0) / 1e6)
+    assert rows["backup"]["cost_usd"] == 0
