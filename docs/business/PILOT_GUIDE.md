@@ -1001,7 +1001,7 @@ suspecte (`/api/run/[REDACTED:high_entropy_secret]`). Este intenționat; nu îl 
 (`JARVIS_LOG_REDACTION=0` ar lăsa secretele în jurnal). Cele mai multe căi și nume de fișiere din cuvinte
 obișnuite, ca numele arhivelor de backup sau `business/files/12.bin`, rămân lizibile. Un nume neobișnuit
 este mascat uneori: din 210 căi personale și de server inventate pentru măsurare, 8 % (`Dostoyevsky`,
-`traefik`); dintre căile de sistem ale unui Linux, 28 %. O cerere de aprobare cu un astfel de nume se
+`traefik`); dintre căile de sistem ale unui Linux, circa 30 %. O cerere de aprobare cu un astfel de nume se
 aprobă din Decision Inbox, în interfața web, nu de pe telefon.
 
 Filtrul nu este o garanție. Un text aleator pus într-o cale lungă trece uneori drept cuvânt și apare în
@@ -1012,12 +1012,14 @@ jurnal. Măsurat pe mii de chei generate, trec:
 | cel mult 5 litere, 4 litere și cifre sau 6 cifre; un hash de 6–7 caractere hexazecimale | (aproape) mereu |
 | 8 / 12 / 16 litere aleatoare | 2 % / 0,1 % / 0,01 % |
 | 8 litere și cifre aleatoare | sub 0,4 % |
-| o parolă de început ca `Kak66932` sau `Jili4066` | cel mult 1 % |
-| 8 litere făcute să poată fi pronunțate; două silabe și două cifre | 20–57 %; 12 % |
-| trei sau mai multe grupuri de cel puțin 4 caractere | cel mult 0,2 % |
+| o parolă de început ca `Kak66932`, `Jili4066` sau `Wenjon2145` | circa 1 % sau mai puțin (3 litere și 4 cifre: 3 %) |
+| 8 litere aleatoare, prima mare | 9 % |
+| 8 litere făcute să poată fi pronunțate; două silabe și două cifre | 20–68 %; 12–40 % |
+| trei sau mai multe grupuri aleatoare de cel puțin 4 caractere | cel mult 0,2 % (cu prima literă mare: până la 2 %) |
 | trei grupuri, unele de 3 litere | 1–2 % |
-| două grupuri de 4 sau 5 caractere (numai hexazecimale: 0,15 %) | 0,5–6 % |
+| două grupuri aleatoare de 4 sau 5 caractere (numai hexazecimale: 0,15 %) | 0,5–6 % (cu prima literă mare: 18–30 %) |
 | două grupuri de 3 litere | 12 % |
+| două sau trei grupuri făcute să poată fi pronunțate (`kovit-dasul`) | până la jumătate, uneori mai mult |
 
 După un cuvânt ca `password` sau `recovery-codes` în aceeași cale procentele scad mult (8 litere: 0,3 %).
 O parolă din cuvinte legate cu `-` sau `_` arată ca un nume de fișier și trece de cele mai multe ori. Este

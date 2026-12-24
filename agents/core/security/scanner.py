@@ -107,7 +107,7 @@ _ENDS_IN_SECRET = re.compile(
 # the password for the old laptop is VALUE, parola mea este VALUE, key_id=VALUE, dbPass: VALUE
 _SAYS_WHAT_FOLLOWS = re.compile(r"\b(?:is|was|are|este|e|era)$", re.IGNORECASE)
 _NAMES_WHAT_FOLLOWS = re.compile(
-    r"(?:" + _SECRET_WORDS + r"|pass|(?<![A-Za-z])pw|auth|chei[ae]?|seed)(?![a-z])", re.IGNORECASE)
+    r"(?:" + _SECRET_WORDS + r"|pass|(?<![A-Za-z])pw|auth|chei[ae]?|seed|recuperare)(?![a-z])", re.IGNORECASE)
 _OPTION_FOR_A_SECRET = re.compile(
     # -p VALUE, as sshpass, docker login and unzip take it (mkdir -p takes a folder); -k and -a of two others
     r"""(?P<p>(?<!mkdir)\s-[pP]\s*["']?)$|\b(?:redis-cli|openssl)\b[^\n]{0,80}\s-[akK]\s*["']?$"""
@@ -115,7 +115,7 @@ _OPTION_FOR_A_SECRET = re.compile(
     r"""|\s(?:-[uU]|--(?:proxy-)?user)[\s=]*["']?[^\s:"'%]+[:%]$""")
 # The same words, and code, with up to 40 characters of the same line in between
 _VALUE_LATER = re.compile(
-    r"(?:" + _SECRET_WORDS + r"""|pass|(?<![A-Za-z])(?:cod(?:e|es|ul)?|chei[ae]?))\b[^\n]{0,39}[\s"'`=:(]$""", re.IGNORECASE)
+    r"(?:" + _SECRET_WORDS + r"""|pass|recuperare|(?<![A-Za-z])(?:cod(?:e|es|ul)?|chei[ae]?))\b[^\n]{0,39}[\s"'`=:(]$""", re.IGNORECASE)
 _LOOK_BACK = 120
 # https://name:VALUE@host, https://VALUE@host
 _IN_A_LOGIN = re.compile(r"://[^\s/@]*$"), re.compile(r"[^\s/@]{0,80}@")
@@ -189,8 +189,8 @@ def _evidence(part: str) -> tuple[int, ...]:
         if word.lower() in PICTURE_PREFIXES:
             return (-_PICTURE,)
         short = len(digits) <= 2 or _YEAR.fullmatch(digits)
-        # A short unknown word with a long number is how first passwords are made (Kak66932, Jili4066).
-        if len(digits) <= 4 and (word.lower() in KNOWN_WORDS or len(word) >= 6 or (len(word) >= 4 and short)):
+        # An unknown word with a long number is how first passwords are made (Kak66932, Jili4066, Wenjon2145).
+        if len(digits) <= 4 and (word.lower() in KNOWN_WORDS or (len(word) >= 4 and short)):
             return (_word(word.lower()) - (0 if word.lower() in KNOWN_WORDS else _GLUED), _number(digits))
         if len(word) <= 2 and _YEAR.fullmatch(digits):
             return (_missing(word),)
@@ -288,24 +288,29 @@ def looks_like_high_entropy_secret(value: str) -> bool:
     * letters of one case: 8 % at 6 letters, 4 % at 7, 2 % at 8, 0.6 % at 10, 0.1 % at 12, 0.01 % at 16;
     * letters of one case with digits: 3 % at 6 characters, 1 % at 7, 0.3 % at 8, under 0.01 % at 12;
     * both cases: 2.4 % at 6, 0.3 % at 8, 0.05 % at 12; with digits 1.1 %, 0.14 % and under 0.01 %;
-    * a first password of one or two syllables and four or five digits: 1 % or less, one that ends in a
-      year; two syllables and two digits (Wenjon21) 12 %;
-    * eight letters made to be pronounced, which no table of letters tells from a word: 20 %, and 57 %
-      with a capital in front.
+    * small letters with a capital in front: 15 % at 6, 9 % at 8, 3 % at 10;
+    * a first password of one to three syllables and four or five digits: about 1 % or less, one that ends
+      in a year, but 3 % for three letters and four digits (Mar2145 is a word); with two digits 12 %
+      (Wenjon21) to 40 % (Kovit21);
+    * eight letters made to be pronounced, which no table of letters tells from a word: 20 to 34 %, and 57
+      to 68 % with a capital in front.
 
-    Groups are judged together, whatever joins them. Three or more of four characters or longer pass in
-    0.2 % or less (an Apple password too), three with shorter ones in 1 to 2 %. Two groups: 3.5 % for
+    Groups are judged together, whatever joins them. Three or more of four random characters or longer pass
+    in 0.2 % or less (an Apple password too), three with shorter ones in 1 to 2 %; with a capital in front
+    of each group three pass in up to 2 % and two in 18 to 30 %. Groups made to be pronounced pass far more
+    often, two of five letters in half of the cases, three of three in 39 %. Two groups: 3.5 % for
     4-4 letters, 2.4 % for 5-5, 3 % and 0.5 % with digits, 1.8 % for 4-4 digits, 0.15 % for a 5-5 hex
     code, 6 % for four letters and four digits, 12 % for 3-3 letters. A plain word between two groups
     parts them: two numbers of four digits then always pass. Behind a part such as ``password`` or
-    ``recovery-codes``: a number never, 8 random letters in 0.3 %, 8 made to be pronounced in 3 %.
+    ``recovery-codes``: a number only when it is a year, 8 random letters in 0.3 %, 8 made to be pronounced
+    in 3 %, with a capital in front in 20 %.
 
-    A passphrase of five words joined by ``-`` or ``_`` passes in 60 to 90 cases of a hundred: it cannot
+    A passphrase of five words joined by ``-`` or ``_`` passes mostly, in 45 to 99 cases of a hundred: it cannot
     be told from a name, only by what stands around it (:func:`_is_a_stated_value`).
 
     The other side, still masked: of this repository's paths under a home folder 1.7 % (46.7 % before),
     of 210 invented personal and home-server paths 8 % (all but one before), of the system and library
-    paths of one Linux machine 28 % (63 % before), most often for a name whose letters are uncommon.
+    paths of one Linux machine about 30 % (63 % before), most often for a name whose letters are uncommon.
     """
     return any(_is_random(run) and _where_a_key_starts(run) is not None for run in _HIGH_ENTROPY_RUN.findall(value))
 

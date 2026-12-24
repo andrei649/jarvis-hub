@@ -347,6 +347,8 @@ RANDOM_KEYS = {
     "2 syllables and 4 digits": ("Cvcv9999", "", 1.6), "a syllable and 5 digits": ("Cvc99999", "", 0.2),
     "3 letters and 5 digits": ("lll99999", "", 0.1), "2 capitals and 6 digits": ("AA999999", "", 0.8),
     "6 letters and 2 digits": ("llllll99", "", 1.8), "2 syllables and 2 digits": ("Cvccvc99", "", 14),
+    "2 closed syllables and 4 digits": ("Cvccvc9999", "", 0.7), "3 syllables and 4 digits": ("Cvcvcv9999", "", 1.2),
+    "3 letters and 4 digits": ("Cvc9999", "", 5), "5 letters to pronounce and 2 digits": ("Cvcvc99", "", 40),
     # Made to be pronounced, without a digit or a capital inside: the letters say that it is a word.
     "4 syllables": ("cvcvcvcv", "", 25), "4 syllables and a capital": ("Cvcvcvcv", "", 65),
     "an Apple password": ("cvccvc-cvCcvc-cvccv9", "", 0.3), "3 groups of 2 syllables": ("cvccvc-cvccvc-cvccvc", "", 0.2),
@@ -359,6 +361,8 @@ RANDOM_KEYS = {
     "10 groups of 3 letters": (*_groups(_SMALL, [3] * 10), 0.05), "12 groups of 2 letters": (*_groups(_SMALL, [2] * 12), 0.1),
     "4 groups of 4 digits": (*_groups(_DIGIT, [4] * 4), 0.05),
     "BitLocker recovery key": (*_groups(_DIGIT, [6] * 8), 0.05), "10 backup codes": (*_groups(_DIGIT, [8] * 10), 0.05),
+    "3 groups of 4 with a capital": ("Alll-Alll-Alll", "", 3), "2 groups of 4 with a capital": ("Alll-Alll", "", 34),
+    "2 groups of 5 to pronounce": ("cvcvc-cvcvc", "", 56), "a capital and 7 letters": ("Alllllll", "", 11),
     "3 groups of 5 hex": (*_groups(_HEX, [5] * 3), 0.1),
     # Few and short groups are the weak spot: nothing but a word before them tells them from a name.
     "a meeting code": (*_groups(_SMALL, [3, 4, 3]), 1.8), "groups of 3, 3 and 4 letters": (*_groups(_SMALL, [3, 3, 4]), 2),
@@ -448,7 +452,7 @@ STATED = [
     "unzip -P {} a.zip", "openssl enc -pass pass:{} -in a", "openssl enc -k {} -in a", "redis-cli -a {} ping",
     "curl -u ana:{} https://nas.lan/", "smbclient -U ana%{} //nas/x", "echo {} | docker login --password-stdin",
     "echo '{}' | sudo -S reboot", "**Password**: {}", "password (old): {}", "password -> {}", "KEY == {}", "--secret-id={}",
-    "key={{{}}}", "{{'token': u'{}'}}", "parola mea este {}", "the password for the old laptop is {}", "password:\n  {}",
+    "key={{{}}}", "{{'token': u'{}'}}", "parola mea este {}", "codul de recuperare este {}", "fraza de recuperare: {}", "the password for the old laptop is {}", "password:\n  {}",
     "| password | {} |", "<passphrase>{}</passphrase>", "https://nas.lan/login?token={}&x=1", 'dbPass: "{}"']
 
 
