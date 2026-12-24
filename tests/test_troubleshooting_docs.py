@@ -161,9 +161,10 @@ def test_every_setting_named_is_a_real_setting():
 def test_every_environment_variable_named_is_read_by_the_code():
     known = doctor.hub_env_names(REPO) | doctor.declared_env_names(REPO)
     # A read the doctor's pattern does not see (paths.py reads JARVIS_HOME through a
-    # mapping named ``source``): the name quoted in the hub's own code counts too.
+    # mapping named ``source``): the name quoted in the code of the hub, or of a service that
+    # runs beside it (scripts/coordinator.py), counts too.
     code = "\n".join(p.read_text(encoding="utf-8", errors="replace")
-                     for p in [*(REPO / "agents").rglob("*.py"), REPO / "serve.py"])
+                     for p in [*(REPO / "agents").rglob("*.py"), *(REPO / "scripts").glob("*.py"), REPO / "serve.py"])
     named = [m.group(1) for m in (ENV.match(s) for s in _spans()) if m]
     assert len(named) >= 4
     for name in named:
