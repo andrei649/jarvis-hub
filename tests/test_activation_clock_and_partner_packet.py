@@ -255,7 +255,9 @@ async def test_a_yes_that_also_allows_the_next_ones_stops_the_clock(clock_file):
     assert _clock(clock_file.parent)["activated"]["seconds"] == pytest.approx(60, abs=30)
 
 
-async def test_an_allow_once_on_telegram_stops_the_clock(clock_file, queue):  # noqa: F811
+@pytest.mark.parametrize("readable", [True, False])
+async def test_an_allow_once_on_telegram_stops_the_clock_and_never_depends_on_it(
+        clock_file, queue, monkeypatch, readable):  # noqa: F811
     import asyncio
 
     from tests.test_h485_owner_once_prompts import _callback, _runtime
@@ -264,9 +266,21 @@ async def test_an_allow_once_on_telegram_stops_the_clock(clock_file, queue):  # 
         waiting = asyncio.create_task(prompts.request(task_id, digest, check=lambda: True))
         await asyncio.wait_for(sent.wait(), 1)
         nonce = _callback(cards)["data"].split(":")[1]
-        assert await prompts.callback(nonce, "once", chat_id=99, user_id=99, message_id=17) == "accepted"
+        with monkeypatch.context() as patch:
+            confirm = prompts._wake_confirmed
+
+            async def then_the_store_fails(*args):
+                woken = await confirm(*args)
+                if not readable:
+                    patch.setattr(queue, "get", lambda *_a: (_ for _ in ()).throw(OSError("disk")))
+                return woken
+
+            patch.setattr(prompts, "_wake_confirmed", then_the_store_fails)
+            assert await prompts.callback(nonce, "once", chat_id=99, user_id=99, message_id=17) == "accepted"
+        assert queue.get(task_id).status == "approved"
         prompts.release_claim(await asyncio.wait_for(waiting, 1))
-    assert _clock(clock_file.parent)["activated"]["task_id"] == task_id
+    activated = _clock(clock_file.parent)["activated"]
+    assert (activated["task_id"] == task_id) if readable else activated is None
 
 
 def test_a_yes_to_a_tool_call_card_stops_the_clock_and_a_no_does_not(clock_file, tmp_path):

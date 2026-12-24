@@ -213,7 +213,7 @@ def _export(tmp_path, *events, clock=None, folder="data"):
         conn.executemany("INSERT INTO events (name) VALUES (?)", [(name,) for name in events])
     if clock is not None:
         (data / "activation.json").write_text(
-            clock if isinstance(clock, str) else json.dumps(clock), encoding="utf-8")
+            clock if isinstance(clock, str) else json.dumps(clock), encoding="latin-1")
     assert exporter.main([str(out), "--data-root", str(data), "--base-url", "http://127.0.0.1:9"]) == 0
     (text,) = [path.read_text(encoding="utf-8") for path in out.glob("*.json")]
     (page,) = [path.read_text(encoding="utf-8") for path in out.glob("*.md")]
@@ -260,7 +260,8 @@ def test_an_install_still_waiting_says_for_how_long_and_whether_the_start_was_in
 
 
 @pytest.mark.parametrize(("clock", "why"), [
-    (None, "no activation clock"), ({}, "no activation clock"), ("{not json", "cannot be read")])
+    (None, "no activation clock"), ({}, "no activation clock"), ("{not json", "cannot be read"),
+    ("\xff\xfe{", "cannot be read")])
 def test_a_missing_or_damaged_clock_is_unknown_and_not_a_no(tmp_path, capsys, clock, why):
     packet, _, _ = _export(tmp_path, clock=clock)
     assert packet["activation"]["measured"] is False and packet["activation"]["activated"] is None
@@ -274,6 +275,26 @@ def test_a_clock_of_another_install_is_not_passed_off_as_this_one(tmp_path):
     packet, text, _ = _export(tmp_path, clock=CLOCK)
     assert packet["activation"]["measured"] is False
     assert "another install" in packet["activation"]["reason"] and "cdcd" not in text
+
+
+def test_a_profile_from_before_the_shared_install_id_keeps_its_own_clock(tmp_path, monkeypatch):
+    from agents.core import first_action, install_identity
+
+    profile = tmp_path / "base-profiles" / "trial"
+    profile.mkdir(parents=True)
+    (profile / "install_id").write_text(INSTALL_ID + "\n", encoding="ascii")
+    (tmp_path / "base").mkdir()
+    (tmp_path / "base" / "install_id").write_text("cd" * 16 + "\n", encoding="ascii")
+    for name, value in (("JARVIS_HOME", str(tmp_path / "base")), ("JARVIS_PROFILE", "trial"),
+                        ("JARVIS_MEMORY_DIR", ""), ("JARVIS_USER_HOME", "")):
+        monkeypatch.setenv(name, value)
+    install_identity.forget_cache()
+    (profile / "activation.json").write_text(json.dumps(CLOCK), encoding="utf-8")
+    try:
+        first_action.infer_install_at_boot()        # the hub's start moves the clock to the shared id
+        assert exporter.read_activation(profile)["measured"] is True
+    finally:
+        install_identity.forget_cache()
 
 
 def test_exporting_leaves_the_data_folder_as_it_was(tmp_path):

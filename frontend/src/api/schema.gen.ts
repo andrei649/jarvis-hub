@@ -478,7 +478,8 @@ export interface paths {
         /**
          * Onboarding Funnel
          * @description Record one activation-funnel event (`funnel.<step>.<event>`) — first-party, local
-         *     (H23.20). Unknown steps are rejected so the funnel namespace stays bounded.
+         *     (H23.20). The first-run screens send `start` when a step is opened and `complete` when
+         *     it is done; the partner export reads both (`onboarding_steps.progress`). Unknown steps are rejected so the funnel namespace stays bounded.
          */
         post: operations["onboarding_funnel_api_onboarding_funnel_post"];
         delete?: never;

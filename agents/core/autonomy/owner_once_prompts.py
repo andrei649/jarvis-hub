@@ -551,7 +551,7 @@ class OwnerOncePrompts:
                 self._wake(prompt, None)
                 return None
             if choice == 'once':   # this yes does not pass through the worker's decision
-                note_decision(self.queue.get(prompt.offer.task_id))
+                note_decision(lambda: self.queue.get(prompt.offer.task_id))
             return 'accepted' if choice == 'once' else 'rejected'
         except BaseException:
             with self._lock:

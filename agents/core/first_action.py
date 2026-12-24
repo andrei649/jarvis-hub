@@ -106,7 +106,7 @@ def store_path(path: str | Path | None = None) -> Path:
 def _read(path: Path) -> dict[str, Any] | None:
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):   # not JSON, or not even UTF-8 text
         return None
     if not isinstance(stored, Mapping) or stored.get("schema") != SCHEMA:
         return None
@@ -307,9 +307,10 @@ def _record_first_action(task: Any, path: str | Path | None, now: float | None,
 
 def note_decision(task: Any) -> None:
     """:func:`record_first_action` for the places a person's answer lands: the answer has
-    already been given, so a clock that cannot be written never fails it."""
+    already been given, so a clock that cannot be written never fails it. *task* may be a
+    function that reads the task: then a read that fails does not fail the answer either."""
     try:
-        record_first_action(task)
+        record_first_action(task() if callable(task) else task)
     except Exception:  # noqa: BLE001 - a metric, not the decision
         logger.debug("activation record skipped", exc_info=True)
 
@@ -410,8 +411,9 @@ def shareable_from(folder: str | Path, *, now: float | None = None) -> dict[str,
         own = read_id(Path(folder) / ID_FILE)
     except (OSError, ValueError):
         own = None
-    old = str((record or {}).get("install_id") or "")
-    return shareable(_state(record, now, migration_required=bool(own and old and own != old)))
+    # A profile from before the shared id keeps its own id file; its clock names both.
+    known = {str((record or {}).get(key) or "") for key in ("install_id", "previous_install_id")} - {""}
+    return shareable(_state(record, now, migration_required=bool(own and known and own not in known)))
 
 
 def activation_decision(activated: Mapping[str, Any]) -> str:
