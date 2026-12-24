@@ -81,6 +81,33 @@ it('recovers every event in order after the socket drops, with a new ticket and 
   expect(second.readyState).toBe(3);
 });
 
+it('gives a second drop its own time when only heartbeats came since the first', async () => {
+  const events: any[] = [];
+  const clock = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  const done = ask(events);
+  const first = await socket(0);
+  first.accept();                                   // the hub keeps the reply for 60 seconds
+  first.event(1, { type: 'token', text: 'one' });
+  await vi.waitFor(() => expect(events).toHaveLength(1));
+  first.drop();
+  const second = await socket(1);
+  second.accept();
+  second.tell({ method: 'wire.ping', params: { n: 1 } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  clock.mockImplementation(() => start + 120_000);  // a tool of two minutes, then two drops
+  second.drop();
+  const third = await socket(2);
+  third.drop();
+  const fourth = await socket(3);
+  expect(fourth.sent('turn.attach')[0].params.after).toBe(1);
+  fourth.accept();
+  fourth.event(2, { type: 'end', text: 'one' });
+  await done;
+  clock.mockRestore();
+  expect(events.map(event => event.type)).toEqual(['token', 'end']);
+});
+
 it('draws a long reply again from its start when the hub had to fold it', async () => {
   const events: any[] = [];
   const done = ask(events);

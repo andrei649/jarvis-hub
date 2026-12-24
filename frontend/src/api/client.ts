@@ -573,6 +573,7 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
   let accepted = false;
   let sendUncertain = false;
   let unrecoverable = false;
+  let hubSpoke = false;   // its sign of life on the connection being read
   let fromStart = !!opts.attach;
   const overWire = savedChatWire();
   let run = '';
@@ -649,7 +650,7 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
       if (!lines.length) return;
       const eventLines = lines;
       lines = [];
-      if (eventLines.every(line => line.startsWith(':'))) return;
+      if (eventLines.every(line => line.startsWith(':'))) { hubSpoke = true; return; }
       const fields = eventLines.filter(line => !line.startsWith(':'));
       if (fields.length !== 2 || !fields[0].startsWith('id:') || !fields[1].startsWith('data:'))
         throw new Error('invalid chat stream event');
@@ -787,16 +788,19 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
       accept(response);
       opts.onReconnectStateChange?.(false);
       const before = cursor;
+      hubSpoke = false;
       try { await readOrdered(response); }
       catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
       if (!complete) {
         opts.onReconnectStateChange?.(true, retryNow);
-        // A later break gets its own window only after actual progress.
-        if (cursor > before) {
+        // A later break gets its own window once this connection worked. A long tool or an open
+        // question sends no event for its whole length, so the hub's sign of life counts too.
+        if (cursor > before || hubSpoke) {
           deadline = Date.now() + windowMs;
-          backoff = 250;
           last = false;
-        } else if (!last) await waitToResume();
+        }
+        if (cursor > before) backoff = 250;
+        else if (!last) await waitToResume();
       }
     }
     if (!complete) throw Object.assign(new Error('chat stream incomplete after reconnection'),

@@ -43,11 +43,14 @@ class Relay:
 
     def __init__(self, port):
         self.target, self.links, self.losing, self.down = port, set(), False, False
+        self.last = b""   # what the hub sent most recently
 
     async def _pump(self, reader, writer, downstream):
         while data := await reader.read(65536):
-            if downstream and self.losing:
-                continue
+            if downstream:
+                self.last = data
+                if self.losing:
+                    continue
             writer.write(data)
             await writer.drain()
 
@@ -892,6 +895,38 @@ async def test_a_question_whose_answer_never_came_is_picked_up_or_said_to_be_sen
         assert not any("was not sent" in line for line in said), said
     else:
         assert re.sub(r"\s", "", "".join(drawn)) == re.sub(r"\s", "", ANSWER)
+
+
+@pytest.mark.asyncio
+async def test_a_second_drop_long_after_the_first_gets_its_own_time_although_the_turn_was_quiet(hub, monkeypatch):
+    """A long tool or an open question sends no event, only the hub's sign of life every two seconds."""
+    from agents.cli import client as terminal
+
+    monkeypatch.setattr(terminal, "STREAM_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(terminal, "STREAM_RECONNECT_SECONDS", 1.0)
+    state = hub
+    state.gate(7)
+    said, drawn = [], []
+    client = HubClient(state.relay.http, timeout=2)
+    console = _console(client, said, drawn)
+    turn = asyncio.create_task(asyncio.to_thread(
+        console._stream_turn, client, {"message": "once", "session_id": "test_session"}, "test_session", 0, TURN))
+    await asyncio.wait_for(state.reached[7].wait(), 5)
+    await asyncio.sleep(0.1)
+    state.relay.last = b""
+    state.relay.cut()
+    async with asyncio.timeout(10):                    # picked up again, and quiet past the time to give up
+        while b": ping" not in state.relay.last:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    state.relay.cut()
+    await asyncio.sleep(0.1)
+    assert not state.stopped.is_set(), said            # the hub was not told to drop the running turn
+    state.gates[7].set()
+    assert await asyncio.wait_for(turn, 15) is True
+    assert re.sub(r"\s", "", "".join(drawn)) == re.sub(r"\s", "", ANSWER), said
+    assert sum("picking up the same reply" in line for line in said) == 2, said
+    assert state.calls == 1
 
 
 @pytest.mark.asyncio

@@ -382,6 +382,9 @@ class HubClient:
                     try:
                         with response:
                             for event, number in _numbered_events(response, self.base_url, largest):
+                                if event is None:   # the hub is there: the next break gets its own window
+                                    deadline, pause = 0.0, STREAM_RETRY_SECONDS
+                                    continue
                                 folded = event.get("type") == "replay" and number > cursor
                                 if number != cursor + 1 and not folded:
                                     raise HubError(409, "the hub's stream skipped an event")
@@ -497,11 +500,13 @@ def _limit_silence(response: Any, seconds: float) -> None:
 
 def _sse_events(response: Any, base_url: str, largest: int = 0) -> Iterator[dict[str, Any]]:
     for event, _number in _numbered_events(response, base_url, largest):
-        yield event
+        if event is not None:
+            yield event
 
 
-def _numbered_events(response: Any, base_url: str, largest: int = 0) -> Iterator[tuple[dict[str, Any], int]]:
-    """Each event with its ``id:`` (0 when the stream has none)."""
+def _numbered_events(response: Any, base_url: str,
+                     largest: int = 0) -> Iterator[tuple[dict[str, Any] | None, int]]:
+    """Each event with its ``id:`` (0 when the stream has none); None for a sign of life (``: ping``)."""
     line_limit, event_limit = max(largest, STREAM_LINE_LIMIT), max(largest, STREAM_EVENT_LIMIT)
     data: list[str] = []
     size = number = 0
@@ -522,6 +527,9 @@ def _numbered_events(response: Any, base_url: str, largest: int = 0) -> Iterator
                 raise StreamTooLarge(base_url, "a streamed event was larger than the client reads; "
                                                "the stream was stopped")
             data.append(piece)
+            continue
+        if line.startswith(":"):
+            yield None, 0
             continue
         if line.startswith("id:") and line[3:].strip().isdecimal():
             number = int(line[3:].strip()[:16])

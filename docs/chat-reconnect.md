@@ -28,7 +28,7 @@ goes away, and a chat cannot move to another window while a reply is running.
 
 | What happened | What the page does |
 | --- | --- |
-| The connection drops | Shows **Reconnecting to the same reply** and how long the hub keeps it, and tries again, more slowly the longer it takes. If the hub never confirmed the question, it says that the question may not have arrived. **Reconnect now** tries at once. So does coming back online or returning to the tab. |
+| The connection drops | Shows **Reconnecting to the same reply** and how long the hub keeps it, and tries again, more slowly the longer it takes. If the hub never confirmed the question, it says that the question may not have arrived. **Reconnect now** tries at once. So does coming back online or returning to the tab. Once the page has heard from the hub again, a later drop gets the full time anew, even if the reply was silent in between. |
 | The page reloads, or you open the chat again | Reads the saved messages, then draws the running reply from its first word and follows it. Questions waiting behind it are shown too, and each reply follows in turn. |
 | You open another chat meanwhile | The hub finishes the reply, and saves it unless it is an unsaved image answer as described above. Open the first chat again to follow it. |
 | The reply finished while no page was reading | Shows the saved reply. If it could not be saved, the hub still replays it within the 30 minutes. |
@@ -76,9 +76,9 @@ two-way connection can use the [chat wire](chat-wire.md).
 
 `nerva chat` and an editor connected through `nerva acp` pick up a dropped
 connection by themselves. The terminal says that the connection dropped and
-goes on with the same reply; it prints nothing twice. Both keep trying for up
-to 5 minutes, also while the hub is unreachable. After that, or if the hub
-restarted, they say that the reply stopped. **Stop** in the editor and `Ctrl+C`
+goes on with the same reply; it prints nothing twice. After each drop both keep
+trying for up to 5 minutes, also while the hub is unreachable. After that, or if
+the hub restarted, they say that the reply stopped. **Stop** in the editor and `Ctrl+C`
 in the terminal still end the turn on the hub at once. If the terminal is
 killed instead, the hub goes on with the reply for the time described above.
 
