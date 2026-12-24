@@ -287,7 +287,11 @@ polls `/healthz`, `/readyz`, `/api/metrics/north-star`, `/api/metrics/kernel`, `
 `/api/security/audit/verify`, `/api/resilience`, `/api/metrics/capabilities` on an interval, records
 process RSS, SQLite+WAL sizes under the data dir and redacted log-error signatures, and writes
 `<date>-soak-samples.jsonl` plus `<date>-soak-report.md` into `docs/research/` (override with
-`--output-dir`). `--pid` is **required**.
+`--output-dir`). A second run on the same day adds its time to the names and starts its own window.
+Without `--pid` the leak check stays ungraded. For the decision to turn the Action Kernel on by
+default, start the server with `JARVIS_ACTION_KERNEL=1` and `JARVIS_UNIFIED_ACTION_API=1` and add
+`--require-kernel`: the window then fails if either switch is ever off or an action goes around the
+kernel. In `soak.yml` the `kernel` input does both.
 
 ```
 python scripts/soak_report.py --base-url http://127.0.0.1:8080 \

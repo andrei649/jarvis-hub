@@ -295,6 +295,62 @@ def test_evaluate_fails_each_threshold_independently(overrides, expected_check):
     assert verdict["failed"] == [expected_check]
 
 
+def _kernel_samples(**last):
+    """Twenty clean samples with both switches on; *last* changes the final one."""
+    samples = [_sample(uptime=i * 60, rss=100_000_000, db_total=1_000, wal=1_000, at=f"t{i}") for i in range(20)]
+    for sample in samples:
+        sample["kernel"]["body"] = {"enabled": True, "unified_action_api": True, "ungoverned_actions": 0}
+    samples[-1]["kernel"]["body"].update(last)
+    return soak.summarize(samples)
+
+
+def test_a_soak_for_the_kernel_decision_passes_only_with_both_switches_on_throughout():
+    assert soak.evaluate(_kernel_samples(), require_kernel=True)["verdict"] == soak.PASS
+    for last, failed in (({"enabled": False}, ["kernel_switches"]),
+                         ({"unified_action_api": False}, ["kernel_switches"]),
+                         ({"unified_action_api": None}, ["kernel_switches"]),   # a hub that does not report it
+                         ({"ungoverned_actions": 2}, ["ungoverned_actions"]),
+                         ({"ungoverned_actions": None}, ["ungoverned_actions"])):
+        summary = _kernel_samples(**last)
+        verdict = soak.evaluate(summary, require_kernel=True)
+        assert (verdict["verdict"], verdict["failed"]) == (soak.FAIL, failed), last
+        # The weekly soak does not ask, so it does not change.
+        assert soak.evaluate(summary)["verdict"] == soak.PASS
+    assert soak.evaluate(soak.summarize([]), require_kernel=True)["verdict"] == soak.FAIL
+    # The count starts again with the process: the highest sample decides, not the last.
+    samples = [{"kernel": {"status": 200, "body": {"ungoverned_actions": count}}} for count in (0, 3, 0)]
+    assert soak.summarize(samples)["kernel_rail"]["most_ungoverned"] == 3
+
+
+def test_a_second_run_on_one_day_neither_counts_nor_replaces_the_first(tmp_path, monkeypatch, capsys):
+    bodies = {path: {} for path in soak._ENDPOINTS.values()}
+    bodies["/api/metrics/kernel"] = {"enabled": False}
+    monkeypatch.setattr(soak, "http_fetcher", lambda *args, **kwargs: _fetch_factory(bodies))
+    run = ["--duration", "0.2", "--interval", "0.1", "--output-dir", str(tmp_path), "--data-dir", str(tmp_path / "none")]
+    assert soak.main(run) == 0
+    first = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    bodies["/api/metrics/kernel"] = {"enabled": True}
+    assert soak.main(run) == 0
+    assert soak.main([*run, "--require-kernel", "--fail-on-verdict"]) == 1
+    for name, content in first.items():
+        assert (tmp_path / name).read_bytes() == content
+    verdicts = sorted(tmp_path.glob("*-soak-verdict.json"))
+    assert len(first) == 3 and len(verdicts) == 3
+    for verdict in verdicts:
+        samples = soak.load_samples(Path(str(verdict).replace("verdict.json", "samples.jsonl")))
+        assert json.loads(verdict.read_text(encoding="utf-8"))["samples"] == len(samples) <= 4
+        assert len({sample["kernel"]["body"]["enabled"] for sample in samples}) == 1
+    assert "kernel_switches" in capsys.readouterr().out
+
+
+def test_the_workflow_turns_both_switches_on_only_when_asked():
+    workflow = (REPO / ".github" / "workflows" / "soak.yml").read_text(encoding="utf-8")
+    start = workflow.split("- name: Start server")[1].split("- name: Run soak")
+    assert "JARVIS_ACTION_KERNEL=1 JARVIS_UNIFIED_ACTION_API=1" in start[0].split('if [ -n "$SOAK_KERNEL" ]')[1]
+    assert "${SOAK_KERNEL:+--require-kernel}" in start[1]
+    assert workflow.count("JARVIS_ACTION_KERNEL") == 1
+
+
 def test_evaluate_never_passes_without_evidence():
     # A missing RSS series is not a pass — it is an ungraded check.
     verdict = soak.evaluate(_clean_summary(memory={}))

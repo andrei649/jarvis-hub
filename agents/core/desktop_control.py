@@ -33,15 +33,8 @@ from collections.abc import Callable
 from typing import Any
 
 from agents.core.desktop_operator import GovernedDesktop
-from agents.core.kernel import (
-    Action,
-    Budget,
-    Capability,
-    Decision,
-    Verdict,
-    authorize,
-    kernel_enabled,
-)
+from agents.core.kernel import Action, Decision, Verdict, kernel_enabled
+from agents.core.kernel.metrics import KERNEL_METRICS
 
 # Canonical launchable apps → display metadata only. The host resolves the key to a vetted
 # launcher; the pack never stores or emits a binary path (that is the arbitrary-exec seam).
@@ -192,11 +185,15 @@ def _emit_audit_event(audit: Any, event: str, payload: dict[str, Any], *, actor:
 class DesktopControl:
     """Allowlist planner composed with the H15.3 governed executor and Action Kernel.
 
-    ``run`` rechecks each admitted plan against the bound ``ActionKernel`` (when provided
-    or when ``JARVIS_ACTION_KERNEL`` is enabled), forwards permitted steps to
-    ``GovernedDesktop`` (approval + injection guard), and emits structured audit entries
+    ``run`` rechecks each admitted plan against the bound ``ActionKernel``, forwards
+    permitted steps to ``GovernedDesktop`` (approval + injection guard), and emits structured
+    audit entries
     for refused, kernel-denied, blocked, and executed steps; refused plans are dropped
     before they reach the desktop. Offline by default (``NullDesktopDriver``).
+
+    The kernel decides with the hub's own policy, which this class cannot supply: whoever
+    builds it while ``JARVIS_ACTION_KERNEL`` is on passes ``kernel``. Without one every step
+    is denied as ``kernel_not_bound``.
     """
 
     def __init__(
@@ -217,33 +214,22 @@ class DesktopControl:
         return allowlist()
 
     def _authorize_plan(self, planned: dict) -> Decision | None:
-        if self._kernel is not None:
-            step = planned["step"]
-            act = Action(
-                kind="desktop.control",
-                agent=self._agent,
-                title=str(planned.get("label") or step["action"]),
-                payload={
-                    "action": step["action"],
-                    "args": dict(step.get("args") or {}),
-                    "mutating": bool(planned.get("mutating", True)),
-                },
-            )
-            return self._kernel(act)
-        if kernel_enabled():
-            step = planned["step"]
-            act = Action(
-                kind="desktop.control",
-                agent=self._agent,
-                title=str(planned.get("label") or step["action"]),
-                payload={
-                    "action": step["action"],
-                    "args": dict(step.get("args") or {}),
-                    "mutating": bool(planned.get("mutating", True)),
-                },
-            )
-            return authorize(act, Capability(), Budget(), audit=self._audit)
-        return None
+        if self._kernel is None:
+            if not kernel_enabled():
+                return None
+            KERNEL_METRICS.record("desktop.control", "deny", "kernel_not_bound")
+            return Decision(Verdict.DENY, reason="kernel_not_bound")
+        step = planned["step"]
+        return self._kernel(Action(
+            kind="desktop.control",
+            agent=self._agent,
+            title=str(planned.get("label") or step["action"]),
+            payload={
+                "action": step["action"],
+                "args": dict(step.get("args") or {}),
+                "mutating": bool(planned.get("mutating", True)),
+            },
+        ))
 
     async def run(self, plans: list[dict], *, approver=None, screenshot_text: str = "") -> dict:
         """Execute the *admitted* plans through the Action Kernel and governed desktop.

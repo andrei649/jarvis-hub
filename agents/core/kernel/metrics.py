@@ -20,7 +20,7 @@ if __name__ != "agents.core.kernel.metrics":
 import threading
 from collections import deque
 
-from .flags import kernel_enabled
+from .flags import kernel_enabled, unified_action_api_enabled
 
 _VERDICTS = ("grant", "deny", "queue")
 _MAX_DENIALS = 200
@@ -67,11 +67,13 @@ class KernelMetrics:
         tally sits at zero regardless. ``enabled`` lets a reader tell "nothing ran" apart
         from "the kernel was never mediating anything", and ``ungoverned_actions`` is the
         single scalar the owner-host proof checks, not a dict a tester has to sum by hand.
+        ``unified_action_api`` is the second switch the decision to change the default asks for.
         """
         with self._lock:
             total = sum(self._totals.values())
             return {
                 "enabled": kernel_enabled(),
+                "unified_action_api": unified_action_api_enabled(),
                 "total": total,
                 "by_verdict": dict(self._totals),
                 "by_kind": {k: dict(v) for k, v in sorted(self._by_kind.items())},

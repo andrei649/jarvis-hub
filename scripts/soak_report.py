@@ -278,7 +278,14 @@ def summarize(samples: list[dict]) -> dict:
     audit_failures: list[str] = []
     breakers: Counter[str] = Counter()
     errors: Counter[str] = Counter()
+    switches_on = 0
+    ungoverned: list[int] = []
     for sample in samples:
+        kernel = _body(sample, "kernel")
+        switches_on += kernel.get("enabled") is True and kernel.get("unified_action_api") is True
+        if type(kernel.get("ungoverned_actions")) is int:
+            ungoverned.append(kernel["ungoverned_actions"])
+
         north = _body(sample, "north_star")
         sample_breaches = north.get("guardrail_breaches", [])
         if isinstance(sample_breaches, dict):
@@ -342,6 +349,11 @@ def summarize(samples: list[dict]) -> dict:
         },
         "north_star": _body(samples[-1], "north_star"),
         "kernel": _body(samples[-1], "kernel"),
+        "kernel_rail": {
+            "samples_with_both_switches_on": switches_on,
+            "samples_with_a_count": len(ungoverned),
+            "most_ungoverned": max(ungoverned, default=None),
+        },
         "queue": _body(samples[-1], "queue"),
         "audit": {"failures": audit_failures, "last": _body(samples[-1], "audit")},
         "circuit_breakers_non_closed": dict(breakers),
@@ -355,12 +367,17 @@ def evaluate(
     *,
     thresholds: dict[str, float] | None = None,
     complete: bool = True,
+    require_kernel: bool = False,
 ) -> dict:
     """Grade a soak summary against the A2 bar.
 
     Returns ``PASS`` only when every check has evidence and every check clears.
     A check with no evidence (no RSS series because ``--pid`` was not supplied, say)
     is ``None`` and downgrades the window to ``INCONCLUSIVE`` — never to a quiet pass.
+
+    ``require_kernel`` grades a window meant for making the Action Kernel the default
+    (docs/decisions/2026-09-01-action-kernel-default-rail.md): both of its switches on at
+    every sample, and no action that went around it.
     """
     limits = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     samples = int(summary.get("samples", 0) or 0)
@@ -429,6 +446,23 @@ def evaluate(
         if breakers
         else "no breaker left its closed state",
     )
+
+    if require_kernel:
+        rail = summary.get("kernel_rail", {})
+        on, counted = (int(rail.get(key, 0) or 0) for key in
+                       ("samples_with_both_switches_on", "samples_with_a_count"))
+        add(
+            "kernel_switches",
+            samples > 0 and on == samples,
+            f"JARVIS_ACTION_KERNEL and JARVIS_UNIFIED_ACTION_API were both on in {on}/{samples} samples",
+        )
+        most = rail.get("most_ungoverned")
+        add(
+            "ungoverned_actions",
+            False if most else samples > 0 and counted == samples,
+            f"at most {most} action(s) went around the kernel (allowed 0); "
+            f"{counted}/{samples} samples carry the count",
+        )
 
     first_rss, growth = memory.get("first_rss"), memory.get("growth_bytes")
     if (
@@ -604,7 +638,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Exit {_VERDICT_EXIT[FAIL]} on {FAIL} and {_VERDICT_EXIT[INCONCLUSIVE]} on "
         f"{INCONCLUSIVE}, so an unattended runner can gate on the soak.",
     )
+    parser.add_argument(
+        "--require-kernel",
+        action="store_true",
+        help="Fail unless every sample reports JARVIS_ACTION_KERNEL and JARVIS_UNIFIED_ACTION_API "
+        "on and no ungoverned action: the soak that the default flip needs.",
+    )
     return parser
+
+
+def run_paths(output_dir: Path, started: datetime) -> tuple[Path, Path, Path]:
+    """This run's own samples, report and verdict. The day names them; a later run on the
+    same day adds its time, so no window counts, or replaces, another run's evidence."""
+    for stem in (f"{started:%Y-%m-%d}", f"{started:%Y-%m-%dT%H%M%S}", f"{started:%Y-%m-%dT%H%M%S.%f}"):
+        paths = tuple(output_dir / f"{stem}-soak-{name}" for name in
+                      ("samples.jsonl", "report.md", "verdict.json"))
+        if not any(path.exists() for path in paths):
+            break
+    return paths
 
 
 def main(argv: list[str]) -> int:
@@ -616,10 +667,7 @@ def main(argv: list[str]) -> int:
     if interval <= 0 or duration <= 0:
         parser.error("duration and interval must be positive")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    day = datetime.now(UTC).date().isoformat()
-    sample_path = args.output_dir / f"{day}-soak-samples.jsonl"
-    report_path = args.output_dir / f"{day}-soak-report.md"
-    verdict_path = args.output_dir / f"{day}-soak-verdict.json"
+    sample_path, report_path, verdict_path = run_paths(args.output_dir, datetime.now(UTC))
     fetch = http_fetcher(args.base_url, admin_token=args.admin_token)
     started = time.monotonic()
     interrupted = False
@@ -650,7 +698,7 @@ def main(argv: list[str]) -> int:
     summary = summarize(samples)
     partial = interrupted or (time.monotonic() - started < duration)
     generated_at = datetime.now(UTC).isoformat(timespec="seconds")
-    verdict = evaluate(summary, complete=not partial)
+    verdict = evaluate(summary, complete=not partial, require_kernel=args.require_kernel)
     report = render_report(
         summary,
         generated_at=generated_at,

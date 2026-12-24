@@ -27,6 +27,10 @@ on:
         description: "Runner label — use a self-hosted label for the full 72h window"
         type: string
         default: "ubuntu-latest"
+      kernel:
+        description: "Run with the Action Kernel and the unified Action API on, and fail if either is ever off"
+        type: boolean
+        default: false
   schedule:
     # Sundays 01:00 UTC — the weekly canary, not the release window.
     - cron: "0 1 * * 0"
@@ -46,6 +50,7 @@ jobs:
     env:
       SOAK_DURATION: ${{ inputs.duration || '90m' }}
       SOAK_INTERVAL: ${{ inputs.interval || '2m' }}
+      SOAK_KERNEL: ${{ inputs.kernel && '1' || '' }}
       JARVIS_ADMIN_TOKEN: ${{ secrets.JARVIS_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -63,6 +68,9 @@ jobs:
       - name: Start server
         run: |
           mkdir -p soak-out
+          if [ -n "$SOAK_KERNEL" ]; then
+            export JARVIS_ACTION_KERNEL=1 JARVIS_UNIFIED_ACTION_API=1
+          fi
           python -m uvicorn agents.web:app --host 127.0.0.1 --port 8080 > soak-out/server.log 2>&1 &
           echo "SOAK_PID=$!" >> "$GITHUB_ENV"
           for _ in $(seq 1 60); do
@@ -87,6 +95,7 @@ jobs:
             --pid "$SOAK_PID" \
             --log soak-out/server.log \
             --output-dir soak-out \
+            ${SOAK_KERNEL:+--require-kernel} \
             --fail-on-verdict
 
       - name: Stop server
