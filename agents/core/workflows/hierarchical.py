@@ -117,6 +117,6 @@ class HierarchicalManager:
             "manager": self.manager_agent,
             "members": results,
             "final": final,
-            "ok": all(r["ok"] for r in results) and final != _HUB_FULL,
+            "ok": all(r["ok"] for r in results) and not (final or "").startswith("[error:"),
             "redistributed": [r["id"] for r in results if r["redistributed"]],
         }

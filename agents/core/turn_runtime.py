@@ -38,6 +38,7 @@ import asyncio
 import contextvars
 import logging
 import math
+import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -424,10 +425,19 @@ def nothing_sent(reply: Any) -> bool:
     return isinstance(reply, str) and reply.startswith(NOTHING_SENT_PREFIX)
 
 
+#: What the hub writes for an agent whose call raised or ran out of time.
+_AGENT_FAILED = re.compile(r"\[[a-z][a-z0-9_-]{0,63} (?:error: |timeout[]:])")
+
+
 def not_answered(reply: Any) -> bool:
     """Whether *reply* says that the turn never ran (the hub was full, or refused it:
-    :func:`nothing_sent`) or was ended."""
-    return isinstance(reply, str) and (reply in (TURN_CAPACITY_REPLY, TURN_STALLED_REPLY) or nothing_sent(reply))
+    :func:`nothing_sent`), was ended, or got no answer from its model (H277): for a caller that
+    would take the text for a result."""
+    from .channels.outbound_safety import EMPTY_TURN_REPLY
+    from .llm.base import is_backend_failure_reply
+
+    return isinstance(reply, str) and (reply in (TURN_CAPACITY_REPLY, TURN_STALLED_REPLY, EMPTY_TURN_REPLY)
+                                       or is_backend_failure_reply(reply) or _AGENT_FAILED.match(reply) is not None)
 
 
 def stale_after(orch: Any) -> float | None:

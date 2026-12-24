@@ -54,8 +54,8 @@ class TurnIncomplete(Exception):
 
 
 class NoModel(Exception):
-    """No model could answer: none is loaded, or (H260) the hub refused the one set for the
-    turn or the agent it names, and the exception carries the hub's reason."""
+    """No model could answer: none is loaded, its call failed (H277), or (H260) the hub refused the
+    one set for the turn or the agent it names, and the exception carries the hub's reason."""
 
 
 @dataclass(frozen=True)
@@ -130,8 +130,10 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         bind_action_origin,
         reset_action_origin,
     )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY
     from agents.core.commands import Principal
     from agents.core.kernel.unattended import through_door
+    from agents.core.llm.base import is_backend_failure_reply
     from agents.core.observability.tool_events import turn_listener
     from agents.core.orchestrator import (
         NO_MODEL_REPLY,
@@ -141,7 +143,12 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
     )
     from agents.core.session_access import through
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
-    from agents.core.turn_runtime import TURN_CAPACITY_REPLY, nothing_sent, refusal_reply
+    from agents.core.turn_runtime import (
+        TURN_CAPACITY_REPLY,
+        not_answered,
+        nothing_sent,
+        refusal_reply,
+    )
     from agents.core.turn_usage import turn_usage_scope
 
     speaker = speaker_for(key)
@@ -190,8 +197,16 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         raise NoModel()
     if nothing_sent(reply):
         raise NoModel(reply)
-    if not isinstance(reply, str) or not reply.strip():
-        raise TurnIncomplete("empty_reply")
+    failed: Exception | None = None
+    if not isinstance(reply, str) or not reply.strip() or reply == EMPTY_TURN_REPLY:
+        failed = TurnIncomplete("empty_reply")
+    elif is_backend_failure_reply(reply):
+        failed = NoModel(final_text(reply))
+    elif not_answered(reply):
+        failed = TurnIncomplete("turn_failed")
+    if failed is not None:
+        failed.approvals = approvals      # what the turn queued before its model failed still waits
+        raise failed
     # This is the authoritative model answer for every OpenAI protocol shape and
     # every stored response. Keep client inputs and protocol metadata untouched.
     return TurnOutcome(text=final_text(reply), approvals=approvals, usage=usage)

@@ -111,6 +111,58 @@ async def test_a_channel_and_the_web_say_the_same_of_a_blank_answer(chat):
     assert web["said"] == reply == outbound_safety.EMPTY_TURN_REPLY
 
 
+# ── the callers that take a turn's reply for a result ───────────────────────────────
+
+@pytest.mark.parametrize("outcome", OUTCOMES)
+async def test_no_caller_of_a_turn_takes_a_failed_model_for_its_result(chat, monkeypatch, tmp_path, outcome):
+    """A note, a workflow, a crew, a comparison, an MCP client and a program with an API key."""
+    from agents.core.notes import NotesStore
+    from agents.core.openai_api import policy
+    from agents.core.openai_api.store import OpenAIApiStore, set_store
+    from agents.core.workflows.engine import WorkflowEngine
+    from agents.core.workflows.pipeline import Pipeline, WorkflowStep
+
+    monkeypatch.setattr(chat.orch, "notes", NotesStore(tmp_path / "notes.json"))
+    chat.orch.notes.set(chat.orch.session_id, "Three chairs, not four.")
+    settings_db.put_category("openai_api", {"enabled": True})
+    store = OpenAIApiStore(tmp_path / "openai_api.db")
+    set_store(store)
+    policy.GATE.reset()
+    key, _ = store.issue("client", owner=True)
+    chat.answers["lm-studio"], words = OUTCOMES[outcome]
+    steps = [WorkflowStep("first", "ultron", "{_input}"), WorkflowStep("second", "", "After: {first}", ["first"])]
+    transport = httpx.ASGITransport(app=chat.web.app, client=("127.0.0.1", 5000))
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
+                                     headers={"X-Admin-Token": "owner-value"}) as http:
+            note = await http.post("/api/notes/rewrite", json={"save": True})
+            crew = (await http.post("/api/workflows/hierarchical", json={
+                "goal": "Count.", "max_retries": 0, "crew": [{"agent": "ultron", "prompt": "{_goal}"}]})).json()
+            arena = await http.post("/api/arena/run", json={"query": "Count.", "agents": ["ultron", "frigga"]})
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
+                                     headers={"Authorization": f"Bearer {key}"}) as program:
+            asked = {"model": "nerva/ultron", "messages": [{"role": "user", "content": "Count."}]}
+            whole = await program.post("/v1/chat/completions", json=asked)
+            stream = await program.post("/v1/chat/completions", json={**asked, "stream": True})
+        flow = await WorkflowEngine(chat.orch).run(Pipeline("p", "p", "", steps), "Count.")
+        tool = await chat.web._build_mcp_server().call_tool("ask_ultron", {"text": "Count."})
+    finally:
+        set_store(None)
+        policy.GATE.reset()
+
+    assert note.status_code == 503 and words in note.json()["error"]
+    assert chat.orch.notes.get(chat.orch.session_id) == "Three chairs, not four.", "the note is the owner's"
+    assert flow["_ok"] is False and flow["_errors"] == ["first"] and words in flow["first"]
+    assert crew["ok"] is False and crew["members"][0]["ok"] is False and words in crew["members"][0]["output"]
+    assert all(row["response"].startswith("[error:") for row in arena.json()["match"]["entries"])
+    assert tool["isError"] is True
+    assert whole.status_code in (502, 503) and "choices" not in whole.json()
+    assert '"error"' in stream.text and words not in "".join(
+        choice["delta"].get("content") or "" for line in stream.text.split("\n\n") if line.startswith("data: {")
+        for choice in json.loads(line[6:]).get("choices", []))
+    assert {row.provider for row in chat.sent if row.model in ("first", "deep-one")} == {"lm-studio"}
+
+
 # ── one role down, the others up ────────────────────────────────────────────────────
 
 class _Others:

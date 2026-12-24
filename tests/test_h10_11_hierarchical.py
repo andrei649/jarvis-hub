@@ -87,6 +87,16 @@ async def test_exhausted_retries_marks_not_ok():
 
 
 @pytest.mark.asyncio
+async def test_a_crew_whose_summary_got_no_answer_is_not_ok():
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY
+
+    orch = _Orch({"researcher": "facts", "writer": "draft", "jarvis": EMPTY_TURN_REPLY})
+    out = await HierarchicalManager(orch).run("g", CREW)
+    assert [m["ok"] for m in out["members"]] == [True, True]
+    assert out["ok"] is False and out["final"].startswith("[error:")
+
+
+@pytest.mark.asyncio
 async def test_agent_exception_detail_is_not_returned_to_client():
     secret = "database password leaked from C:\\private\\settings.ini"
 
