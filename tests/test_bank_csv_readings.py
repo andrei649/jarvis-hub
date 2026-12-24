@@ -91,6 +91,19 @@ READABLE = {
     "a section for each currency": (
         "Cont RON\nData;Descriere;Suma\n2026-12-01;A;-5,00\n2026-12-02;Z;9,00\n\nCont EUR\nData;Descriere;Suma\n2026-12-01;Hotel;-500,00\n",
         [("12-01", -5.0, "RON"), ("12-02", 9.0, "RON"), ("12-01", -500.0, "EUR")]),
+    "a description on several lines, with the amount in euros of a payment in lei": (
+        "Cont RO49AAAA1B31007593840000 RON\nData;;Detalii tranzactie;;Debit;Credit\n01 decembrie 2026;;Cumparare POS;;254,50;\n"
+        ";;Suma: 50,00 EUR;;;\n;;Terminal: HOTEL;;;\n02 decembrie 2026;;Incasare;;;1.000,00\n;;Ordonator: X;;;\n"
+        "03 decembrie 2026;;Cumparare POS;;60,00;\n",
+        [("12-01", -254.5, "RON"), ("12-02", 1000.0, "RON"), ("12-03", -60.0, "RON")]),
+    "a line that may be a section or the rest of a description leaves the currency open": (
+        "Cont RON\nDescriere;Data;Suma\nHotel;2026-12-01;-254,50\nSuma 50,00 EUR;;\nSal;2026-12-02;1.000,00\n",
+        [("12-01", -254.5, "RON"), ("12-02", 1000.0, "")]),
+    "a rate above the header is not the currency": (
+        "Curs BNR EUR\nLimita card;1.000 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "")]),
+    "an amount in the currency of the account beside it": (
+        "Data;Suma;Moneda;Suma in lei\n2026-12-01;-100,00;EUR;-509,00\n2026-12-02;-45,90;RON;-45,90\n",
+        [("12-01", -100.0, "EUR"), ("12-02", -45.9, "RON")]),
     "the day a card expires is not the day of the payment": (
         "Descriere;Data expirarii card;Data operatiune;Suma\nLidl;01.12.2029;2026-12-01;-45,90\nX;01.12.2029;2026-12-13;-1,00\n",
         [("12-01", -45.9, ""), ("12-13", -1.0, "")]),
@@ -142,10 +155,19 @@ REFUSED = {
     "Data;Suma\n2026-12-01;-45,90\n02.12.2026;-9,00\n": 'the "Data" column has dates written in more than one way',
     "Data;Suma\n2026-12-01;-45,90\n32 foo;-9,00\n2026-12-03;-9,00\n": 'line 3: the "Data" column does not hold a date',
     "Data;Debit;Credit\n2026-12-01;45,90;\n2026-12-02;-10,00;\n2026-12-03;5,00;\n": 'the "Debit" column has amounts with a minus',
-    "Data;Suma;Moneda;Valuta\n2026-12-01;-45,90;RON;EUR\n": 'the "Moneda" column and the "Valuta" column name different currencies',
+    "Data;Suma;Moneda;Valuta\n2026-12-01;-45,90;RON;EUR\n": 'the "Moneda" column and the "Valuta" column do not name the same currency',
     "Data;Suma (EUR);Moneda\n2026-12-01;-45,90;RON\n":
         'the column name in the "Suma (EUR)" column says EUR and another place says RON',
     "Data;Suma;Sens\n2026-12-01;45,90;Debit\n2026-12-02;9,00;\n": 'the "Sens" column is empty on line 3',
+    # 509 lei for a payment of 100 euros are not 509 euros
+    "Data;Suma;Suma valuta;Valuta\n2026-12-01;-509,00;-100,00;EUR\n2026-12-02;1.000,00;1.000,00;RON\n":
+        'the "Valuta" column may be the currency of the "Suma valuta" column and not of the "Suma" column',
+    "Data;Debit;Credit;Suma valuta;Valuta\n2026-12-01;509,00;;100,00;EUR\n2026-12-02;;1.018,00;200,00;EUR\n":
+        'may be the currency of the "Suma valuta" column and not of the "Debit" column',
+    "Date,Amount,Local amount,Local currency\n2026-12-01,-509.00,-100.00,EUR\n":
+        'may be the currency of the "Local amount" column and not of the "Amount" column',
+    "Data;Suma;Zorb;Moneda\n2026-12-01;-509,00;-100,00;EUR\n2026-12-02;1.000,00;1.000,00;RON\n":
+        'may be the currency of the "Zorb" column and not of the "Suma" column',
     # a closing line under a word that is on no list
     "Datum;Text;Betrag\n01.12.2026;A;-45,90\n02.12.2026;B;-4,10\n03.12.2026;C;-1,00\n31.12.2026;Zwischensumme;-51,00\n":
         "line 5 holds the sum of all the other lines",
@@ -176,6 +198,8 @@ BALANCES_REFUSED = {
     "Cont;Sold curent;Sold disponibil\nA1;5,00;15,00\n":
         'can be read two ways, by the "Sold curent" column or by the "Sold disponibil" column, and they give different amounts',
     "Cont;Sold;D/C;Semn sold\nA1;1.250,00;C;-\n": 'can be read two ways, by the "Sold" column with the sign from the "D/C" column',
+    "Cont;Sold;Sold valuta;Valuta\nA1;509,00;100,00;EUR\nA2;5,00;5,00;RON\n":
+        'the "Valuta" column may be the currency of the "Sold valuta" column and not of the "Sold" column',
     "Cont;Sold\nA1;5,00\nA2;7,00\nSumme;12,00\n": "line 4 holds the sum of the other accounts",
     "Konto;Saldo\nA1;5,00\n": 'has no line with the column names "account" and "balance"; give its columns these names',
 }

@@ -144,6 +144,9 @@ _CURRENCY_CODES = """
     TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XAG XAU XCD XOF XPF YER ZAR ZMW
     BTC ETH LTC XRP SOL ADA DOGE USDC USDT"""
 _CURRENCIES = frozenset(_CURRENCY_CODES.split())
+_CURRENCY_WORDS = frozenset({"moneda", "valuta", "currency", "wahrung"})
+#: A line with one of these names a currency that need not be the one of the account.
+_RATE_OR_LIMIT = frozenset({"curs", "cursul", "rate", "kurs", "exchange", "schimb", "limit", "limita"})
 
 #: A closing line of an export is made of these words, digits and a currency, nothing else:
 #: "Total 2 tranzacții", "Sold final la 31.12.2026", but not "Total Energies" or "Total economii".
@@ -533,8 +536,8 @@ def _currency_column(name: str, header: list[str], rows: list, skip: set[int]) -
     for at in found[1:]:
         for line, cells in rows:
             if _currency(cells[at], name, line, header[at]) != _currency(cells[found[0]], name, line, header[found[0]]):
-                raise BankFileError(f"{name}, line {line}: the {_named(header, found[0])} and the {_named(header, at)} name "
-                                    "different currencies; export the file with only the currency of the amounts")
+                raise BankFileError(f"{name}, line {line}: the {_named(header, found[0])} and the {_named(header, at)} do not "
+                                    "name the same currency; export the file with only the currency of the amounts")
     return found[0] if found else None
 
 
@@ -560,12 +563,32 @@ def _currency_at(name: str, line: int, header: list[str], cells: list[str], at: 
     return stated
 
 
+def _whose_currency(name: str, header: list[str], currency_at: int | None, used: list[int], amounts: list, others: dict) -> None:
+    """Refuse a file whose currency column may be about another column of amounts than the *used*
+    ones (``Suma;Suma valuta;Valuta``), because 509 lei would be shown as 509 euros. *others* holds
+    the values of the columns that are not used, and *amounts* has ``(amount, currency)`` for each line."""
+    if currency_at is None:
+        return
+    named = set(fold(header[currency_at]).split()) - {w for at in used for w in fold(header[at]).split()} - {"de", "in", "of", "the"}
+    for at, values in others.items():
+        same = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) < 0.005}
+        differ = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) >= 0.005}
+        nearer = abs(at - currency_at) < min(abs(c - currency_at) for c in used)
+        if differ and not currency_of(header[at]) and (
+                named & set(fold(header[at]).split()) or nearer and same and not same & differ):
+            raise BankFileError(f"{name}: the {_named(header, currency_at)} may be the currency of the {_named(header, at)} and not "
+                                f"of the {_named(header, used[0])}; export the file with only one of these amounts and its currency")
+
+
 def _stated_above(lines: list[list[str]]) -> str:
     """The one currency that lines of text state (``Moneda cont;EUR``, ``Extras de cont -
     EUR``), "" when there is none or more than one."""
     sure, likely = set(), set()
     for cells in lines:
-        about = set(fold(" ".join(cells)).split()) & {"moneda", "valuta", "currency", "wahrung"}
+        words = set(fold(" ".join(cells)).split())
+        if words & _RATE_OR_LIMIT:
+            continue
+        about = words & _CURRENCY_WORDS
         for cell in (re.sub(r"\blei\b", "LEI", cell) for cell in cells):
             found = set(_CODE_RE.findall(cell.upper() if about else cell))
             if about:
@@ -1347,6 +1370,17 @@ def _nothing_in(header: list[str], numbers: list[int], cells: list[str], called:
     return when is None and not (out or into or amount) and any(known)
 
 
+def _section_currency(cells: list[str], caption: bool, stated: str) -> str:
+    """The currency of the lines after a line of text. A *caption* stands where the days are.
+    Text in another place is mostly the rest of a payment's description (``Suma: 50,00 EUR``); one
+    that could still be a caption leaves the currency not stated."""
+    code = _stated_above([cells])
+    if not code or caption:
+        return code or stated
+    may_be = cells[0].strip() or set(fold(" ".join(cells)).split()) & (_ACCOUNT_WORDS | _CURRENCY_WORDS)
+    return "" if may_be and code != stated else stated
+
+
 def _kept_lines(table: _Table, days: _Days, numbers: list[int], status_in: list[int]) -> tuple[list[dict], dict, bool]:
     """The transactions, how many other lines there are of each kind, and whether a payment
     that did not go through is among those."""
@@ -1364,7 +1398,7 @@ def _kept_lines(table: _Table, days: _Days, numbers: list[int], status_in: list[
             continue
         filled = any(not _blank(cells[at]) for at in numbers)
         if when is None and not filled:
-            stated = _stated_above([cells]) or stated       # the caption of the lines after it
+            stated = _section_currency(cells, bool(written), stated)
             left_out += 1
             continue
         if _nothing_in(table.header, numbers, cells, called, when):
@@ -1439,6 +1473,9 @@ def read_transactions(raw_path: object) -> tuple[list[dict], list[str]]:
         at = next((at for at in chosen.columns if at in numbers and payments.values[at][r["at"]]), chosen.columns[0])
         r["currency"] = _currency_at(name, r["line"], header, r["cells"], at, currency_at) or r["stated"]
         r["category"] = (label(r["cells"][category_at]).lower() if category_at is not None else "") or "other"
+    _whose_currency(name, header, currency_at, [at for at in chosen.columns if at in numbers],
+                    list(zip(chosen.values, (r["currency"] for r in kept), strict=True)),
+                    {at: payments.values[at] for at in payments.maybe if at not in {*chosen.columns, *follow.balances, follow.fee}})
     notes += unstated_currency(kept)
     undated = sum(t["date"] is None for t in kept)
     if undated:
@@ -1554,6 +1591,9 @@ def read_balances(raw_path: object) -> tuple[list[dict], list[str]]:
                                 "a balances file has one line per account")
         seen.add((account, currency))
         accounts.append({"account": account, "balance": balance, "currency": currency})
+    _whose_currency(name, header, currency_at, [chosen.columns[0]], [(a["balance"], a["currency"]) for a in accounts], {
+        at: [_plain(cells[at], decimal_convention(c[at] for _, c in rows) or ",") for _, cells in rows]
+        for at in _numbers(header, rows, taken) if not set(fold(header[at]).split()) & _NOT_AMOUNT})
     _account_totals(accounts, [line for line, _ in rows], name)
     notes = unstated_currency(accounts)
     if len(table.rows) > len(rows):
