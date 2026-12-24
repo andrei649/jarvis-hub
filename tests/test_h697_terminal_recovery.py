@@ -21,9 +21,10 @@ import pytest
 
 from agents import web
 from agents.cli import repl
-from agents.cli.client import HubClient
+from agents.cli.client import HubClient, HubError
 from agents.cli.nerva import Context
 from tests.test_h177_reconnect_replay import hub  # noqa: F401  (a fixture)
+from tests.test_h224_terminal_interaction import _repl
 
 ADMIN = {"X-Admin-Token": "h697-admin"}
 
@@ -140,3 +141,45 @@ async def test_a_waiting_question_can_be_dropped_and_leaving_offers_no_dead_conv
     await terminal.close()
     assert shared.calls == 0 and len(terminal.sent) == 1 and not chat.queue
     assert "chat -i -r chosen" not in terminal.err.getvalue()
+
+
+@pytest.mark.parametrize("while_waiting", ["", "/new", "/agent athena"])
+def test_a_waiting_question_keeps_its_preload_skills_through_the_switch(tmp_path, monkeypatch, while_waiting):
+    """A selection of preload skills ends with the conversation, and a switch drops what was queued
+    with it. The unsent question is not dropped: it goes out once, with the skills it was written
+    with. This hub has no stream route, so the refusal comes from ``POST /chat``."""
+    gone = HubError(404, "session_not_found")
+    chat, hub_calls, _out, err = _repl(tmp_path, monkeypatch, session_id="chosen", skills=["alpha"])
+    hub_calls.answers = {("POST", "/chat"): gone, ("GET", "/sessions"): {"sessions": [{"session_id": "other"}]}}
+    chat.submit("ask with a skill")
+    chat.run_turn(chat.queue.popleft())
+    assert chat.gone and [item.message for item in chat.queue] == ["ask with a skill"]
+    if while_waiting:
+        chat.submit(while_waiting)
+    hub_calls.answers[("POST", "/chat")] = {"reply": "ok", "session_id": "other"}
+    chat.local("/switch 1")
+    chat.release_queue()
+    assert not chat.queue_held and chat.skills == [] and "dropped" not in err.getvalue()
+    chat.run_turn(chat.queue.popleft())
+    assert [body for method, path, body in hub_calls.calls if path == "/chat"] == [
+        {"message": "ask with a skill", "session_id": session, "preload_skills": ["alpha"]}
+        for session in ("chosen", "other")]
+    chat.submit("the next one")
+    assert chat.queue[-1].preload_skills == []
+
+
+def test_a_question_refused_after_the_owner_moved_on_still_goes_out_with_its_skills(tmp_path, monkeypatch):
+    chat, hub_calls, _out, err = _repl(tmp_path, monkeypatch, session_id="chosen", skills=["alpha"])
+
+    def refuse_after_the_switch(_body):
+        chat.local("/switch new")
+        raise HubError(404, "session_not_found")
+
+    hub_calls.answers = {("POST", "/chat"): refuse_after_the_switch}
+    chat.submit("ask with a skill")
+    chat.run_turn(chat.queue.popleft())
+    assert not chat.gone and "Enter sends to the conversation you are in now" in err.getvalue()
+    hub_calls.answers[("POST", "/chat")] = {"reply": "ok", "session_id": "other"}
+    chat.release_queue()
+    chat.run_turn(chat.queue.popleft())
+    assert hub_calls.calls[-1][2] == {"message": "ask with a skill", "preload_skills": ["alpha"]}

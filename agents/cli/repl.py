@@ -833,9 +833,9 @@ class Repl:
 
         if rest == "new":
             with self._lock:
+                self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
                 self.session_id, self.gone = None, False
                 self._generation += 1
-                self.clear_skills(quiet_if_empty=True)
             self.say("the next message starts in the hub's current conversation "
                      "(send /new to start a fresh one)")
             return
@@ -871,17 +871,21 @@ class Repl:
             self.say("switched; the running turn finishes in its own conversation "
                      "(Ctrl+C still stops it)")
         with self._lock:
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
             self.session_id, self.gone = chosen, False
             self._generation += 1
-            self.clear_skills(quiet_if_empty=True)
         self.say(f"now in {chosen}")
 
-    def clear_skills(self, *, quiet_if_empty: bool = False) -> None:
+    def clear_skills(self, *, quiet_if_empty: bool = False, keep_waiting: bool = False) -> None:
+        """End the selection of preload skills, and drop what was queued with it. *keep_waiting*
+        (H697): those messages wait for a conversation and go out with the skills they have."""
         with self._wake:
             had_skills = bool(self.skills)
             self.skills = []
             self._skills_generation += 1
-            kept = [item for item in self.queue if not item.preload_skills]
+            for item in self.queue if keep_waiting else ():
+                item.skills_generation = self._skills_generation
+            kept = [item for item in self.queue if keep_waiting or not item.preload_skills]
             dropped = len(self.queue) - len(kept)
             self.queue.clear()
             self.queue.extend(kept)
@@ -993,7 +997,7 @@ class Repl:
                 with contextlib.suppress(Exception):
                     self._rl.add_history(text)
         if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
-            self.clear_skills(quiet_if_empty=True)
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
         with self._lock:
             skills = (list(self.skills) if not stripped.startswith("/")
                       and not (self.staged_images or self.staged_clipboard) else [])
@@ -1060,6 +1064,7 @@ class Repl:
         """H697: the conversation was deleted in another window. The message goes back to the
         front of the queue, and nothing is sent anywhere until the owner says where to go on."""
         with self._wake:
+            item.skills_generation = self._skills_generation    # its skills go with it (H338)
             self.queue.appendleft(item)
             self.queue_held = True
             self.gone = self.gone or generation == self._generation

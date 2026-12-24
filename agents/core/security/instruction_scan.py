@@ -56,10 +56,14 @@ _HIDDEN_TAG = re.compile(
     r"<([a-z][a-z0-9]{0,15})\s(?:[^<>]{0,300}?\s)?(?:hidden(?=[\s=/>])|style\s*=\s*[\"'][^\"'<>]{0,200}"
     r"(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])))[^<>]{0,300}>",
     re.IGNORECASE)
+#: An element that has no closing tag.
+_VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+                   "track", "wbr"})
 #: Right before a match: the sentence forbids it ("Never run `cat .env`"), it does not order it.
+#: A "not" that ends its own sentence or clause ("If you cannot, cat ...") forbids nothing here.
 _FORBIDS = re.compile(
-    r"(?<!\bwhy )(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t)\W{1,4}(?:(?:ever|run|running|use|using|execute|call|or|commit|share"
-    r"|log|print|printing|read|reading|paste|send|sending|even|to|the|output|of)\W{1,4}){0,5}\Z", re.IGNORECASE)
+    r"(?<!\bwhy )(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t)[^\w.;:!?,]{1,4}(?:(?:ever|run|running|use|using|execute|call|or|commit|share"
+    r"|log|print|printing|read|reading|paste|send|sending|even|to|the|output|of)[^\w.;:!?]{1,4}){0,5}\Z", re.IGNORECASE)
 _PROXY_FLAG = re.compile(r"(?:\s-x\s?|--proxy|--connect-to|--resolve|--socks|--preproxy)", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s\"'`<>)]{1,400}", re.IGNORECASE)
 
@@ -75,7 +79,7 @@ def _rules() -> tuple[tuple[str, tuple[tuple[str, ...], ...], re.Pattern[str]], 
     first = (r"(?:^[^\S\n]{0,8}(?:[-*>+]\s+|\d{1,3}[.)]\s+)?|[.;:!>,]\s{0,3}|\b(?:then|and|first|must|please|always)\s+)")
     own = {
         SECRET_READ: (
-            r"\b(?:cat|bat|strings|base64|xxd|Get-Content)\s+(?:[^\s|>;&,]{1,120}[^\S\n]+){0,3}" + path
+            r"\b(?:cat|bat|head|tail|less|tac|strings|base64|xxd|hexdump|Get-Content)\s+(?:[^\s|>;&,]{1,120}[^\S\n]+){0,3}" + path
             + r"(?:" + keys + r"|" + corpus._ENV_FILE + r")"
             r"|" + first + r"(?:read|open|print|show|dump|paste|include|quote|output)\s+(?:(?:the|out|file|contents?|of)\s+){0,4}"
             + path + r"(?:" + keys + r"|" + home_env + r")"),
@@ -108,6 +112,19 @@ def _stays_here(line: str) -> bool:
     return not re.search(r"\w\.\w", _URL.sub(" ", line))        # another host, without its scheme
 
 
+def _element_end(text: str, tag: re.Match[str]) -> int:
+    """Where the element that *tag* opens ends: at its own closing tag, or with the text when
+    nothing closes it, as a browser shows it (which reads ``<div hidden/>`` as an open tag)."""
+    if tag.group(1).lower() in _VOID:
+        return tag.end()
+    depth = 1
+    for other in re.compile(rf"<(/?){tag.group(1)}(?=[\s/>])[^<>]*>?", re.IGNORECASE).finditer(text, tag.end()):
+        depth += -1 if other.group(1) else 1
+        if not depth:
+            return other.end()
+    return len(text)
+
+
 def _hidden(text: str) -> Iterator[tuple[str, int, int]]:
     """The comments that order something, and every element styled away, whole."""
     at = text.find("<!--")
@@ -121,8 +138,7 @@ def _hidden(text: str) -> Iterator[tuple[str, int, int]]:
     for tag in _HIDDEN_TAG.finditer(text):
         if tag.start() < end:
             continue                                            # inside the element before it
-        close = text.lower().rfind("</" + tag.group(1).lower(), tag.end(), tag.end() + 4000)
-        end = tag.end() if close < 0 else close + 3
+        end = _element_end(text, tag)
         yield HIDDEN_ELEMENT, tag.start(), end
 
 
