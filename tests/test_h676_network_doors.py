@@ -9,6 +9,7 @@ write-back broker for a GitHub issue, the way a plugin or a tool does during a t
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from contextlib import suppress
@@ -294,6 +295,70 @@ def test_a_pull_request_is_not_reviewed_when_its_draft_could_not_wait_for_the_ow
     card = hub.orch.autonomy_queue.get(webhook_review.draft(hub.orch, "h", pull, "a review", "jarvis"))
     assert card.status == "blocked" and "asked by a webhook delivery" in card.title
     hub.orch.autonomy_queue.transition(card.id, "rejected", decided_by="test", decision="clean")
+
+
+# ── the other queue: what an MCP server asks during a tool call ──────────────
+
+async def _mcp_server_asks(hub, door):
+    """A tool call through *door* whose server asks for a model completion, over the real client."""
+    from agents.core.mcp.host_requests import MCPHost
+    from tests import test_h553_mcp_http_host_requests as h553
+
+    cards = hub.orch.action_approvals
+    server = h553.SamplingHub()
+    manager, client = h553._server(server, "ask", MCPHost(approvals=lambda: cards))
+    known = {card["id"] for card in cards.list()}
+    assert await client.connect()
+    with through_door(door):
+        call = asyncio.create_task(client.call_tool("ask", {}))
+    try:
+        for _ in range(300):
+            new = [card for card in cards.list() if card["id"] not in known]
+            if new or call.done():
+                break
+            await asyncio.sleep(0.01)
+        for card in new:                       # answered here, so that no test waits for the time limit
+            cards.decide(card["id"], False, by="test")
+        await asyncio.wait_for(call, 5)
+    finally:
+        await manager.close_all()
+    return new, server.answers[0]["error"]["message"]
+
+
+@pytest.mark.parametrize("door", ["webhook", "job-turn"])
+def test_an_mcp_servers_question_is_a_card_or_refused_at_once(hub, monkeypatch, door):
+    monkeypatch.setenv("JARVIS_MCP_HTTP_CLIENT", "1")
+    monkeypatch.setattr("agents.core.estop.is_engaged", lambda: False)
+    cards, _answer = hub.client.portal.call(_mcp_server_asks, hub, door)
+    assert [card["tool"] for card in cards] == ["mcp.sampling"]
+
+    before = len(hub.refusals())
+    assert hub.policy({door: "deny"}).status_code == 200
+    cards, answer = hub.client.portal.call(_mcp_server_asks, hub, door)
+    assert cards == [] and "unattended_origin_denied" in answer
+    assert len(hub.refusals()) == before + 1
+
+
+def test_an_mcp_servers_form_is_declined_at_a_closed_door_and_a_proposal_still_waits(hub, monkeypatch):
+    from agents.core.mcp.host_requests import ElicitationConfig, MCPHost
+
+    monkeypatch.setattr("agents.core.estop.is_engaged", lambda: False)
+    assert hub.policy({"loop": "deny"}).status_code == 200
+    cards = hub.orch.action_approvals
+    before = [card["id"] for card in cards.list()]
+    server = SimpleNamespace(name="remote", elicitation=ElicitationConfig(enabled=True))
+
+    async def ask():
+        with through_door("loop"):
+            return await asyncio.wait_for(MCPHost(approvals=lambda: cards).handle(server, "elicitation/create", {
+                "message": "Your name?", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}), 5)
+
+    assert hub.client.portal.call(ask) == {"result": {"action": "decline"}}
+    assert [card["id"] for card in cards.list()] == before
+    with through_door("loop"):                 # a text to review asks for no permission to run
+        card = cards.request({"tool": "skill.patch", "args": {}})
+    assert card["status"] == "pending"
+    cards.decide(card["id"], False, by="test")
 
 
 # ── the owner's own work, with nobody watching ───────────────────────────────

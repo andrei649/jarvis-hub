@@ -1334,6 +1334,8 @@ class Orchestrator:
         # H676: queue or refuse, per door nobody answers at; read again at every request.
         from .kernel.binding import unattended_policy
         self.autonomy.unattended_policy = unattended_policy(self)
+        if getattr(self, "action_approvals", None) is not None:      # and for the tool cards' queue
+            self.action_approvals.door_check = self.autonomy.refuse_at_closed_door
         # H34.2: owner desk-presence. Default 'unknown' (fail-calm) until a host
         # daemon reports; when 'away', decision cards additionally escalate to the
         # governed channels (autonomy_coordinator.wire → AwayNotifier).

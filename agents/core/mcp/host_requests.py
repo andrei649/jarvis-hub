@@ -607,15 +607,21 @@ class MCPHost:
 
     async def _ask(self, tool: str, server: str, args: dict, summary: str,
                    timeout: float) -> tuple[str, str | None]:
-        """Put a card in the owner's queue and wait; ``(status, card_id)``."""
+        """Put a card in the owner's queue and wait; ``(status, card_id)``. At a door the owner
+        set to refuse (H676) there is no card and no wait."""
         queue = self.approvals()
         if queue is None:
             return "no_approval_queue", None
         timeout = self._turn_wait_left(timeout)
         if timeout < 1.0:
             return "turn_wait_exhausted", None
-        item = queue.request({"tool": tool, "args": args, "agent": f"mcp:{server}",
-                              "summary": summary, "risk_tier": 2})
+        from agents.core.autonomy.queue import UnattendedRefused
+
+        try:
+            item = queue.request({"tool": tool, "args": args, "agent": f"mcp:{server}",
+                                  "summary": summary, "risk_tier": 2})
+        except UnattendedRefused:
+            return UnattendedRefused.REASON, None
         card = item.get("id")
         try:
             status = await self._await_card(queue, card, timeout)
@@ -737,6 +743,8 @@ class MCPHost:
         queue = self.approvals()
         if queue is None:
             return answer("cancel")
+        from agents.core.autonomy.queue import UnattendedRefused
+
         card = None
         try:
             item = queue.request({
@@ -761,6 +769,8 @@ class MCPHost:
             else:
                 self._close_card(card, "the MCP call that asked has ended")
             raise
+        except UnattendedRefused:            # H676: nobody is there, and the owner refuses this door
+            return answer("decline")
         except Exception:
             logger.warning("MCP %s elicitation card failed", name, exc_info=True)
             self._close_card(card, "failed")

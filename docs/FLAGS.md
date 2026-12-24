@@ -2610,6 +2610,12 @@ workflow step, a plugin or a write-back. Telegram is no such door, because your 
 arrive there: what someone else asks for in a Telegram chat waits as a card. Nerva's own watchers (the log scanner, learning) propose
 cards on their own account and are not covered.
 
+A question from an MCP server during a tool call (sampling set to `ask`, or elicitation) follows the
+same rule: with `deny` the server is refused at once and the turn does not wait. Those cards have a
+time limit and are not part of the 50. A proposal for you to review (a change to a skill, a memory
+write you hold for approval, a suggested job) asks for no permission to run something; it waits in
+its own list whatever this setting says.
+
 **Cost/benefit:** `deny` on a door that strangers can reach keeps them out of your inbox; it also
 means you never see what they asked for, except in the audit log.
 

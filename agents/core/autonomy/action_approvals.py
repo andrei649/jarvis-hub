@@ -92,6 +92,8 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         self._waiter_id = uuid.uuid4().hex
         #: Seconds an unanswered card may wait when its producer names no limit (or None).
         self.default_expiry: Callable[[], float | None] | None = None
+        #: H676: ``(agent, tool)``, raises when the turn came through a door the owner set to refuse.
+        self.door_check: Callable[[str, str], None] | None = None
         #: Told about each stored card so it can be delivered; never decides anything.
         self.on_request: Callable[[dict], None] | None = None
         #: Told once, with the asking conversation, when a card its model asked for is refused.
@@ -123,10 +125,14 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         return float(seconds) if type(seconds) in (int, float) and seconds > 0 else None
 
     def request(self, action: dict, *, grouping_context: OwnerRegistrationContext | None = None) -> dict:
-        """Register a pending tool-call approval and return the queue item."""
+        """Register a pending tool-call approval and return the queue item. At a door the owner
+        set to refuse (H676) it raises ``UnattendedRefused`` and stores nothing; a proposal for
+        review (:data:`REVIEW_TOOLS`) asks for no permission to run, so it still waits."""
         from ..approval_outcomes import current_approval_turn
 
         action = action or {}
+        if callable(self.door_check) and not str(action.get("tool") or "").startswith(REVIEW_TOOLS):
+            self.door_check(str(action.get("agent") or ""), str(action.get("tool") or ""))
         fingerprint = registration_fingerprint(action, grouping_context, self._registration_namespace)
         if fingerprint is not None:
             # Caller-owned argument dictionaries must not mutate grouped snapshots.
