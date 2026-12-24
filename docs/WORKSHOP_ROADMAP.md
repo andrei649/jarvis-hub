@@ -112,6 +112,20 @@ The three days are the first three on which you recorded any Nerva run, weekends
 
 **Rollback.** Keep the original installation and data intact. Export new Nerva work before reverting. Reconcile pending effects and confirm the outgoing scheduler has stopped before explicitly enabling the other one. Never run two copies of a live job. Real account use, history sharing and schedule changes each retain their own consent requirements.
 
+<a id="way-back"></a>
+**Way back, step by step.** `NEW` is the Nerva profile whose work you move back. `OLD` is the installation that had it before. Both have the same job, and the one in `OLD` is paused. Keep the order. If the old job starts before the new one has stopped, every due time sends two messages.
+
+1. See what there is. `nerva -p NEW sessions` lists the conversations and `nerva -p NEW jobs list` the jobs. In `nerva -p OLD jobs list` the old job must be paused.
+2. Export the new work. For each conversation run `nerva -p NEW sessions transcript SESSION_ID --all -o CHAT_FILE`. An existing file is never replaced. For each Workshop board open **Build**, then **Visual Workshop** and **Import or export a board**, press **Preview copy** and **Choose destination and save**. Open each file and find your text and cards in it.
+3. Pause each new job: `nerva -p NEW jobs pause JOB_ID --reason "way back"`. In `nerva -p NEW jobs runs JOB_ID` no run may still be pending. If one is, wait for it.
+4. Settle the messages. `nerva -p NEW jobs deliveries list` shows what is open. For a row marked `unknown`, look in the destination first, because the message may be there, then close it with `nerva -p NEW jobs deliveries acknowledge DELIVERY_ID --revision REVISION`. That sends nothing. Go on when the list is empty.
+5. Stop the hub of `NEW` with Ctrl+C in its window, or stop its service. If the runtime coordinator (`jarvis-runtime`) runs on this profile as well, stop its service too, because it can run the jobs without the hub.
+6. Check that it is gone: `nerva -p NEW status`. It must find no hub: `No usable local profile endpoint`, or after a crash `no hub at` the old address. Its scheduler line must say `no process owns the scheduler`, with the PID of the last owner and `that process has ended` or `that PID now belongs to another process`. If it says anything else, a process may still run the jobs. Go back to step 5.
+7. Only now start the old job: `nerva -p OLD jobs resume JOB_ID`. Nerva does not make up a due time that passed while the old job was paused.
+8. Let three due times pass and look in the destination. Each must have one message, from `OLD`. `nerva -p OLD jobs runs JOB_ID` shows one run for each. If a due time has two messages, both jobs are live: pause both and begin again at step 1.
+
+If `OLD` is another product, use its own commands in steps 1, 7 and 8. [A test](../tests/test_sw06_way_back_rehearsal.py) runs these commands on two throwaway profiles with one destination, in this order and with step 7 first.
+
 **After the trial.** Finish relevant P0 gaps first, then P1 workflows by frequency and P2 specialist features on demand. A family can contain work beyond the pilot. Track individual results by H or D identifier and consolidate overlapping checks. Preserve the mobile freeze and other exclusions. WP-03 still needs its live account and creative checks. WP-18 still needs external comparisons. Neither was closed by this audit.
 
 ## December 2–7 Workshop baseline

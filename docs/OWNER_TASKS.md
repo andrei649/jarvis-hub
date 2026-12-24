@@ -725,13 +725,13 @@ Why this is yours: it uses your own installation of the other assistant, three r
 3. On each of three working days do every task once in each product. Change which product goes first each day. Use copies and harmless destinations. Keep your real schedules in the assistant you use now.
 4. After each run add a row to the private file: date, task, product, version or revision, model, result, minutes, retries, times you stepped in, lost context, wrong destination.
 5. After day three check each task against the paragraph "Switch rule" in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md). A task can move only if it worked on all three days, needed no more help than before, had acceptable time and cost, and has a tested way back. Any lost edit, wrong profile, disclosure, repeated effect or unexplained delivery blocks it.
-6. Rehearse the way back with the trial profile:
+6. Rehearse the way back with the trial profile. The [numbered checklist](WORKSHOP_ROADMAP.md#way-back) says why each step comes where it does:
    ```powershell
    python scripts/nerva.py -p trial jobs list
    python scripts/nerva.py -p trial jobs pause JOB_ID --reason "way back"
    python scripts/nerva.py -p trial jobs deliveries list
    ```
-   Settle every delivery in the list. Save each new conversation: open **Work**, then **Sessions**, press **preview** beside it and **download portable JSON**. Save each new board: open **Build**, then **Visual Workshop**, open **Import or export a board**, press **Preview copy** and **Choose destination and save**. Only Nerva reads these two files, so take finished work out as Word files, as in step 3 of [SW-03](#step-sw-03). Stop the Nerva hub with Ctrl+C, run `python scripts/nerva.py -p trial backup create --label way-back`, then `python scripts/nerva.py -p trial status`. It must say `No usable local profile endpoint`. Only then let the other assistant's scheduler run a trial job, and check that exactly one message arrives.
+   Settle every delivery in the list. Save each new conversation: open **Work**, then **Sessions**, press **preview** beside it and **download portable JSON**. Save each new board: open **Build**, then **Visual Workshop**, open **Import or export a board**, press **Preview copy** and **Choose destination and save**. Only Nerva reads these two files, so take finished work out as Word files, as in step 3 of [SW-03](#step-sw-03). Stop the Nerva hub with Ctrl+C, run `python scripts/nerva.py -p trial backup create --label way-back`, then `python scripts/nerva.py -p trial status`. It must say `No usable local profile endpoint`, and its scheduler line must say that the process which ran the jobs has ended. Only then let the other assistant's scheduler run a trial job, and check that exactly one message arrives.
 7. Decide per task: move, stay or try again. Never leave the same real job enabled in both.
 
 It worked if every task has six runs, each decision names the rule it met or failed, and step 6 delivered one message.

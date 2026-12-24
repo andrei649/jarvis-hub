@@ -21,10 +21,13 @@ profile and a home folder of its own. Around it:
         hub.json("GET", "/api/status/runtime")
         hub.stop()                  # or hub.kill(), as a crash
         assert hub.outgoing() == []
+
+``hub.beside("other")`` is a second profile of the same installation, with a hub of its own.
 """
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import os
@@ -136,12 +139,29 @@ class RehearsalHub:
         self._home.mkdir(parents=True)
         self._clone()
         self.python = self._interpreter()
-        self.data = Path(local_profiles.create({"JARVIS_HOME": str(self.folder / "data")}, profile)["data_root"])
-        (self.data / ".env").write_text(
-            f"JARVIS_ADMIN_TOKEN={self._token}\n"
-            f"JARVIS_LM_STUDIO_URL={model_url}\nJARVIS_OLLAMA_URL={model_url}\n", encoding="utf-8")
+        self._model_url = model_url
+        self.data = self._make_profile()
+        #: Every profile of this installation that this rehearsal made, this one first.
+        self.profiles = [self]
 
     # ── the installation ──
+    def _make_profile(self) -> Path:
+        made = local_profiles.create({"JARVIS_HOME": str(self.folder / "data")}, self.profile)
+        data = Path(made["data_root"])
+        (data / ".env").write_text(
+            f"JARVIS_ADMIN_TOKEN={self._token}\n"
+            f"JARVIS_LM_STUDIO_URL={self._model_url}\nJARVIS_OLLAMA_URL={self._model_url}\n", encoding="utf-8")
+        return data
+
+    def beside(self, profile: str) -> RehearsalHub:
+        """Another profile of this installation, not started yet: data, port, log and hub of its own."""
+        other = copy.copy(self)
+        other.profile, other.port, other._process = profile, 0, None
+        other.log = self.folder / f"hub-{profile}.log"
+        other.data = other._make_profile()
+        self.profiles.append(other)
+        return other
+
     def _environment(self) -> dict[str, str]:
         """This machine's own variables with another home folder, and the profile selected. None of
         the test process's settings or keys."""
@@ -310,5 +330,6 @@ def rehearsal(folder: Path, *, profile: str = "studio", model: FakeOpenAIServer 
     try:
         yield hub
     finally:
-        hub.kill()
+        for started in hub.profiles:
+            started.kill()
         shutil.rmtree(hub.checkout, ignore_errors=True)   # pytest keeps the folders of three runs

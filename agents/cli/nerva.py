@@ -2336,23 +2336,55 @@ def _local_service_line() -> str | None:
     return f"{name} is installed; its state is unknown"
 
 
-def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
-    client = ctx.client()
+def _scheduler_line(ctx: Context) -> str | None:
+    """SW-06 — no hub answered: whether the process that last ran this profile's jobs has ended.
+
+    A hub without its address record, or on another port, still runs them, and so can the runtime
+    coordinator. None where no scheduler ever ran, or where the selection has no data root."""
+    from agents.core.autonomy.jobs_owner import SchedulerOwner
+    from agents.core.env_alias import normalized
+    from agents.core.paths import data_root
+
     try:
+        root = data_root(normalized(ctx.environ))
+    except (OSError, RuntimeError, ValueError):       # the error that follows is about the selection
+        return None
+    owner = SchedulerOwner(root / "autonomy" / "jobs.db").read()
+    if owner["state"] == "unowned" and not owner["recorded"]:
+        return None
+    if owner["state"] == "unverified":
+        return owner["summary"] + ". Do not take it for stopped"
+    if owner["state"] != "unowned":
+        return owner["summary"] + ". It is still running: stop it before the jobs run anywhere else"
+    return owner["summary"] + (". That process has not ended yet" if owner["process"] == "verified" else "")
+
+
+def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
+    client = None
+    try:
+        client = ctx.client()
         status = client.get("/status")
+    except ProfileHubNotFound:
+        scheduler = None if ns.json else _scheduler_line(ctx)
+        if scheduler:
+            ctx.say("nerva — no hub of the selected profile was found")
+            ctx.say(f"  scheduler:   {scheduler}")
+        raise
     except HubUnavailable:
+        here = not ns.json and is_loopback_url(str(getattr(client, "base_url", "")))
         # H019: say what this box's service unit is doing; the no-hub error follows (exit 3).
-        line = (None if ns.json or not is_loopback_url(str(getattr(client, "base_url", "")))
-                else _local_service_line())
+        line = _local_service_line() if here else None
         # H082: and why the last run ended, from this machine's own data root.
-        last = ([] if ns.json or not is_loopback_url(str(getattr(client, "base_url", "")))
-                else service_install.run_lines(1))
-        if line or last:
+        last = service_install.run_lines(1) if here else []
+        scheduler = _scheduler_line(ctx) if here else None
+        if line or last or scheduler:
             ctx.say(f"nerva — no hub answered at {client.base_url}")
         if line:
             ctx.say(f"  service:     {line}")
         for run_line in last:
             ctx.say(f"  last run:    {run_line}")
+        if scheduler:
+            ctx.say(f"  scheduler:   {scheduler}")
         raise
     if not isinstance(status, dict):
         raise HubError(0, "malformed /status reply")

@@ -85,6 +85,10 @@ Both commands take the profile lock and can update its process marker. Allow spa
 
 New archives omit the root chat index and its temporary state. Older archives may contain verbatim search text and still need normal verification. Keep them private. On restore the hub discards the derived index so subsequent searches use the restored messages.
 
+## Go back to an earlier installation
+
+Restoring a copy does not stop the jobs of the installation you leave. Follow the [way back, step by step](WORKSHOP_ROADMAP.md#way-back): export the new work, pause its jobs, settle its messages, stop its hub, check with `nerva -p NAME status` that the process has ended, and only then resume the job in the earlier one.
+
 ## What passed in the December 9 preview
 
 For H693, a stopped test profile lost search rows, then saved another conversation. The checker reported stale data. A verified encrypted restore rebuilt all 104 matches. The source remained stale and the conversation file hashes matched. A [separate regression](../tests/test_h693_chat_index.py) reopened a native conversation and an unopened Hermes import after restoring from a profile with an unreadable index.
