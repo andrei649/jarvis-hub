@@ -1076,5 +1076,10 @@
   "POST /sessions/prune": "admin",
   "POST /sessions/prune/review": "admin",
   "PUT /api/admin/llm/builtin-models": "admin",
-  "PUT /api/model/auxiliary": "admin"
+  "PUT /api/model/auxiliary": "admin",
+  "GET /api/jobs/suggestions": "admin",
+  "GET /api/skills/ledger": "admin",
+  "GET /api/skills/ledger/{entry_id}": "admin",
+  "POST /api/jobs/suggestions/{key}": "admin",
+  "POST /api/skills/ledger/{entry_id}/restore": "admin"
 }

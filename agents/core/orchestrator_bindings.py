@@ -59,7 +59,7 @@ EXTERNAL_BINDING_WRITERS: Mapping[str, tuple[ExternalBindingCallsite, ...]] = Ma
         "subagents": (("agents/core/autonomy_coordinator.py", 2714, 8),),
         "task_executor": (("agents/core/autonomy_coordinator.py", 2755, 8),),
         "last_memory_maintenance": (("agents/core/scheduler_service.py", 618, 8),),
-        "channel_inbox": (("agents/web.py", 658, 4),),
+        "channel_inbox": (("agents/web.py", 661, 4),),
         "oracle_bridge": (("agents/core/plugin_manager.py", 383, 8),),
         "permission_ledger": (("agents/core/autonomy_coordinator.py", 2582, 12),),
         "work_runs": (("agents/core/autonomy_coordinator.py", 2617, 12),),
