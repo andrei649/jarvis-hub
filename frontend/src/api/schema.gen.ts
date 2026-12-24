@@ -9520,6 +9520,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm/daily-spend/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Daily Spend
+         * @description H370 — ask OpenRouter what it charged this key today and set it against the hub's own total.
+         */
+        post: operations["check_daily_spend_api_llm_daily_spend_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/quota": {
         parameters: {
             query?: never;
@@ -43799,6 +43819,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_daily_spend_api_llm_daily_spend_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
