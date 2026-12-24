@@ -103,7 +103,7 @@ runs nothing.
 (`agents/core/capability_actions.py:17`). It arms the `CapabilityActionAPI`
 facade that house/media/desktop run through **exclusively** — there is no
 unmediated fallback ("refuses honestly instead of driving devices unmediated",
-`agents/core/routers/media_director.py:243`).
+`media_present` in `agents/core/routers/media_director.py`).
 
 **Why BOTH flags:** `perform()` checks the unified flag first, then the kernel
 flag — either unset returns `disabled`
@@ -111,18 +111,41 @@ flag — either unset returns `disabled`
 lights nothing on these facades, and the unified flag alone has no authorizer
 that will ever GRANT. All three facades bind it:
 house (`agents/core/house/actuation.py:365`), media
-(`agents/core/routers/media_director.py:164`), desktop
+(`perform_media` in `agents/core/routers/media_director.py`), desktop
 (`agents/core/desktop_operator.py:188`).
 
 **End-to-end — `POST /api/media/present`:** the route builds a request-scoped
 facade whose authorizer is the bound kernel (`make_action_kernel`,
-`agents/core/routers/media_director.py:156`), registers
-`action:media.present` (`agents/core/media_director.py:1092`), then `perform()`:
+`perform_media` in `agents/core/routers/media_director.py`), registers
+`action:media.present` (`register_media_capability` in `agents/core/media_director.py`), then `perform()`:
 missing required params → `refused` before any authorization
-(`capability_actions.py:139`); kernel DENY → `refused`, QUEUE → `queued` with an
-approval card, GRANT → handler runs (`capability_actions.py:175`). With either
+(`capability_actions.py:139`); kernel DENY → `refused`, QUEUE → a card in the
+decision queue, GRANT → handler runs (`capability_actions.py:175`). With either
 flag off the same POST returns `status: "disabled"` — a refusal, never a device
 command.
+
+**A present or a restore waits for a person.** The policy has no rule for `media.present` and
+`media.restore`, so the kernel queues both. The answer is then `status: "queued"` with a
+`task_id`: that card waits in Work > Decisions and names the file or address and the device.
+Accepting it runs the action once, on the hub's next autonomy pass (`agents/core/media_approval.py`);
+rejecting it runs nothing. The same request again answers with the card that
+already waits, or that was accepted and has not run yet. A card for content marked `private` stays
+in the hub's own queue; it is not pushed to Telegram.
+
+- A request that could not run gets no card: an unknown device, a missing file, a device without
+  a driver, a busy device (`session_etiquette`; `urgency: "high"` may interrupt it) or a restore
+  with nothing to restore answers `refused` with the reason.
+- A catalog id or a search is settled when you ask: the card names the file it found, and that file
+  plays, whatever is added to the catalog later. A card for `presence:auto` needs you in the room
+  again when it runs.
+- The hub checks again before it plays. It refuses when the device was registered anew under
+  another name, kind or room (`device_changed`), when something else plays than what a restore card
+  showed (`session_changed`), when the file is gone, when the device is busy again, when the emergency
+  stop is on or when one of the flags above is off. Editing the card is not supported: reject it and
+  ask again.
+- To try it without a real player, set `JARVIS_MEDIA_DRIVERS=local_file`, name a folder in
+  `JARVIS_MEDIA_ROOTS` and register a device of kind `local`. It keeps the state of a player and
+  makes no sound.
 
 **The model's `speak` tool (H313) takes the same facade.** Registered only while
 `JARVIS_MEDIA_DIRECTOR` is on, it is a gated ToolRPC tool (owner at the HUD or

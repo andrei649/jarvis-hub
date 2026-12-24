@@ -66,6 +66,9 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "hub.update_trust": ("agents.core.hub_update_apply", "apply_approved"),
     # A local model download starts when the owner accepts it; the hub shows how it goes.
     "model.pull": ("agents.core.llm.model_setup", "apply_approved"),
+    # What the Media Director plays or stops: the kernel asks for a person each time.
+    "media.present": ("agents.core.media_approval", "apply_approved"),
+    "media.restore": ("agents.core.media_approval", "apply_approved"),
 }
 _APPLY: dict[str, Apply] = {}
 #: Kinds some processes must leave for another one: kind → (module, function), the
@@ -81,6 +84,9 @@ BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     # H089: only the hub has the channels an approved reply goes out on.
     "channel.reply": ("agents.core.channel_reply", "held_here"),
     "model.pull": ("agents.core.llm.model_setup", "held_here"),
+    # Only the hub holds the devices and what plays on them.
+    "media.present": ("agents.core.media_approval", "held_here"),
+    "media.restore": ("agents.core.media_approval", "held_here"),
 }
 
 
@@ -128,11 +134,11 @@ def _signable(payload: dict) -> bool:
         return False
 
 
-def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -> dict:
+def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict, private: bool = False) -> dict:
     """Queue the owner's request for a human decision: ``{"pending": task id}``, or
     ``{"refused": reason}`` (``unknown_kind``, ``approval_queue_unavailable``,
     ``approval_queue_refused``; under ``enforce`` also ``request_cannot_be_signed``, with a
-    ``detail`` for the owner) — never a write."""
+    ``detail`` for the owner) — never a write. A *private* card is not pushed to a channel."""
     if kind not in kinds():
         return {"refused": "unknown_kind"}
     from .mediation import CANNOT_BE_SIGNED
@@ -151,7 +157,7 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -
             agent="owner", kind=kind, title=card_title(title), payload=card,
             risk_tier=RISK_TIER, autonomy_level="ask", origin="manual",
             # Keep reviewed private memory IDs in the local decision inbox.
-            **({"attention_mode": "none"} if kind == "memory.forget" else {}),
+            **({"attention_mode": "none"} if private or kind == "memory.forget" else {}),
         )
     except HubUpdateActive:
         # A different signed update card already owns the durable singleton.

@@ -130,6 +130,20 @@ def _docket_parts(text: str) -> list[str]:
     return parts
 
 
+def _review_media(preview: dict, task) -> None:
+    """The whole path or address a media card plays, in the parts Docket shows uncut."""
+    from agents.core.media_approval import card_lines
+
+    lines = card_lines(task)
+    if not lines:
+        return
+    preview["target"] = dict(lines)["device"]
+    preview["summary"] = "Read what plays and where before approving."
+    preview["effects"] = [
+        {"field": name if index == 1 else f"{name} ({index})", "value": part}
+        for name, value in lines for index, part in enumerate(_docket_parts(value), 1)]
+
+
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
     from agents.core.autonomy.dry_run import outgoing_message
@@ -208,6 +222,7 @@ async def autonomy_task_preview(task_id: int):
     payload = task.get("payload") if isinstance(task, dict) else getattr(task, "payload", None)
     if isinstance(payload, dict):
         _review_tool_args(preview, payload)
+        _review_media(preview, task)
     return nocache_json(preview)
 
 

@@ -415,6 +415,16 @@ def hook_lines(task: dict) -> list[str]:
     return [line for name, value in rows if value for line in (f"{name}:", GUTTER + card_safe(value))]
 
 
+def media_lines(task: dict) -> list[str]:
+    """All that a media card approves: what plays or stops, on which device, and how."""
+    from types import SimpleNamespace
+
+    from agents.core.media_approval import card_lines
+
+    rows = card_lines(SimpleNamespace(**{key: task.get(key) for key in ("kind", "title", "payload")}))
+    return [line for name, value in rows for line in (f"{name}:", GUTTER + card_safe(value))]
+
+
 def privacy_lines(task: dict) -> list[str]:
     """What the hub says this request keeps about people."""
     payload = task.get("payload")
@@ -440,7 +450,8 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in (*risk_lines(task), *(message_lines(task) or hook_lines(task) or _payload_summary(payload))):
+    for line in (*risk_lines(task), *(message_lines(task) or hook_lines(task) or media_lines(task)
+                                      or _payload_summary(payload))):
         _say(ctx, line)
     for line in privacy_lines(task):
         _say(ctx, line)

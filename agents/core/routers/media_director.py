@@ -3,7 +3,8 @@
 Default-off behind ``JARVIS_MEDIA_DIRECTOR``: every endpoint answers
 ``enabled: false`` honestly until the owner opts in. Presents and restores are
 mediated by the O27 unified action facade; when the facade is off, the routes
-refuse rather than bypassing mediation.
+refuse rather than bypassing mediation. What the kernel wants a person to decide waits
+as a card in the decision queue (``agents/core/media_approval.py``).
 """
 
 from __future__ import annotations
@@ -153,15 +154,20 @@ class PresentBody(BaseModel):
     duration_seconds: float | None = Field(None, gt=0)
 
 
-async def _perform_media(capability_id: str, params: dict, *, title: str):
-    """Build the request-scoped facade and bind both governed media actions."""
+async def perform_media(capability_id: str, params: dict, *, title: str, agent: str = "jarvis",
+                        origin: str = "user", authorize=None):
+    """Build the request-scoped facade and bind both governed media actions. *authorize* wraps
+    the kernel for a card a person already accepted (``media_approval``)."""
     from agents.core.app_state import get_orch
     from agents.core.capability_actions import CapabilityActionAPI, PerformContext
     from agents.core.kernel.binding import make_action_kernel
     from agents.core.media_director import register_media_capability
 
     orch = get_orch()
-    api = CapabilityActionAPI(authorizer=make_action_kernel(orch) if orch else None)
+    kernel = make_action_kernel(orch) if orch else None
+    if authorize is not None and kernel is not None:
+        kernel = authorize(kernel)
+    api = CapabilityActionAPI(authorizer=kernel)
     autonomy = getattr(orch, "autonomy", None)
     interrupt_budget = getattr(autonomy, "budget", None)
     register_media_capability(
@@ -172,8 +178,28 @@ async def _perform_media(capability_id: str, params: dict, *, title: str):
     return await api.perform(
         capability_id,
         params,
-        PerformContext(agent="jarvis", title=title, origin="user"),
+        PerformContext(agent=agent, title=title, origin=origin),
     )
+
+
+async def _present_or_ask(kind: str, params: dict, *, title: str) -> dict:
+    """Run the action, or put it in the decision queue when the kernel wants a person to decide."""
+    result = await perform_media(f"action:{kind}", params, title=title)
+    payload = _perform_payload(result)
+    if result.status != "queued" or result.stage != "decision":
+        return payload
+    from agents.core.app_state import get_orch
+    from agents.core.media_approval import request_approval
+
+    asked = request_approval(get_orch(), _get_director(), kind, params)
+    if "pending" in asked:
+        return {**payload, "task_id": asked["pending"]}
+    payload.pop("card", None)          # nothing waits, so there is no card to look at
+    if "refusal" in asked:
+        refusal = asked["refusal"]
+        return {**payload, "status": "refused", "reason": refusal["reason"], "output": refusal}
+    return {**payload, "status": "failed", "reason": asked["refused"],
+            **({"detail": asked["detail"]} if "detail" in asked else {})}
 
 
 def _perform_payload(result) -> dict:
@@ -241,19 +267,16 @@ async def media_present(body: PresentBody):
     """Present content on a device — kernel-mediated through the O27 facade.
 
     The facade path is the only execution path: with the unified action API off
-    this refuses honestly instead of driving devices unmediated.
+    this refuses honestly instead of driving devices unmediated. When the kernel
+    asks for a person, ``task_id`` names the card that waits in the decision queue.
     """
     if not _enabled():
         return nocache_json(_disabled_body())
     # perform() gates on the unified-API + kernel flags before touching the
     # authorizer, so a missing orchestrator still yields an honest refusal
     # ("kernel_unavailable") instead of a 503 on the disabled path.
-    result = await _perform_media(
-        "action:media.present",
-        body.model_dump(),
-        title=f"present on {body.target}",
-    )
-    return nocache_json(_perform_payload(result))
+    return nocache_json(await _present_or_ask(
+        "media.present", body.model_dump(), title=f"present on {body.target}"))
 
 
 @router.post("/api/media/restore/{device_id}", dependencies=[Depends(user_guard)])
@@ -261,12 +284,8 @@ async def media_restore(device_id: str):
     """The rollback contract: replay the pre-present snapshot on a device."""
     if not _enabled():
         return nocache_json(_disabled_body())
-    result = await _perform_media(
-        "action:media.restore",
-        {"device_id": device_id},
-        title=f"restore {device_id}",
-    )
-    return nocache_json(_perform_payload(result))
+    return nocache_json(await _present_or_ask(
+        "media.restore", {"device_id": device_id}, title=f"restore {device_id}"))
 
 
 def get_director():

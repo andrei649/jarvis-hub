@@ -381,6 +381,16 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain(to);
   });
 
+  it.each(['media.present', 'media.restore'])('shows what a %s card plays and where before the decision', async (kind) => {
+    const film = `/media/${'long/'.repeat(120)}film.mp4`;
+    mockFetch({ tasks: [{ id: 9, title: 'Play …', kind, risk_tier: 3, status: 'blocked',
+      payload: { preview: { content: film, device: 'Desk player (desk)' } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Media request' });
+    expect(region.textContent).toContain(film);
+    expect(region.textContent).toContain('Desk player (desk)');
+  });
+
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
     const fn = mockFetch({
       // GET blocked queue AND the dry-run share one mock payload

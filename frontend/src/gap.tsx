@@ -149,7 +149,9 @@ function MediaOutcome({ value }) {
   }
   if (value.status === 'queued') {
     return <div role="status" style={{ ...noteS, color: 'var(--amber)', marginTop: 8 }}>
-      queued for approval · {value.reason || 'approval_required'}
+      queued for approval · {Number.isSafeInteger(value.task_id)
+        ? <>it runs after you approve <a href={internalLink('/v2/console/decision-inbox?card=' + value.task_id)}>decision #{value.task_id}</a></>
+        : value.reason || 'approval_required'}
     </div>;
   }
   if (value.status === 'refused' || value.status === 'disabled' || value.status === 'failed') {
@@ -4541,6 +4543,17 @@ function MessageToSend({ task }) {
   );
 }
 
+/** The whole of what a media card plays or stops, and on which device, before the decision. */
+function MediaToPlay({ task }) {
+  const lines = ['media.present', 'media.restore'].includes(task.kind) ? task.payload?.preview : null;
+  if (!lines || typeof lines !== 'object') return null;
+  return (
+    <div role="region" aria-label="Media request" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      {Object.entries(lines).map(([name, value]) => <div key={name}><span style={{ color: 'var(--ink-2)' }}>{name} · </span>{String(value)}</div>)}
+    </div>
+  );
+}
+
 /** What the hub says this request keeps about people, in view before the decision. */
 function PrivacyNote({ task }) {
   const text = task.payload?.privacy_note;
@@ -4904,6 +4917,7 @@ export function DecisionInboxPanel() {
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
           {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           <MessageToSend task={t} />
+          <MediaToPlay task={t} />
           <PrivacyNote task={t} />
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
@@ -4930,7 +4944,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'channel.reply', 'writeback.github.review_pull'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>
