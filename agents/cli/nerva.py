@@ -2275,6 +2275,18 @@ def _service_line(block: Any) -> str:
     return f"{head} · pid {pid if pid is not None else 'unknown'} · up {_uptime_words(block.get('uptime_s'))}"
 
 
+def _second_service_line(block: Any) -> str | None:
+    """RB-3 — the hub is installed as a service under more than one name (the current and the
+    future one): each can start a hub on the same data folder. None when it is not."""
+    others = block.get("other_units") if isinstance(block, dict) else None
+    names = [name for name in map(_printable, others if isinstance(others, list) else []) if name]
+    if not names:
+        return None
+    head = (f"{' and '.join(names)} are both installed" if len(names) > 1
+            else f"{names[0]} is installed too")
+    return f"{head}: two hub services can start two hubs on one data folder; remove one of them"
+
+
 def _in_use(running: Any, cap: Any) -> str:
     held, limit = _count_value(running), _count_value(cap)
     text = f"{held if held is not None else '?'}/{limit if limit is not None else '?'} in use"
@@ -2351,7 +2363,8 @@ def _estop_banner(estop: Any) -> str | None:
 
 def _local_service_line() -> str | None:
     """H019 — no hub answered on this machine: the unit Nerva ships, as this box sees it
-    (Hermes' "stopped" / "installed but stopped"). None where no unit is shipped."""
+    (Hermes' "stopped" / "installed but stopped"), and a second one beside it (RB-3). None
+    where no unit is shipped."""
     from agents.core import service_status
 
     try:
@@ -2360,6 +2373,11 @@ def _local_service_line() -> str | None:
         return None
     if not isinstance(unit, dict) or not unit.get("applicable"):
         return None
+    second = _second_service_line(unit)
+    return _shipped_unit_words(unit) + (f"\n{_STATUS_INDENT}{second}" if second else "")
+
+
+def _shipped_unit_words(unit: Mapping[str, Any]) -> str:
     name = _printable(unit.get("unit")) or "the service unit"
     installed, active = unit.get("installed"), unit.get("active")
     if installed is None:
@@ -2468,6 +2486,9 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     )
     ctx.say(f"  channels:    {names or '—'}")
     ctx.say(f"  service:     {_service_line(status.get('service'))}")
+    second = _second_service_line(status.get("service"))
+    if second:
+        ctx.say(f"{_STATUS_INDENT}{second}")
     slots = status.get("slots")
     ctx.say(f"  slots:       {_slots_line(slots)}")
     for row in _holder_rows(slot_holders):

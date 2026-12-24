@@ -17,6 +17,10 @@ Description=Jarvis Hub — personal AI cabinet (FastAPI)
 Documentation=https://github.com/andrei649/jarvis-hub
 After=network-online.target
 Wants=network-online.target
+# The same hub under its other name (README.md, "Rename the services"): never both at once,
+# starting one stops the other. In a renamed copy these two lines name jarvis-hub.service.
+Conflicts=nerva.service
+After=nerva.service
 
 [Service]
 # H283: the hub tells systemd when it is ready (sd_notify READY=1, once its port is

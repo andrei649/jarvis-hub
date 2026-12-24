@@ -240,8 +240,8 @@ h send hi --channel telegram --subject s --quiet
 h send --file x --to t
 - desktop status  # looks at this computer
 - desktop grant display  # opens a settings window of this computer
-- service install --dry-run --force --now  # for the default profile only; writes outside every profile
-r service uninstall --dry-run
+- service install --dry-run --force --now --name nerva  # for the default profile only; writes outside every profile
+r service uninstall --dry-run --name nerva
 r service show
 ! uninstall --dry-run --confirm --purge-data --yes-purge /none --no-backup --gui --root .
 r uninstall --dry-run --gui-only

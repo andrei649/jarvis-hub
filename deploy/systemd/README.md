@@ -39,6 +39,7 @@ nerva service install --now       # ~/.config/systemd/user/jarvis-hub.service, e
 loginctl enable-linger "$USER"    # keep it running after you log out
 nerva service show                # installed or not, and why the last runs ended
 nerva service uninstall           # stop it and remove the file the install wrote
+nerva service install --name nerva   # the same unit as nerva.service (see "Rename the services")
 ```
 
 The unit runs this checkout's `serve.py` with the interpreter `nerva` runs under, as you,
@@ -62,6 +63,47 @@ from one started by hand while the unit is installed (`… is installed but stop
 hub runs outside it`, or `… installed and active but not managing this hub` when the unit
 runs another one). With no hub answering on this machine it still says whether the unit
 is installed and stopped.
+
+## Rename the services
+
+The units are called `jarvis-hub.service` and `jarvis-runtime.service`. Nothing requires another
+name, and an update never renames them. If you want `nerva.service`, `nerva status` and `nerva service
+show` / `uninstall` recognise it as well as the current one.
+
+Both units work on the same data folder (`JARVIS_HOME=/var/lib/jarvis-hub`), so **stop, rename and
+start them together**. Never copy a unit to its new name and leave the old one: that is two hubs,
+or two runtime supervisors, on one data folder.
+
+```bash
+# 1. stop both and take them out of the boot
+sudo systemctl disable --now jarvis-hub jarvis-runtime
+
+# 2. rename both (move, do not copy)
+sudo mv /etc/systemd/system/jarvis-hub.service /etc/systemd/system/nerva.service
+sudo mv /etc/systemd/system/jarvis-runtime.service /etc/systemd/system/nerva-runtime.service
+
+# 3. let each name the other name it must never run beside
+sudo sed -i -E 's/^(Conflicts|After)=nerva\.service$/\1=jarvis-hub.service/' /etc/systemd/system/nerva.service
+sudo sed -i -E 's/^(Conflicts|After)=nerva-runtime\.service$/\1=jarvis-runtime.service/' /etc/systemd/system/nerva-runtime.service
+
+# 4. start both under the new names
+sudo systemctl daemon-reload
+sudo systemctl enable --now nerva nerva-runtime
+nerva status                         # systemd — running as nerva.service
+```
+
+Leave out `jarvis-runtime` where you did not install it. If you changed a unit with
+`systemctl edit`, move its folder too in step 2 (`jarvis-hub.service.d` to `nerva.service.d`,
+`jarvis-runtime.service.d` to `nerva-runtime.service.d`). The data folder, `/etc/jarvis-hub` and the
+service user keep their names: the units point at them. Afterwards read `nerva` for `jarvis-hub`
+and `nerva-runtime` for `jarvis-runtime` in every `systemctl` and `journalctl` command of the
+guides, and in your own monitors and scripts. To go back, do the same with the names swapped.
+
+The per-user service is renamed by its own command: `nerva service uninstall`, then
+`nerva service install --name nerva --now`. An install is refused while the hub is a service under the
+other name, as a user or a system unit, and `--force` does not change that. If two are installed
+anyway, `nerva status` says so, and the shipped units stop one when the other starts (systemd's
+`Conflicts=`, between units of the same kind: a system unit cannot stop a user unit).
 
 ## Crashes
 
