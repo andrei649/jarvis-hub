@@ -21,6 +21,17 @@ from agents.core.llm.egress import llm_async_client
 from agents.core.llm.openrouter import OpenRouterBackend
 from agents.core.llm.provider_errors import ProviderFailure
 from agents.core.llm.turn_retry import TurnRetryState
+from tests.test_h362_stream_tool_turns import (  # noqa: F401 - one provider that streams tool rounds
+    ANSWER,
+    CUT,
+    NARRATION,
+    OVERLOADED,
+    WIRES,
+    chat,
+    claude_frames,
+    sse,
+)
+from tests.test_h362_stream_tool_turns import FINAL as SPOKEN
 from tests.test_h374_provider_chain import (  # noqa: F401 - the booted hub and its providers
     CLAUDE,
     booted,
@@ -525,3 +536,66 @@ def test_every_kind_has_its_words_and_no_code_is_unknown_to_a_client():
             assert "{" not in failure_surface.failure_line(record)
     assert failure_surface.failure_line({"title": 3}) == failure_surface.failure_line(None) == ""
 
+
+
+# ── a tool round that is shown while the model writes it (H362) ──────────────
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    seconds = []
+
+    async def wait(_state, delay):
+        seconds.append(delay)
+
+    monkeypatch.setattr(TurnRetryState, "wait", wait)
+    order()
+    return seconds
+
+
+PASSING = {"anthropic": "overloaded", "gemini": "overloaded", "openrouter": "server_error", "xai": "server_error"}
+
+
+@pytest.mark.parametrize("name", PASSING)
+async def test_a_streamed_tool_round_is_asked_again_while_nothing_of_it_was_shown(chat, waits, name):  # noqa: F811
+    chat.on(name, lambda request: sse([OVERLOADED[name]]), (ANSWER,))
+    end = await chat.ask()
+    assert end["text"] == SPOKEN == chat.text() and why(end) is None
+    assert len(chat.sent) == 2 and len(waits) == 1
+
+
+@pytest.mark.parametrize("name", PASSING)
+async def test_a_streamed_tool_round_whose_words_were_shown_is_not_asked_again(chat, waits, name):  # noqa: F811
+    begun = list(claude_frames(NARRATION))[:4] if name == "anthropic" else [
+        frame for frame in WIRES[name][1](NARRATION) if frame != "[DONE]" and "response.completed" not in str(frame)
+        and "finishReason" not in str(frame) and "'finish_reason': 'stop'" not in str(frame)]
+    chat.on(name, lambda request: sse([*begun, OVERLOADED[name]]))
+    end = await chat.ask()
+    assert len(chat.sent) == 1 and waits == [] and chat.text().startswith("I will look")
+    assert why(end)["code"] == PASSING[name]
+
+
+@pytest.mark.parametrize("name", CUT)
+async def test_a_streamed_tool_round_that_ends_without_its_end_is_named_as_cut_off(chat, waits, name):  # noqa: F811
+    chat.on(name, lambda request: sse(CUT[name]()))
+    assert why(await chat.ask())["code"] == "idle_timeout" and waits == []
+
+
+DECLINED = {
+    "openrouter": [{"choices": [{"index": 0, "delta": {"refusal": f"I will not {MARKER}"}}]},
+                   {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}, "[DONE]"],
+    "deepinfra": [{"choices": [{"index": 0, "delta": {}, "finish_reason": "content_filter"}]}, "[DONE]"],
+    "gemini": [{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}],
+    "openai-responses": [{"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": "content_filter"}}}],
+    "anthropic": [frame | {"delta": {"stop_reason": "refusal"}} if frame["type"] == "message_delta" else frame
+                  for frame in claude_frames(())],
+}
+
+
+@pytest.mark.parametrize("name", DECLINED)
+async def test_a_message_declined_in_a_streamed_tool_round_is_a_refusal(chat, waits, name):  # noqa: F811
+    chat.on(name, lambda request: sse(DECLINED[name]))
+    end = await chat.ask()
+    assert why(end)["code"] == "content_policy" and len(chat.sent) == 1 and waits == []
+    assert end["text"] and MARKER not in json.dumps(chat.events)
