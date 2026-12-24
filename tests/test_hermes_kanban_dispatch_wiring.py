@@ -330,9 +330,9 @@ async def test_approved_tick_bounds_settings_and_calls_real_worker_tick(
 def test_a_refill_during_the_night_shift_keeps_the_stricter_risk_limit(
     tmp_path, monkeypatch, night_shift, given, expected
 ):
-    from datetime import datetime
+    from agents.core import owner_clock
 
-    hour = datetime.now().hour
+    hour = owner_clock.at().hour
     settings = {"autonomy.night_shift": night_shift,
                 "autonomy.night_start": hour, "autonomy.night_end": (hour + 2) % 24}
     orch = SimpleNamespace(get_setting=lambda key, default=None: settings.get(key, default))

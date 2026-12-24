@@ -388,7 +388,7 @@ describe('JobsPanel', () => {
       [4, '#accepts', 'sent', []], [5, '#refuses', 'unsent', ['retry', 'acknowledge']], [6, '#drops', 'unknown', ['acknowledge']],
     ]) {
       const row = screen.getByText(`#${id}`, {exact: true}).parentElement;
-      expect(row.textContent).toContain(`run #${id > 3 ? 2 : 1} · ${target}${state}`);
+      expect(row.textContent).toContain(`run #${id > 3 ? 2 : 1} · Telegram, ${target} · chosen in the job${state}`);
       expect(['retry', 'acknowledge'].filter(verb => screen.queryByRole('button', {name: `${verb} #${id}`}))).toEqual(offered);
     }
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);

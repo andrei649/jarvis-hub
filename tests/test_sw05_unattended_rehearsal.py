@@ -171,7 +171,7 @@ def test_a_job_whose_hub_is_killed_during_a_send_runs_once_per_due_time_and_keep
                 ("#drops", "unknown"): "acknowledge"}
     code, listed = place.nerva("list", "--all")
     assert code == EXIT_OK
-    shown = [re.fullmatch(r"#(\d)  job (\w+)  run #(\d)  (\S+)  (\w+)  attempts 1  revision (\w+)  (.+)", line).groups()
+    shown = [re.fullmatch(r"#(\d)  job (\w+)  run #(\d)  (\S+) -> Telegram, \S+  (\w+)  attempts 1  revision (\w+)  (.+)", line).groups()
              for line in listed.splitlines()]
     assert shown == [(str(row["id"]), harvest, str(row["run_id"]), row["target"], row["status"], row["revision"],
                       expected[row["target"], row["status"]]) for row in rows]

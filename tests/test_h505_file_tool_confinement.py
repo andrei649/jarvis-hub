@@ -288,7 +288,7 @@ def test_the_stores_the_hub_itself_protects_are_refused_where_it_keeps_them(broa
     for store in (pairing.DEFAULT_PATH, capability.DEFAULT_KILL_PATH):
         assert refused(broad.data / Path(store).name), store
     # Who may command it from another machine: the A2A peers and the shared secrets they
-    # sign with (in clear), the remote room members, and the OpenAI-compatible API's keys
+    # sign with, the remote room members, and the OpenAI-compatible API's keys
     # — a store that names its file only when it is built, here in a data root of its own.
     with monkeypatch.context() as elsewhere:
         elsewhere.setenv("JARVIS_HOME", str(tmp_path / "elsewhere"))
@@ -299,7 +299,7 @@ def test_the_stores_the_hub_itself_protects_are_refused_where_it_keeps_them(broa
 
 
 async def test_the_a2a_peers_shared_secrets_stay_out_of_every_file_tool(tmp_path, monkeypatch):
-    """The real A2A store holds each peer's shared HMAC secret in clear, beside the
+    """The real A2A store holds each peer's shared HMAC secret, encrypted since H495, beside the
     allowlist of agents that may command the hub. ``file_read`` needs no approval, so
     under a root that covers the data root no tool may open, find, show or change it."""
     from agents.core import a2a
@@ -311,12 +311,12 @@ async def test_the_a2a_peers_shared_secrets_stay_out_of_every_file_tool(tmp_path
     store = data / Path(a2a.DEFAULT_PATH).name
     a2a.A2ARegistry(path=store).add_peer("peer-1", secret=PEER_SECRET)
     kept = store.read_bytes()
-    assert PEER_SECRET.encode() in kept
+    assert b'"secret": "[sealed:' in kept and PEER_SECRET.encode() not in kept
     tools = FileTools(FileScope([home]), snapshots=SnapshotStore(tmp_path / "snapshots"))
     for extra in ({}, {"raw": True}):
         out = await tools.read_file({"path": str(store), **extra})
         assert out == {"ok": False, "reason": "secret_path"}, extra
-    found = await tools.search_files({"pattern": PEER_SECRET, "path": str(home)})
+    found = await tools.search_files({"pattern": "sealed:", "path": str(home)})
     assert found["ok"] is True and found["matches"] == [] and found["hidden"] >= 1
     listed = await tools.list_dir({"path": str(data)})
     assert listed["ok"] is True and listed["hidden"] >= 1

@@ -252,7 +252,7 @@ def test_the_planted_credential_is_in_no_file_of_the_hub_and_in_no_file_name(hub
     assert leaks(hub.data) == [] and leaks(hub.fixed) == [] and hub.paused == []
     # Each of these was written by the walk: the file holds the text around the credential, and
     # in its place a mask (nobody needs the credential there) or its ciphertext (somebody does).
-    masked = ["walk.json", "walk.jsonl", "run_history.json", "learning/jarvis.jsonl", "exports"]
+    masked = ["walk.json", "walk.jsonl", hub.orch.run_history.path, "learning/jarvis.jsonl", "exports"]
     sealed = ["workshop_studio", "research_reports", "market", "data_spaces.json", "webhooks.json", "kanban/kanban/boards/walk",
               "e2e_sync_state.json", hub.queue.db_path, hub.orch.jobs.store._path, hub.orch.missions.db_path, hub.orch.rooms.path,
               feedback_store._db.path, "notes.db", hub.workflows]
@@ -718,6 +718,28 @@ def test_a_database_finds_the_same_text_again(data):
     conn.close()
 
 
+def test_nothing_is_written_while_the_hubs_own_credentials_cannot_be_read(data, monkeypatch):
+    """Every text would count as one, and a status that is sealed is a row that no query finds again."""
+    from agents.core.channels import outbound_safety
+
+    def fails(_text):
+        raise OSError("the store of keys cannot be read")
+
+    with sqlite3.connect(data / "x.db", factory=store_seal.SealedConnection) as conn:
+        conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, status TEXT)")
+        conn.execute("INSERT INTO tasks (status) VALUES (?)", ("approved",))
+        with monkeypatch.context() as patch:
+            patch.setattr(outbound_safety, "_known_redactor", fails)
+            for write in ("INSERT INTO tasks (status) VALUES (?)", "UPDATE tasks SET status = ?",
+                          "DELETE FROM tasks WHERE status = ?"):
+                with pytest.raises(store_seal.SealUnavailable, match="could not be read"):
+                    conn.execute(write, ("finished",))
+            assert conn.execute("SELECT id FROM tasks WHERE status = ?", ("approved",)).fetchall() == [(1,)]
+        assert conn.execute("SELECT id FROM tasks WHERE status = 'approved'").fetchall() == [(1,)]
+        conn.execute("UPDATE tasks SET status = ?", ("finished",))
+        assert conn.execute("SELECT id FROM tasks WHERE status = 'finished'").fetchall() == [(1,)]
+
+
 @pytest.mark.parametrize("value", [{"password": 44712233, "n": 1}, {"secret": {"a": [1, "x"]}, "n": 1}, {"a": {"api_key": ["x", 2]}}])
 def test_a_named_value_that_is_no_text_is_sealed_and_masked_whole(data, value):
     for text in (json.dumps(value), json.dumps({"inner": json.dumps(value), "n": 2}), json.dumps(value, indent=2)):
@@ -1095,7 +1117,7 @@ _WRITES_NO_TEXT = {
         autonomy/mediation_head_store.py boot_refusal.py codeintel/lsp/trust.py cost_tracker.py extensions/activation_hints.py
         extensions/consent.py extensions/manifest_catalog.py extensions/submission.py first_action.py hub_update.py
         hub_update_apply.py image_generation_runtime.py cloud_image_runtime.py ingestion/embedder.py install_identity.py
-        kanban/dispatcher.py lifecycle_ledger.py llm/local_fitness.py llm/nous_models.py llm/providers/install_service.py mcp/process_guard.py
+        kanban/dispatcher.py lifecycle_ledger.py llm/live_models.py llm/local_fitness.py llm/model_catalog.py llm/nous_models.py llm/providers/install_service.py mcp/process_guard.py
         mcp/token_registry.py observability/benchmark.py observability/evidence_receipt.py
         observability/local_live_reality.py observability/operator_benchmark.py observability/reality_evidence.py
         profile_endpoint.py resource_pressure.py security/command_content_scanner.py security/credential_scope.py

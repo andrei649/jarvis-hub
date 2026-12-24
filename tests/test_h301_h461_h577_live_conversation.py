@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime
 from types import SimpleNamespace
 
+from agents.core import owner_clock, settings_db
 from agents.core import session_heartbeat as hb
-from agents.core import settings_db
 from agents.core.checkpoint import CheckpointManager
 from agents.core.llm.tool_protocol import ToolTurn
 from agents.core.memory.persistence import load_memory_snapshot
@@ -50,7 +49,7 @@ async def _running(tmp_path, monkeypatch, reply="Noted."):
 
 
 def _clock(at):
-    return datetime.fromtimestamp(at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    return owner_clock.shown(at, "%Y-%m-%d %H:%M:%S %Z")
 
 
 async def test_a_typed_instruction_returns_to_its_conversation_after_a_restart_until_cleared(tmp_path, monkeypatch):

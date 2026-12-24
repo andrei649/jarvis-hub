@@ -267,6 +267,11 @@ def _masked(text: str) -> str:
     return _B64.sub(_mask_base64, _mask_encoded(out))
 
 
+def can_check() -> bool:
+    """Whether a text can be told from a credential now: the scanners run, and what the hub holds can be read."""
+    return scrub_stored_text("ordinary words") == "ordinary words"
+
+
 def _read_plain(text: str) -> tuple[str, bool]:
     """*text* masked by rules that read it as it is written, JSON or not, and whether something
     was found only without its hidden characters (the answer then lacks all of them)."""

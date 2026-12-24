@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import httpx
 import pytest
 
 from agents.core.llm.reasoning_effort import (
@@ -455,14 +456,19 @@ def test_a_reasoning_delta_never_lands_in_the_answer():
 
 def test_the_router_hands_the_backend_the_two_admin_settings(monkeypatch):
     """Without this the knob exists in the database and nowhere else."""
-    import inspect
-
     from agents.core.llm import hybrid_router
 
-    source = inspect.getsource(hybrid_router.HybridRouter.detect)
-    assert "self._admin_setting(" in source
-    assert 'reasoning_effort=setting("reasoning_effort"' in source
-    assert 'effort_overrides=setting("reasoning_effort_overrides"' in source
+    async def nobody(_client, url, **_kw):
+        raise httpx.ConnectError("nothing answers here")
+
+    kept = {"reasoning_effort": "high", "reasoning_effort_overrides": '{"claude-opus": ["low", "high"]}'}
+    monkeypatch.setattr(httpx.AsyncClient, "get", nobody)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic")
+    monkeypatch.setattr(hybrid_router.HybridRouter, "_admin_setting", staticmethod(lambda key, default: kept.get(key, default)))
+    router = hybrid_router.HybridRouter()
+    asyncio.run(router.detect())
+    assert router._claude_backend.reasoning_effort == "high"
+    assert router._claude_backend.effort_overrides == {"claude-opus": ("low", "high")}
 
 
 def test_the_settings_row_offers_the_ladder_and_nothing_else():

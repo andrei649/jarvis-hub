@@ -19,9 +19,10 @@ import sys
 import threading
 import time
 import wave
-import zipfile
 from pathlib import Path
 from typing import Any
+
+from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, ZipMemberReader
 
 from .local_providers import timeout_for
 from .sentence_stream import split_sentences
@@ -35,6 +36,8 @@ OTHER_PACKAGES = ("kokoro_tts", "kokoro")
 #: The model files the package's own release page offers, best first. One is enough.
 MODEL_FILES = ("kokoro-v1.0.onnx", "kokoro-v1.0.fp16.onnx", "kokoro-v1.0.int8.onnx")
 VOICES_FILE = "voices-v1.0.bin"
+#: The real file holds 54 voices of half a megabyte each.
+_VOICES_LIMITS = ArchiveLimits(max_members=2_000, max_bytes=1024 ** 3)
 #: The folder as a person writes it. The real path stays out of reports: the capabilities route is open.
 SHOWN_DIR = "<data>/voice/kokoro"
 DEFAULT_BRITISH = "bm_george"
@@ -123,9 +126,9 @@ def ready(has_package: bool) -> bool:
 def _names(voices: Path) -> list[str]:
     """The voices in the file, read from its table of contents (it is a zip of arrays)."""
     try:
-        with zipfile.ZipFile(voices) as archive:
-            return sorted(name[: -len(".npy")] for name in archive.namelist() if name.endswith(".npy"))
-    except (OSError, zipfile.BadZipFile):
+        with ZipMemberReader(voices, limits=_VOICES_LIMITS) as archive:
+            return [name[: -len(".npy")] for name in archive.names() if name.endswith(".npy")]
+    except ArchiveRejected:
         return []
 
 

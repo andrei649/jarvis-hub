@@ -290,15 +290,29 @@ def test_a_model_failure_message_is_not_drafted_as_the_review(hub):
     assert hub.cards(hook) == []
 
 
-@pytest.mark.parametrize("cause", ["redactor fails", "key stored since", "edited"])
+def test_no_answer_is_taken_while_the_stored_keys_cannot_be_read(hub, monkeypatch):
+    """The hub records nothing it could not check, so the card still waits afterwards, as it was."""
+    hook = hub.hook()
+    hub.deliver(hook)
+    card, = hub.cards(hook)
+    with monkeypatch.context() as patch:
+        broken_redactor(patch)
+        with pytest.raises(OSError, match="could not be read"):          # the test client raises what the hub answers 500 for
+            hub.client.post(f"/autonomy/tasks/{card['id']}/decision", json={"action": "accept"}, headers=ADMIN)
+        assert hub.github.writes == []
+    assert [row["id"] for row in hub.cards(hook)] == [card["id"]]
+    hub.decide(card, "accept")
+    write, = hub.github.writes
+    assert json.loads(write.content)["body"] == card["payload"]["fields"]["body"]
+
+
+@pytest.mark.parametrize("cause", ["key stored since", "edited"])
 def test_an_approved_text_that_cannot_be_posted_as_shown_is_not_posted_at_all(hub, monkeypatch, cause):
     hook = hub.hook()
     hub.deliver(hook)
     card, = hub.cards(hook)
     if cause == "edited":
         hub.edit(card, "Never print ghp_" + "a1B2" * 9)
-    elif cause == "redactor fails":
-        broken_redactor(monkeypatch)
     else:
         monkeypatch.setenv("SOME_API_KEY", "the total is always 0")
     result = hub.decide(card, "accept").result

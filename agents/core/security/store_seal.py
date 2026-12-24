@@ -12,7 +12,9 @@ What counts as a credential is ``store_scrub.scrub_stored_text``'s answer, and o
 part is encrypted: the rest stays readable, and JSON stays JSON. The key is the hub's own at-rest
 key (``security/secrets.enc.key`` in the data folder, or ``JARVIS_SECRET_KEY``). Without it a
 sealed part stays sealed (:func:`unopened`): it is never shown as if it were the text, and what
-holds one does not run. A text that needs sealing and cannot be sealed is not written.
+holds one does not run. A text that needs sealing and cannot be sealed is not written. One that
+cannot be checked is encrypted whole, except in a database: there it is not written, because a status
+or a date would be sealed with it, and no query would find that row again.
 
 :class:`SealedConnection` does this for every text a SQLite store writes or reads, and
 :func:`seal_earlier` for what the file already held.
@@ -40,6 +42,7 @@ from .store_scrub import (
     MASK,
     SEALED,
     Place,
+    can_check,
     find_credentials,
     holds_credential,
     pair_up,
@@ -228,13 +231,21 @@ def _texts(parameters: Any) -> list[str]:
     return [value for value in values if isinstance(value, str) and len(value) >= 8]
 
 
-def _sealed_parameters(parameters: Any) -> Any:
+#: A statement that stores nothing.
+_READS = re.compile(r"\s*(?:SELECT|PRAGMA|EXPLAIN)\b", re.IGNORECASE)
+
+
+def _sealed_parameters(parameters: Any, sql: str = "") -> Any:
     if not parameters:
         return parameters
     if not isinstance(parameters, Mapping):
         parameters = tuple(parameters)              # read twice below; it may be read only once
     if not holds_credential(_texts(parameters)):    # asked once for the whole row
         return parameters
+    if not can_check():
+        if _READS.match(sql):
+            return parameters
+        raise SealUnavailable("the credentials this hub holds could not be read, so this was not checked and not stored")
     values = parameters.values() if isinstance(parameters, Mapping) else parameters
     sealed = [seal_text(value) if isinstance(value, str) and len(value) >= 8 else value for value in values]
     return dict(zip(parameters, sealed, strict=True)) if isinstance(parameters, Mapping) else tuple(sealed)
@@ -249,7 +260,7 @@ def _sealed_rows(rows: Iterable) -> Iterable:
 
 class _SealedCursor(sqlite3.Cursor):
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
-        return super().execute(sql, _sealed_parameters(parameters))
+        return super().execute(sql, _sealed_parameters(parameters, sql))
 
     def executemany(self, sql: str, rows: Iterable, /) -> sqlite3.Cursor:
         return super().executemany(sql, _sealed_rows(rows))

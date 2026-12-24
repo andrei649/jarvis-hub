@@ -795,7 +795,8 @@ def _db_path_key() -> str:
 
 
 def _read_persisted_values() -> dict[tuple[str, str], Any] | None:
-    """Validate an existing store before any schema migration or setting write."""
+    """Validate an existing store before any schema migration or setting write. A database without a single
+    table is one that a first start made and could not write to (a full disk): it holds as much as no file."""
     if not DB_PATH.exists():
         return None
     try:
@@ -803,6 +804,8 @@ def _read_persisted_values() -> dict[tuple[str, str], Any] | None:
         try:
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise sqlite3.DatabaseError("integrity check failed")
+            if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+                return None
             rows = conn.execute("SELECT category, key, value, opts FROM settings").fetchall()
             values = {}
             for category, key, value, opts in rows:

@@ -150,6 +150,30 @@ def test_put_category_ignores_unknown_key(temp_db):
     assert by_key["max_tokens"]["value"] == 512
 
 
+def test_a_first_start_that_could_not_write_does_not_stop_the_next_one(tmp_path, monkeypatch):
+    """SQLite makes the file before it writes: on a full disk one without a table stays."""
+    for name, mode in (("a.db", None), ("b.db", "wal")):
+        monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / name)
+        settings_db.DB_PATH.touch()
+        if mode:
+            conn = sqlite3.connect(settings_db.DB_PATH)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.close()
+            assert settings_db.DB_PATH.stat().st_size > 0
+        settings_db.init_db()
+        assert settings_db.get_value("llm", "backend_type") == "auto"
+    for damaged in (b"not a database", None):                   # these held something
+        settings_db.DB_PATH.unlink()
+        if damaged:
+            settings_db.DB_PATH.write_bytes(damaged)
+        else:
+            conn = sqlite3.connect(settings_db.DB_PATH)
+            conn.execute("CREATE TABLE other (x)")
+            conn.close()
+        with pytest.raises(settings_db.SettingsUnreadable):
+            settings_db.init_db()
+
+
 def test_get_unknown_category_empty(temp_db):
     assert temp_db.get_category("nonexistent") == []
 

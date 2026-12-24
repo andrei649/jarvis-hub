@@ -222,7 +222,7 @@ READS = {"approvals": "", "memory": "approval", "personality": "kind", "verify":
 #: These read, work, act on one conversation, reload what is saved, or act on the whole installation.
 NO_SETTING = """
 agents approve bg blueprint branch btw bundle bundles checkpoints commands compress context debug delegations deny diff
-egress goal heartbeat help insights jobs kanban loop new open pause plan proactive profile project recap refine
+egress goal heartbeat help insights jobs kanban loop new open pause plan proactive processes profile project queue recap refine
 reload_mcp reload_skills remind reset restart resume retry review rollback save sessions status steer stop subgoal suggestions
 title topic undo update usage version voice whoami worktree
 """
