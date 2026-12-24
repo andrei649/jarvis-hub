@@ -53,7 +53,9 @@ def gemini_answers(row):
 
 
 def claude_streams(row):
-    text = [{"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "claude answer"}},
+    text = [{"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "claude answer"}},
+            {"type": "content_block_stop", "index": 0},
             {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}}]
     return httpx.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in text))
 
