@@ -22790,6 +22790,8 @@ export interface components {
             result?: string | null;
             /** Block Reason */
             block_reason?: string | null;
+            /** Wake At */
+            wake_at?: string | null;
             /** Summary */
             summary?: string | null;
             /** Metadata */
@@ -26212,6 +26214,8 @@ export interface components {
         ReloadBody: Record<string, never>;
         /** RenameBoardBody */
         RenameBoardBody: {
+            /** Dispatch Paused */
+            dispatch_paused?: boolean | null;
             /** Name */
             name?: string | null;
             /** Description */
@@ -27929,6 +27933,8 @@ export interface components {
             result?: string | null;
             /** Block Reason */
             block_reason?: string | null;
+            /** Wake At */
+            wake_at?: string | null;
             /** Summary */
             summary?: string | null;
             /** Metadata */

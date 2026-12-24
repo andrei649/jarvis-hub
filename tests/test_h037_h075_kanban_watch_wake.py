@@ -322,6 +322,23 @@ async def test_a_board_description_that_cannot_be_read_keeps_no_other_board_wait
     assert house.status(parked) == "ready"
 
 
+async def test_a_board_in_a_folder_without_rights_keeps_no_other_board_waiting_or_off_the_page(house):
+    await house.says("boards", "create", "alpha")
+    parked = await house.add("later")
+    await house.says("schedule", parked, "--at", "+1h")
+    folder = house.controller.home / "kanban" / "boards" / "alpha"
+    folder.chmod(0)
+    house.ahead = 3700
+    try:
+        await house.look(until=lambda: house.woken(parked))
+        assert house.status(parked) == "ready"
+        assert "alpha" in await house.says("boards", "list")
+        page = await house.client.get("/api/kanban/boards")
+        assert page.is_success and [board["slug"] for board in page.json()["boards"]] == ["default", "alpha"]
+    finally:
+        folder.chmod(0o700)
+
+
 async def test_a_damaged_board_is_still_listed_and_shown(house):
     for slug in ("broken", "torn"):
         await house.says("boards", "create", slug)
@@ -380,6 +397,15 @@ async def test_owner_chat_parks_moves_and_wakes_a_card_and_its_board_stays_pause
     row, = house.queue.list()
     assert (row.payload["board"], row.payload["task_id"], row.status) == ("default", tid, "blocked"), "it waits for a yes"
     assert "--board" not in row.payload and house.seen == []
+
+
+async def test_a_change_to_a_board_that_is_refused_does_not_pause_it(house):
+    path = "/api/kanban/boards/default"
+    refused = await house.client.patch(path, json={"dispatch_paused": True, "default_workdir": "relative"})
+    assert refused.status_code in (400, 403), refused.text
+    assert (await house.client.get("/api/kanban/config")).json()["dispatch_paused"] is False
+    both = await house.client.patch(path, json={"dispatch_paused": True, "name": "Home"})
+    assert both.is_success and both.json()["board"]["dispatch_paused"] is True and both.json()["board"]["name"] == "Home"
 
 
 async def test_a_pause_and_an_export_are_for_the_board_that_is_named_either_way(house):

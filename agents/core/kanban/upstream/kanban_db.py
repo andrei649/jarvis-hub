@@ -434,7 +434,10 @@ def board_exists(board: str | None = None) -> bool:
 
 
 def _dir_holds_board(d: Path) -> bool:
-    return (d / "board.json").exists() or (d / "kanban.db").exists()
+    try:
+        return (d / "board.json").exists() or (d / "kanban.db").exists()
+    except PermissionError:              # a folder nobody may look into (Nerva, H037): opening it says so
+        return True
 
 
 def _board_path(

@@ -939,19 +939,23 @@ def create_board(payload: CreateBoardBody):
 def rename_board(slug: str, payload: RenameBoardBody):
     _scope(mutate=True)
     slug = _board(slug)
-    if payload.dispatch_paused is not None:
-        with _conn(slug, mutate=True) as (_slug, conn):
-            wakes.set_paused(conn, payload.dispatch_paused)
-        if payload.model_fields_set == {"dispatch_paused"}:
-            # board.json stays as it is: an approval covers it, and a pause must not void one.
-            return {"board": {**_annotate_board(kb.read_board_metadata(slug)),
-                              "dispatch_paused": payload.dispatch_paused}}
+
+    def set_pause():
+        if payload.dispatch_paused is not None:
+            with _conn(slug, mutate=True) as (_slug, conn):
+                wakes.set_paused(conn, payload.dispatch_paused)
+
+    if payload.model_fields_set == {"dispatch_paused"}:
+        # board.json stays as it is: an approval covers it, and a pause must not void one.
+        set_pause()
+        return {"board": {**_annotate_board(kb.read_board_metadata(slug)), "dispatch_paused": wakes.pause_shown(slug)}}
     updates = _board_workspace_updates(payload, kb.read_board_metadata(slug))
     was = kb.read_board_metadata(slug)
     try:                                  # H495: as the board was shown, with its credentials masked
         name, description = restore_edit((was.get("name"), was.get("description")), (payload.name, payload.description))
     except MaskedEdit as exc:
         raise _error(400, str(exc)) from None
+    set_pause()                           # after every reason to refuse the rest of the change
     meta = kb.write_board_metadata(slug, name=name, description=description,
                                    icon=payload.icon, color=payload.color, **updates)
     return {"board": {**_annotate_board(meta), "dispatch_paused": wakes.pause_shown(slug)}}

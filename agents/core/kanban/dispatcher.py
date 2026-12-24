@@ -336,9 +336,14 @@ class KanbanDispatcher:
         return found
 
     def _boards(self):
+        def there(slug):
+            try:
+                return kb.kanban_db_path(slug).is_file()
+            except PermissionError:
+                return True                                  # opening it fails, and that names the board in the log
+
         with kanban_scope(KanbanContext(self.home, "dispatcher", can_mutate=True)):
-            return [meta["slug"] for meta in kb.list_boards(include_archived=False)
-                    if kb.kanban_db_path(meta["slug"]).is_file()]
+            return [meta["slug"] for meta in kb.list_boards(include_archived=False) if there(meta["slug"])]
 
     def _watch_board(self, board, queue):
         """One board of :meth:`watch`; one that cannot be read does not keep the others waiting."""
