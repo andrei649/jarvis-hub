@@ -338,7 +338,9 @@ def test_a_test_that_kills_its_process_is_recorded_and_reproduced(crashing):
     assert done.returncode == 1, done.stdout
     assert {row["nodeid"] for row in _manifest(out)["failures"]} == {"tests/test_dies.py::test_ends_the_process"}
     again = _call(crashing, "rerun", str(out))   # serial: here pytest itself dies, and reports nothing
-    assert again.returncode == 1 and "reproduced: 1 of 1 failed again" in again.stdout, again.stdout
+    # It can have died of something else this time, so the verdict does not call it the same failure.
+    assert again.returncode == 1 and "reproduced: 1 of 1 ended the test process again" in again.stdout, again.stdout
+    assert "same message" not in again.stdout.splitlines()[-1]
 
 
 def test_a_file_that_cannot_be_imported_is_recorded_and_reproduced(crashing):
@@ -368,6 +370,87 @@ def test_a_run_that_is_stopped_says_so_and_what_was_running(crashing):
     record = _manifest(out)
     assert (record["status"], record["exit_code"]) == ("interrupted", 130)
     assert record["in_flight"] == {"main": "tests/test_waits.py::test_waits"}
+
+
+def test_a_run_in_which_nothing_happens_is_stopped_and_names_the_test_it_hangs_in(tmp_path):
+    repo = _repo(tmp_path / "repo", {"tests/test_stuck.py": "import time\n\ndef test_quick():\n    pass\n\n"
+                                                            "def test_stuck():\n    time.sleep(600)\n"})
+    out, started = repo / "logs" / "stuck", time.monotonic()
+    done = _call(repo, "run", "--file", "tests/test_stuck.py", "--workers", "1", "--out", str(out),
+                 "--stall-after", "4", "--", "--timeout=0")
+    assert done.returncode == 130 and time.monotonic() - started < 60, done.stdout
+    assert "stopped: no test started or ended for 4 s" in done.stdout
+    assert "interrupted during tests/test_stuck.py::test_stuck [gw0]" in done.stdout
+    record = _manifest(out)
+    assert record["status"] == "interrupted" and record["in_flight"] == {"gw0": "tests/test_stuck.py::test_stuck"}
+
+
+def test_the_limit_without_progress_is_above_every_limit_a_single_test_asks_for():
+    from scripts import test_shard as runner
+
+    asked = [int(number) for path in (ROOT / "tests").rglob("test_*.py")
+             for number in re.findall(r"mark\.timeout\((\d+)", path.read_text(encoding="utf-8"))]
+    assert asked and max(asked) < runner.STALLED_AFTER
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows ends a process outright: there is no SIGTERM to handle")
+def test_a_second_signal_does_not_cut_off_the_writing_of_the_record(crashing):
+    """GitHub sends the second one a moment after the first, while the record is being written."""
+    logs, out = crashing / "logs", crashing / "logs" / "twice"
+    logs.mkdir(exist_ok=True)
+    for name in ("started", "writing"):
+        (logs / name).unlink(missing_ok=True)
+    slow = ("import pathlib, sys, time; sys.path.insert(0, '.'); from scripts import test_shard as r\n"
+            "take = r._take_record\n"
+            "def slowly(out):\n    pathlib.Path('logs/writing').write_text(''); time.sleep(2); return take(out)\n"
+            "r._take_record = slowly\nr.ROOT = pathlib.Path('.').resolve()\nsys.exit(r.main(sys.argv[1:]))\n")
+    argv = [sys.executable, "-c", slow, "run", "--file", "tests/test_waits.py", "--workers", "0", "--out", str(out)]
+    with subprocess.Popen(argv, cwd=crashing, env=_env(), stdout=subprocess.DEVNULL) as child:
+        for name, number in (("started", signal.SIGINT), ("writing", signal.SIGTERM)):
+            until = time.monotonic() + 60
+            while not (logs / name).exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            child.send_signal(number)
+        assert child.wait(60) == 130
+    assert (_manifest(out)["status"], _manifest(out)["exit_code"]) == ("interrupted", 130)
+
+
+def test_a_test_whose_worker_was_lost_is_a_failure_and_not_still_running(tmp_path):
+    from scripts import test_shard as runner
+
+    (tmp_path / "running-gw1.txt").write_text(A, encoding="utf-8")
+    for when, flying in (("???", {}), ("died", {}), ("call", {"gw1": A})):   # after a failed call its teardown runs on
+        (tmp_path / "failures.jsonl").write_text(json.dumps({"nodeid": A, "when": when}) + "\n", encoding="utf-8")
+        assert runner._take_record(tmp_path)[2] == flying, when
+
+
+def test_a_lost_process_is_not_called_the_same_failure():
+    from scripts import test_shard as runner
+
+    def verdict(first, now):
+        rows = [[{"nodeid": nodeid, "when": when, "message": text} for nodeid, when, text in some] for some in (first, now)]
+        return runner._verdict(ROOT, {}, rows[0], [{"failures": rows[1], "outcomes": {}, "exit_code": 1, "status": "finished"}])
+
+    text, code = verdict([(A, "died", "")], [(A, "???", "")])
+    assert code == 1 and "1 of 1 ended the test process again" in text and "same message" not in text
+    text, code = verdict([(A, "died", ""), (B, "call", "m")], [(A, "died", ""), (B, "call", "m")])
+    assert code == 1 and "1 failed again with the same message, 1 ended the test process again" in text
+
+
+def test_a_rerun_that_cannot_start_never_says_that_the_failure_came_back(tmp_path, monkeypatch):
+    from scripts import test_shard as runner
+
+    with pytest.raises(runner.ShardError, match="cannot make"):
+        runner._new_rerun_dir(tmp_path / "gone")
+    nested = tmp_path / "manifest.json"
+    nested.write_text("[" * 200_000, encoding="utf-8")
+    assert runner.main(["rerun", str(nested)]) == 2
+
+    def broken(*_args):
+        raise RuntimeError("a fault of the runner itself")
+
+    monkeypatch.setattr(runner, "load_manifest", broken)
+    assert runner.main(["rerun", str(nested)]) == 2
 
 
 # ---------------------------------------------------------------- the CI workflow

@@ -28,11 +28,14 @@ python scripts/test_shard.py run --file tests/test_x.py --seed 7           # fro
 - The result directory holds `manifest.json` (seed, commit, arguments, files per worker in the order
   they ran, failures), `junit.xml`, `output.log` and `files.txt`. A rerun writes to `rerun-1`,
   `rerun-2`, … inside it and never changes the first result. Its exit code is never 0: 1 means the
-  failure came back (the last line says whether with the same message, by its first line), 3 that the test ran and
+  failure came back (the last line says whether with the same message, by its first line; of a test whose
+  process ended it cannot say why it ended), 3 that the test ran and
   passed, 2 that it was not tried here: it is gone or skipped, or pytest is not installed in this
   Python. Passing the second time does not make the first run green.
 - A run that was stopped or killed keeps the failures it had seen, and `rerun` works on it. It says
   that the run is not complete and which test was running.
+- A run in which no test starts or ends for 11 minutes (`--stall-after SECONDS`) is stopped in the same way, so a
+  suite that hangs names the test it hangs in instead of using up the whole time of a CI job.
 - Start with `--file`. The plain rerun imports the whole shard first, as the worker did, and that
   takes minutes; a test that passes alone and fails there depends on something an earlier file left behind.
 - In CI the ubuntu suite is the matrix `test-group`. To replay a red group, download its artifact

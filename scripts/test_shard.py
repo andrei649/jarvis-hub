@@ -22,6 +22,9 @@ goes to rerun-1, rerun-2, ... beside them and never touches the first failure. A
 0: 1 = it failed again (or, where the first run had recorded no failure, something failed now),
 3 = it ran and passed, and the first failure still stands, 2 = it was not tried here, because it is
 gone or skipped or pytest could not run, 130 = the rerun was stopped.
+
+A run in which no test starts or ends for --stall-after seconds is stopped as a stop signal stops
+it: exit 130, with the failures seen until then and the test each worker was in.
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ import subprocess  # nosec B404  # fixed argv lists only, never a shell
 import sys
 import threading
 import time
+import traceback
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,6 +53,11 @@ MAX_SEED = 2**32 - 1   # the range of PYTHONHASHSEED
 MAX_MANIFEST = 64 * 1024 * 1024
 EXIT_AGAIN, EXIT_USAGE, EXIT_NOT_REPRODUCED, EXIT_STOPPED = 1, 2, 3, 130
 STOP_PATIENCE = 4   # seconds; GitHub kills a step 10 s after the first signal
+# Seconds without a test that starts or ends, after which a run is taken for stuck and stopped. pytest-xdist can
+# wait for ever after a worker is lost. Above the longest limit a single test of this suite asks for.
+STALLED_AFTER = 660
+STOPPED_RE = re.compile(r"by a signal|no test started or ended for [\d.]+ s")
+LOST = ("died", "???")   # how a test ends whose process is gone; the second is xdist's word for it
 
 # What pytest's own norecursedirs leaves out, so a shard sees the files a plain run would.
 SKIPPED_DIRS = {"build", "dist", "node_modules", "venv", "__pycache__"}
@@ -139,50 +149,85 @@ def _copy_new(source, sink) -> None:
     sink.flush()
 
 
+def _on_stop_signals(handler) -> dict:
+    """Set `handler` for each stop signal; returns what was there (nothing outside the main thread)."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {number: signal.signal(number, handler) for number in STOP_SIGNALS}
+
+
 def _raise_interrupt(_signum, _frame):
     # Once is enough: GitHub sends a second signal while the first is still being dealt with.
-    for number in STOP_SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
+    _on_stop_signals(signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
-def _follow(argv: list[str], root: Path, env: dict[str, str], log: Path) -> tuple[int, bool]:
-    """Run argv, keep all it prints in `log` and show it as it comes: (exit code, interrupted).
+@contextmanager
+def _until_written():
+    """Around a run and the writing of its record: once the run has ended, a stop signal waits for the record."""
+    before = _on_stop_signals(_raise_interrupt)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _signs_of_life(out: Path) -> set:
+    """Changes whenever a test starts or ends (the recorder's files) or anything is printed."""
+    signs = set()
+    with os.scandir(out) as entries:
+        for entry in entries:
+            with suppress(OSError):   # it can be gone by now, which is a sign of life too
+                stat = entry.stat()
+                signs.add((entry.name, stat.st_size, stat.st_mtime_ns))
+    return signs
+
+
+def _follow(argv: list[str], root: Path, env: dict[str, str], out: Path, stall_after: float) -> tuple[int, str]:
+    """Run argv, keep all it prints in output.log and show it as it comes: (exit code, why it was
+    stopped, empty for a run that ended by itself).
 
     The child writes to the file itself. With a pipe, a process that a test left behind would
     hold the other end open and this runner would wait for it.
     """
+    log = out / "output.log"
     sink = getattr(sys.stdout, "buffer", None)
     # CI ends a step that is over its time with a signal; the record should still say how far it
     # got. The signal goes to the step's own process only, hence the `exec` in ci.yml.
-    before = {}
-    if threading.current_thread() is threading.main_thread():
-        before = {number: signal.signal(number, _raise_interrupt) for number in STOP_SIGNALS}
-    interrupted = False
-    try:
-        with log.open("wb") as out, log.open("rb") as shown:
-            child = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,  # nosec B603
-                                     stdout=out, stderr=subprocess.STDOUT)
+    _on_stop_signals(_raise_interrupt)
+    stopped = ""
+    with log.open("wb") as kept, log.open("rb") as shown:
+        child = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,  # nosec B603
+                                 stdout=kept, stderr=subprocess.STDOUT)
+        try:
+            signs, seen, looked = None, time.monotonic(), 0.0
+            while child.poll() is None:
+                if sink:
+                    _copy_new(shown, sink)
+                if (now := time.monotonic()) - looked >= 1:
+                    looked = now
+                    if (latest := _signs_of_life(out)) != signs:
+                        signs, seen = latest, now
+                    elif now - seen >= stall_after:
+                        stopped = f"no test started or ended for {stall_after:g} s"
+                        break
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            stopped = "by a signal"
+        if stopped:
+            _on_stop_signals(signal.SIG_IGN)
+            child.terminate()
             try:
-                while child.poll() is None:
-                    if sink:
-                        _copy_new(shown, sink)
-                    time.sleep(0.05)
-            except KeyboardInterrupt:
-                interrupted = True
-                child.terminate()
-                try:
-                    child.wait(STOP_PATIENCE)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-            if sink:
-                _copy_new(shown, sink)
-    finally:
-        for number, handler in before.items():
-            signal.signal(number, handler)
+                child.wait(STOP_PATIENCE)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        _on_stop_signals(signal.SIG_IGN)   # the record comes next, and `_until_written` puts them back
+        if sink:
+            _copy_new(shown, sink)
     code = child.returncode
-    return (EXIT_STOPPED if interrupted else 128 - code if code < 0 else code), interrupted
+    return (EXIT_STOPPED if stopped else 128 - code if code < 0 else code), stopped
 
 
 def _read_text(path: Path) -> str:
@@ -210,13 +255,18 @@ def _take_record(out: Path) -> tuple[dict[str, list[str]], list[dict], dict[str,
     """What the recorder plugin left in `out`: files per worker, failures, tests in flight."""
     workers = {path.stem.removeprefix("order-"): _read_lines(path)
                for path in sorted(out.glob("order-*.txt"), key=lambda p: (len(p.name), p.name))}
+    failures = _read_rows(out / "failures.jsonl")
+    # A test whose worker xdist has already given up is a failure, not something still running.
+    lost = {row.get("nodeid") for row in failures if row.get("when") in LOST}
     in_flight = {path.stem.removeprefix("running-"): nodeid
-                 for path in sorted(out.glob("running-*.txt")) if (nodeid := _read_text(path))}
-    return workers, _read_rows(out / "failures.jsonl"), in_flight
+                 for path in sorted(out.glob("running-*.txt"))
+                 if (nodeid := _read_text(path)) and nodeid not in lost}
+    return workers, failures, in_flight
 
 
 def execute(root: Path, out: Path, files: list[str], *, seed: int, workers: str,
-            pytest_args: list[str], only: list[str] | None = None, expect: list[str] | None = None) -> dict:
+            pytest_args: list[str], only: list[str] | None = None, expect: list[str] | None = None,
+            stall_after: float = STALLED_AFTER) -> dict:
     """Run pytest over `files` (collect them all, run just `only` when given) and say what happened.
 
     `outcomes` holds how each of the tests in `expect` ended; one that is not in it did not run.
@@ -233,19 +283,19 @@ def execute(root: Path, out: Path, files: list[str], *, seed: int, workers: str,
              f"@{out / 'files.txt'}"]
     env = {key: value for key, value in os.environ.items() if key not in OUTER_PYTEST_ENV}
     env["PYTHONHASHSEED"] = str(seed)
-    code, interrupted = _follow(argv, root, env, out / "output.log")
+    code, stopped = _follow(argv, root, env, out, stall_after)
     ran, failures, in_flight = _take_record(out)
     outcomes = {row["nodeid"]: row["outcome"] for row in _read_rows(out / "outcomes.jsonl")}
     known = {row.get("nodeid") for row in failures}
-    if not interrupted:
+    if not stopped:
         # A test that ends its whole process (os._exit, a crash, the timeout) reports nothing.
         failures += [{"nodeid": nodeid, "file": nodeid.split("::", 1)[0], "when": "died", "worker": worker,
                       "message": "the test process ended while this test was running"}
                      for worker, nodeid in in_flight.items() if nodeid not in known]
     if code == 0 and failures:
         code = 1
-    return {"argv": argv, "exit_code": code, "status": "interrupted" if interrupted else "finished",
-            "workers": ran, "failures": failures, "in_flight": in_flight, "outcomes": outcomes,
+    return {"argv": argv, "exit_code": code, "status": "interrupted" if stopped else "finished",
+            "stopped": stopped, "workers": ran, "failures": failures, "in_flight": in_flight, "outcomes": outcomes,
             "finished_at": _now()}
 
 
@@ -306,6 +356,7 @@ def _report_run(manifest: dict, out: Path, label: str) -> None:
     for row in failures:
         print(f"  {row['nodeid']} [{row['worker']}] {_first_line(row['message'])}")
     if manifest["status"] == "interrupted":
+        print(f"  stopped: {manifest['stopped']}")
         for worker, nodeid in manifest["in_flight"].items():
             print(f"  interrupted during {nodeid} [{worker}]")
     if manifest["exit_code"] == 0:
@@ -340,13 +391,16 @@ def cmd_run(root: Path, args: argparse.Namespace, pytest_args: list[str]) -> int
     _write_json(out / "manifest.json", manifest)
     print(f"{label}, seed {seed}: {len(files)} test files, result in {out}", flush=True)
     if files:
-        done = execute(root, out, files, seed=seed, workers=args.workers, pytest_args=pytest_args)
-        manifest.update({key: value for key, value in done.items() if key != "outcomes"})
+        with _until_written():
+            done = execute(root, out, files, seed=seed, workers=args.workers, pytest_args=pytest_args,
+                           stall_after=args.stall_after)
+            manifest.update({key: value for key, value in done.items() if key != "outcomes"})
+            _write_json(out / "manifest.json", manifest)
     else:   # without a file, pytest would run the whole suite
         (out / "junit.xml").write_text(EMPTY_JUNIT, encoding="utf-8", newline="\n")
         (out / "output.log").write_text("no test file belongs to this shard\n", encoding="utf-8", newline="\n")
         manifest.update(argv=[], exit_code=0, status="finished", finished_at=_now())
-    _write_json(out / "manifest.json", manifest)
+        _write_json(out / "manifest.json", manifest)
     _drop_scratch(out)
     _report_run(manifest, out, label)
     return manifest["exit_code"]
@@ -398,7 +452,7 @@ def load_manifest(path: Path) -> dict:
         data = json.loads(_read_text(path))
     except OSError as exc:
         raise ShardError(f"cannot read {path}: {exc.strerror or exc}") from None
-    except ValueError:
+    except (ValueError, RecursionError):   # the second: thousands of brackets inside each other
         raise ShardError(f"{path} is not JSON") from None
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ShardError(f"{path} is not a manifest of this script")
@@ -460,7 +514,9 @@ def _stopped(manifest: dict) -> str:
     if manifest["status"] == "finished":
         return ""
     flying = ", ".join(f"{nodeid} [{worker}]" for worker, nodeid in manifest["in_flight"].items())
-    return ("it was stopped" if manifest["status"] == "interrupted" else "it never wrote down its end") + (
+    why = manifest.get("stopped")
+    why = f" ({why})" if isinstance(why, str) and STOPPED_RE.fullmatch(why) else ""
+    return (f"it was stopped{why}" if manifest["status"] == "interrupted" else "it never wrote down its end") + (
         f" while running {flying}" if flying else "")
 
 
@@ -487,6 +543,8 @@ def _new_rerun_dir(beside: Path) -> Path:
             (beside / f"rerun-{number}").mkdir()
         except FileExistsError:
             continue
+        except OSError as exc:
+            raise ShardError(f"cannot make {beside / f'rerun-{number}'}: {exc.strerror or exc}") from None
         return beside / f"rerun-{number}"
     raise ShardError(f"{beside} already holds 9999 reruns")
 
@@ -494,7 +552,7 @@ def _new_rerun_dir(beside: Path) -> Path:
 def _way(row: dict, *roots: str | None) -> tuple[str, str]:
     """How a test failed: the phase, and the first line of the message without what differs from
     place to place. The lines under it often print the whole environment or an object's fields."""
-    if row["when"] in ("died", "???"):   # the second is what xdist reports for a lost worker
+    if row["when"] in LOST:
         return "died", ""
     text = row["message"]
     for root in roots:
@@ -519,17 +577,23 @@ def _verdict(root: Path, manifest: dict, first: list[dict], results: list[dict])
     total = len(then)
     again = [nodeid for nodeid in then if nodeid in now]
     same = [nodeid for nodeid in again if then[nodeid] in now[nodeid]]
+    # A crash, an os._exit and a test cut off by its time limit all look alike here.
+    died = [nodeid for nodeid in same if then[nodeid][0] == "died"]
     passed = [nodeid for nodeid in then if nodeid not in now and outcomes.get(nodeid) == "passed"]
     not_tried = [nodeid for nodeid in then if nodeid not in now and outcomes.get(nodeid) != "passed"]
     if any(result["status"] == "interrupted" for result in results):
         return f"interrupted; {len(again)} of {total} had failed again by then", EXIT_STOPPED
     if again:
-        if len(same) == total:
+        if len(same) == total and not died:
             return f"reproduced: {total} of {total} failed again with the same message", EXIT_AGAIN
+        if len(died) == total:
+            return (f"reproduced: {total} of {total} ended the test process again; whether for the same reason, "
+                    "only the two logs can say"), EXIT_AGAIN
         if not same and len(again) == total:
             return (f"failed again, but with another message: {total} of {total}; "
                     "that may be another fault; original failure kept"), EXIT_AGAIN
-        counts = [(len(same), "failed again with the same message"),
+        counts = [(len(same) - len(died), "failed again with the same message"),
+                  (len(died), "ended the test process again (compare the logs)"),
                   (len(again) - len(same), "failed with another message"),
                   (len(passed), "passed"), (len(not_tried), "did not run")]
         return (f"partly reproduced, of {total}: " + ", ".join(f"{n} {what}" for n, what in counts if n)
@@ -572,20 +636,21 @@ def cmd_rerun(root: Path, args: argparse.Namespace, pytest_args: list[str]) -> i
     out = _new_rerun_dir(path.parent)
     seed = manifest["seed"]
     results = []
-    for step in plan:
-        print(f"rerun of {step['label']}, seed {seed}: {len(step['run'])} files, "
-              f"the last is {step['run'][-1]}", flush=True)
-        (out / step["label"]).mkdir()
-        done = execute(root, out / step["label"], step["collect"], only=step["run"], expect=expected,
-                       seed=seed, workers="0", pytest_args=[*kept, *pytest_args])
-        results.append({"label": step["label"], "files": step["run"], **done})
-        _drop_scratch(out / step["label"])
-        if done["status"] == "interrupted":
-            break
-    verdict, code = _verdict(root, manifest, first, results)
-    _write_json(out / "manifest.json", {
-        "format": FORMAT, "kind": "rerun", "seed": seed, "commit": commit_of(root), "notes": notes,
-        "expected": expected, "results": results, "verdict": verdict, "exit_code": code})
+    with _until_written():
+        for step in plan:
+            print(f"rerun of {step['label']}, seed {seed}: {len(step['run'])} files, "
+                  f"the last is {step['run'][-1]}", flush=True)
+            (out / step["label"]).mkdir()
+            done = execute(root, out / step["label"], step["collect"], only=step["run"], expect=expected,
+                           seed=seed, workers="0", pytest_args=[*kept, *pytest_args])
+            results.append({"label": step["label"], "files": step["run"], **done})
+            _drop_scratch(out / step["label"])
+            if done["status"] == "interrupted":
+                break
+        verdict, code = _verdict(root, manifest, first, results)
+        _write_json(out / "manifest.json", {
+            "format": FORMAT, "kind": "rerun", "seed": seed, "commit": commit_of(root), "notes": notes,
+            "expected": expected, "results": results, "verdict": verdict, "exit_code": code})
     print(f"\nFIRST FAILURE (kept in {path.parent})")
     for row in first:
         print(f"  {row['nodeid']} [{row['worker']}]\n    " + row["message"].strip().replace("\n", "\n    "))
@@ -715,6 +780,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--seed", type=parse_seed, help=f"0 to {MAX_SEED}; a random one is chosen and printed")
     run.add_argument("--workers", default="auto", help="parallel processes: auto (default), a number, 0 for none")
     run.add_argument("--out", help="a new directory for the result (default: under logs/test-shards)")
+    run.add_argument("--stall-after", type=float, default=STALLED_AFTER, metavar="SECONDS",
+                     help=f"stop a run in which no test starts or ends for so long (default {STALLED_AFTER})")
     run.set_defaults(call=cmd_run)
     rerun = commands.add_parser("rerun", help="run a failed result again with its seed and order")
     rerun.add_argument("manifest", help="manifest.json of the failed run, or its directory")
@@ -740,10 +807,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("merge takes no pytest arguments")
     if args.command == "run" and not re.fullmatch(r"auto|\d{1,3}", args.workers):
         parser.error("--workers is auto or a number")
+    if args.command == "run" and not 1 <= args.stall_after <= 86400:
+        parser.error("--stall-after is a number of seconds from 1 to 86400")
     try:
         return args.call(ROOT, args, pytest_args)
     except ShardError as exc:
         print(f"test_shard: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception:
+        if args.command != "rerun":
+            raise
+        traceback.print_exc()   # a rerun that ends with 1 says that the failure came back
         return EXIT_USAGE
 
 

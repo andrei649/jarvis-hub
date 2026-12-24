@@ -38,6 +38,11 @@ def _launch_pytest_root_cleanup() -> None:
 
 atexit.register(_launch_pytest_root_cleanup)
 
+from tests.support.time_limit import (  # noqa: E402, F401 - hooks of this conftest
+    pytest_exception_interact,
+    pytest_timeout_set_timer,
+)
+
 
 def pytest_runtest_logstart(nodeid, location):
     """Name the test in flight on the Windows CI lane.
