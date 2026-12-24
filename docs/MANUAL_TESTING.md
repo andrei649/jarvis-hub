@@ -690,6 +690,14 @@ all workflow step kinds (transform/guardrail/loop/subflow/router/critic),
 hierarchical manager redistribution, flow-decorator compilation, learning-loop
 proposal gating, dry-run irreversibility classification, widget store + snippet.
 
+`tests/test_sw01_runtime_rehearsal.py` goes further than logic: it starts the real hub from a
+clone of the checkout on a throwaway named profile, commits in the clone while the hub runs,
+restarts it and compares what `/api/status/runtime` says. Its helper,
+`tests/support/rehearsal_hub.py`, starts, stops and kills such a hub for other trials, gives it a
+fake model on loopback, and refuses and writes down what its Python processes try to send to
+another machine (the limits are in the helper's docstring). `python -m pytest
+tests/test_sw01_runtime_rehearsal.py` needs no account, model or network.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.
