@@ -684,6 +684,43 @@ async def test_a_rate_limit_hold_sends_the_next_turn_straight_to_the_next_model(
     assert hub.wires() == [("gemini", GEMINI)]
 
 
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_a_reopened_reply_names_the_models_asked_and_a_price_only_when_every_attempt_was_counted(hub, path):
+    """A 429 reports no tokens, so the first reply's price is unknown. While the provider is held
+    only the fallback is asked, it reports its tokens, and the second reply has its list price."""
+    from agents.core.llm.cost_estimator import MODELS, PRICES_VERIFIED
+    from agents.core.memory.conversation import ConversationMemory
+
+    def counted(row):
+        # Every counter the receipt asks for: Gemini's total covers four of them.
+        body = gemini_reply(stream=row.stream).text.replace(
+            '"promptTokenCount"', '"thoughtsTokenCount": 0, "toolUsePromptTokenCount": 0, "promptTokenCount"')
+        return httpx.Response(200, text=body)
+
+    order(gemini_row())
+    hub.answers = {"anthropic": lambda row: httpx.Response(429, headers={"retry-after": "120"}), "gemini": counted}
+    live, asked = [], []
+    for _ in range(2):
+        hub.sent.clear()
+        live.append(await hub.ask(path=path))
+        asked.append([{"provider": provider, "model": model} for provider, model in hub.wires()])
+    hub.orch.memory.conversation = ConversationMemory(persist=True)          # what the disk holds
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub.web.app), base_url="http://testserver") as http:
+        reopened = await http.get(f"/sessions/{hub.sid}/view", headers={"X-Admin-Token": "owner-value"})
+    first, second = [row for row in reopened.json()["turns"] if row["role"] == "assistant"]
+    assert [first["model_calls"], second["model_calls"]] == asked
+    assert asked == [[{"provider": "anthropic", "model": CLAUDE}, {"provider": "gemini", "model": GEMINI}],
+                     [{"provider": "gemini", "model": GEMINI}]]
+    assert [first["reply_usage"], second["reply_usage"]] == [row["reply_usage"] for row in live]
+    assert (first["reply_usage"]["cost_basis"], first["reply_usage"]["estimated_cost_usd"]) == ("unknown", None)
+    assert first["reply_usage"]["api_calls"] == 2 and first["reply_usage"]["input_tokens"] is None
+    price = MODELS[GEMINI]
+    assert second["reply_usage"]["estimated_cost_usd"] == pytest.approx(
+        (12 * price["input"] + 4 * price["output"]) / 1e6)
+    assert (second["reply_usage"]["cost_basis"], second["reply_usage"]["price_verified_at"]) == (
+        "price_table", PRICES_VERIFIED)
+
+
 async def test_two_turns_at_once_keep_their_own_chain(hub):
     order(gemini_row())
     other = await hub.orch.memory.new_session("h374-other")

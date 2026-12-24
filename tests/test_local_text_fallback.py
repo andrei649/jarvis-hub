@@ -437,6 +437,18 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
                        and "HTTP 503" in n["text"] for n in payload["notices"])
             assert payload["usage"]["api_calls"] == len(requests)
             assert payload["usage"]["input_tokens"] is None
+            # Reopened from disk, the reply still names what was asked, and claims no price for it.
+            from agents.core.memory.conversation import ConversationMemory
+
+            reopened = ConversationMemory(persist=True)
+            assert await reopened.resume_session(sid)
+            saved = (await reopened.get_history(sid))[-1]
+            assert saved["content"] == "done"
+            assert saved["model_calls"] == payload["model_calls"] == [
+                {"provider": "lm-studio", "model": model} for model in dict.fromkeys(r["model"] for r in requests)]
+            assert saved["reply_usage"] == payload["reply_usage"] == {
+                "api_calls": len(requests), "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+                "estimated_cost_usd": None, "cost_basis": "unknown", "price_verified_at": None}
             assert "backup" in metered
             assert interactions[-1]["usage_source"] == "estimate"
             assert interactions[-1]["input_tokens"] >= 777
