@@ -1,7 +1,9 @@
 """Local, data-only Word and spreadsheet exports."""
 
+import math
 import re
 import tempfile
+import unicodedata
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -569,7 +571,54 @@ def _pptx_para_xml(text: str, *, level: int = 0, bullet: bool = False, bold: boo
     )
 
 
+_PPTX_TITLE_BOX = (685800, 365125, 10820400, 1143000)
+_PPTX_BODY_BOX = (685800, 1600200, 10820400, 4572000)
+#: Body text is never shrunk below 8 pt. One bullet of the longest accepted length and 32
+#: one-line bullets fit at this scale; much more text than that still runs past its box.
+_PPTX_MIN_SCALE = 40
+_EMU_PER_POINT = 12700
+
+
+def _pptx_fit_scale(paragraphs: list[tuple[str, float, int]], width: int, height: int) -> int:
+    """The largest font percentage at which *paragraphs* are estimated to fit a text box.
+
+    Each paragraph is ``(text, size in points, indent steps)``; the box is in EMU. There is no
+    font to measure with, so widths are averages for Arial and Calibri text, rounded up.
+    """
+    inner_width = width / _EMU_PER_POINT - 14.4   # PowerPoint's default side insets
+    inner_height = height / _EMU_PER_POINT - 7.2  # and its top and bottom ones
+    measured = [
+        (sum(1.0 if unicodedata.east_asian_width(char) in "WF" else 0.7 if char.isupper() else 0.54
+             for char in text), size, indent)
+        for text, size, indent in paragraphs
+    ]
+    for scale in range(100, _PPTX_MIN_SCALE, -1):
+        used = 0.0
+        for ems, size, indent in measured:
+            points = size * scale / 100
+            # Wrapping leaves part of a word's width unused at the end of each line.
+            line = max(points, 1.0, inner_width - 27 * indent - 1.5 * points)
+            used += max(1, math.ceil(ems * points / line)) * points * 1.2
+        if used <= inner_height:
+            return scale
+    return _PPTX_MIN_SCALE
+
+
+def _pptx_body_pr(paragraphs: list[tuple[str, float, int]], box: tuple[int, int, int, int]) -> str:
+    """Text properties that shrink the text into *box* when it would run past its end."""
+    scale = _pptx_fit_scale(paragraphs, box[2], box[3])
+    attribute = f' fontScale="{scale * 1000}"' if scale < 100 else ""
+    return f"<a:bodyPr><a:normAutofit{attribute}/></a:bodyPr>"
+
+
+def _pptx_box_xml(box: tuple[int, int, int, int]) -> str:
+    x, y, cx, cy = box
+    return f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm></p:spPr>'
+
+
 def _pptx_slide_xml(title: str, bullets: list[tuple[int, str]]) -> str:
+    title_fit = _pptx_body_pr([(title, 32, 0)], _PPTX_TITLE_BOX)
+    body_fit = _pptx_body_pr([(item, 20, lvl + 1) for lvl, item in bullets], _PPTX_BODY_BOX)
     title_para = _pptx_para_xml(title or " ", bullet=False, bold=True, sz=3200)
     if bullets:
         body_paras = "".join(_pptx_para_xml(item, level=lvl, bullet=True, sz=2000) for lvl, item in bullets)
@@ -585,16 +634,16 @@ def _pptx_slide_xml(title: str, bullets: list[tuple[int, str]]) -> str:
         "<p:sp>"
         '<p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
         '<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
-        '<p:spPr><a:xfrm><a:off x="685800" y="365125"/><a:ext cx="10820400" cy="1143000"/></a:xfrm></p:spPr>'
-        f"<p:txBody><a:bodyPr/><a:lstStyle/>{title_para}</p:txBody>"
+        f"{_pptx_box_xml(_PPTX_TITLE_BOX)}"
+        f"<p:txBody>{title_fit}<a:lstStyle/>{title_para}</p:txBody>"
         "</p:sp>"
         + (
             "<p:sp>"
             '<p:nvSpPr><p:cNvPr id="3" name="Content Placeholder 2"/>'
             '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
             '<p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>'
-            '<p:spPr><a:xfrm><a:off x="685800" y="1600200"/><a:ext cx="10820400" cy="4572000"/></a:xfrm></p:spPr>'
-            f"<p:txBody><a:bodyPr/><a:lstStyle/>{body_paras}</p:txBody>"
+            f"{_pptx_box_xml(_PPTX_BODY_BOX)}"
+            f"<p:txBody>{body_fit}<a:lstStyle/>{body_paras}</p:txBody>"
             "</p:sp>"
             if bullets
             else ""
@@ -1290,6 +1339,53 @@ def _slide_parts(parts: dict[str, bytes], slide_selector: str | None) -> list[st
     return [ordered[idx_num - 1]]
 
 
+def _pptx_number(text: str | None) -> int | None:
+    return int(text) if text and len(text) <= 9 and text.isdecimal() else None
+
+
+def _refit_pptx_shape(root, paragraph) -> None:
+    """Recompute the stored font scale of the shape holding *paragraph* after its text changed.
+
+    PowerPoint applies the stored scale on open and only works out a new one when it edits the
+    text itself. A shape that does not shrink its text, or whose box, insets, sizes or spacing
+    this file does not state in full, is left as it is.
+    """
+    def tag(name: str) -> str:
+        return f"{{{_DRAWING_NS}}}{name}"
+
+    body = paragraph.getparent()
+    shape = body.getparent() if body is not None else None
+    tree = root.find(f"{{{_PPT_NS}}}cSld/{{{_PPT_NS}}}spTree")
+    if tree is None or shape is None or shape.getparent() is not tree:
+        return
+    fit = body.find(f"{tag('bodyPr')}/{tag('normAutofit')}")
+    extent = shape.find(f"{{{_PPT_NS}}}spPr/{tag('xfrm')}/{tag('ext')}")
+    if fit is None or extent is None or fit.getparent().attrib or fit.get("lnSpcReduction"):
+        return
+    width, height = _pptx_number(extent.get("cx")), _pptx_number(extent.get("cy"))
+    if not width or not height:
+        return
+    paragraphs = []
+    for item in body.iter(tag("p")):
+        sizes = [_pptx_number(run.get("sz")) for run in item.iter(tag("rPr"))]
+        properties = item.find(tag("pPr"))
+        if (not sizes or not all(sizes) or len(sizes) != sum(1 for _ in item.iter(tag("r")))
+                or properties is None
+                or any(next(item.iter(tag(name)), None) is not None
+                       for name in ("lnSpc", "spcBef", "spcAft", "br", "fld"))):
+            return
+        steps = _pptx_number(properties.get("lvl", "0")) or 0
+        if properties.find(tag("buChar")) is not None:
+            steps += 1
+        text = "".join(node.text or "" for node in item.iter(tag("t")))
+        paragraphs.append((text, max(sizes) / 100, steps))
+    scale = _pptx_fit_scale(paragraphs, width, height)
+    if scale < 100:
+        fit.set("fontScale", str(scale * 1000))
+    else:
+        fit.attrib.pop("fontScale", None)
+
+
 def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
                   slide: str | None) -> None:
     candidate_parts = _slide_parts(parts, slide)
@@ -1335,6 +1431,7 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
             if node.text and (node.text[0].isspace() or node.text[-1].isspace()):
                 node.set(_XML_SPACE, "preserve")
         cursor = end
+    _refit_pptx_shape(root, paragraph)
     parts[part_name] = _xml_bytes(root)
 
 
