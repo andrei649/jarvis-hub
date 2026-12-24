@@ -1064,7 +1064,8 @@ def refresh_names(names) -> None:
     pins still win, a value a file no longer sets is taken out if a file had supplied it, and
     the record of where each came from moves with it. Every other name keeps what the start
     loaded, and so does one from a file that cannot be looked into now."""
-    base = env_alias.normalized(successor_environ(os.environ))
+    now = dict(os.environ)
+    base = env_alias.normalized(successor_environ(now))
     found: dict[str, tuple[str, str]] = {}
     merged, unread = base, unread_env_files(base)
     for layer, _label, path in hub_env_files(base):
@@ -1086,7 +1087,7 @@ def refresh_names(names) -> None:
             _LOADED[name] = (layer, _digest(value))
         elif row is not None and row["layer"] in (REPO_ENV, USER_ENV):
             loaded = _LOADED.get(name)
-            if loaded is not None and name in os.environ and loaded[1] == _digest(os.environ[name]):
+            if loaded is not None and name in now and loaded[1] == _digest(now[name]):
                 os.environ.pop(name, None)
             _TABLE.pop(name, None)
             _LOADED.pop(name, None)

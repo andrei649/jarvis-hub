@@ -23,7 +23,23 @@ from fastapi.testclient import TestClient
 
 from agents import web
 from agents.cli.nerva import EXIT_OK, Context, main
-from agents.core import channel_config, env_provenance, integration_keys, managed_scope, settings_db
+from agents.core import (
+    agent_roster,
+    channel_config,
+    config_map,
+    env_provenance,
+    integration_keys,
+    managed_scope,
+    secrets,
+    settings_db,
+)
+
+# Some of these fix their path when they are first imported: here, before a test moves the data root.
+from agents.core.cognition import personality_presets
+from agents.core.memory import bitemporal, entity, session_index
+from agents.core.paths import data_root
+from agents.core.plugins import oauth
+from agents.core.security import token_store
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIN = {"X-Admin-Token": "h632-owner-only"}
@@ -112,13 +128,6 @@ def test_every_line_of_the_map_answers_its_question(box):
 def test_every_location_the_map_names_is_the_one_the_code_uses():
     """The symbolic paths are resolved against this process's data root and compared with
     the constants their owners open, so a store that moves takes the map with it."""
-    from agents.core import agent_roster, config_map, secrets
-    from agents.core.cognition import personality_presets
-    from agents.core.memory import bitemporal, entity, session_index
-    from agents.core.paths import data_root
-    from agents.core.plugins import oauth
-    from agents.core.security import token_store
-
     root = Path(entity.DEFAULT_PATH).parent
     named = {row["where"] for part, rows in config_map.the_map().items() if part != "rules" for row in rows}
     text = "\n".join(named)
@@ -138,7 +147,6 @@ def test_every_location_the_map_names_is_the_one_the_code_uses():
 def test_sources_win_in_the_order_the_map_lists_them(box, tmp_path):
     """Each source is added from the weakest up; after each the view names it as the one in
     effect, so the printed order is the measured one."""
-    from agents.core import config_map
 
     ids = [row["id"] for row in config_map.the_map()["variable_sources"]]
     assert ids == ["managed", "external", "process", "repo_env", "home_env", "stores", "project", "default"]
@@ -252,7 +260,7 @@ def test_each_profile_has_its_own_view(tmp_path):
 
 def test_each_kind_of_value_is_set_where_the_map_says(box):
     """The example name of each row resolves to that place, through the owner's one path."""
-    from agents.core import config_map, owner_config
+    from agents.core import owner_config
 
     for row in config_map.the_map()["kinds"]:
         if row.get("example"):

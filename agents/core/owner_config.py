@@ -1013,13 +1013,13 @@ def reload() -> dict:
 
     targets = {target.name: target for target in variables()}
     with _locked():
-        before = {name: os.environ.get(name) for name in targets}
+        before = dict(os.environ)
         ep.refresh_names(list(targets))
         integration_keys.sync_stored()
         channel_config.sync_stored()
-        after = {name: os.environ.get(name) for name in targets}
-    changed = [name for name in targets if after[name] is not None and after[name] != before[name]]
-    removed = [name for name in targets if after[name] is None and before[name] is not None]
+        after = dict(os.environ)
+    changed = [name for name in targets if name in after and after[name] != before.get(name)]
+    removed = [name for name in targets if name in before and name not in after]
     waiting = {targets[name].shown for name in (*changed, *removed) if targets[name].applies == RESTART}
     environ = live_environ()
     start, pins = ep.values_after_files(environ), managed_scope.env_pins(strict=False)
@@ -1029,7 +1029,7 @@ def reload() -> dict:
         if (name in targets or name in pins or name in ep.READ_BEFORE_LOAD or name in ep.FROM_PROCESS_ONLY
                 or supplied.get(name, {}).get("layer") in unread):
             continue
-        if (start.get(name) or "") != (os.environ.get(name) or ""):
+        if (start.get(name) or "") != (after.get(name) or ""):
             waiting.add(shown)
     offered = {target.shown for target in targets.values()}
     with _PENDING_LOCK:     # a line put back as it was no longer waits
