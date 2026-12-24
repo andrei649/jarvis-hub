@@ -1117,7 +1117,7 @@ _WRITES_NO_TEXT = {
         autonomy/mediation_head_store.py autonomy/jobs_wake.py boot_refusal.py codeintel/lsp/trust.py cost_tracker.py extensions/activation_hints.py
         extensions/consent.py extensions/manifest_catalog.py extensions/submission.py first_action.py hub_update.py
         hub_update_apply.py image_generation_runtime.py cloud_image_runtime.py ingestion/embedder.py install_identity.py
-        kanban/dispatcher.py lifecycle_ledger.py llm/live_models.py llm/local_fitness.py llm/model_catalog.py llm/nous_models.py llm/providers/install_service.py mcp/process_guard.py
+        kanban/dispatcher.py lifecycle_ledger.py llm/live_models.py llm/local_fitness.py llm/model_catalog.py llm/nous_models.py llm/providers/install_service.py mcp/process_guard.py migration_plan.py
         mcp/token_registry.py observability/benchmark.py observability/evidence_receipt.py
         observability/local_live_reality.py observability/operator_benchmark.py observability/reality_evidence.py
         profile_endpoint.py resource_pressure.py security/command_content_scanner.py security/credential_scope.py
