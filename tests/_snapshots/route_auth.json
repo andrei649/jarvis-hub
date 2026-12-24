@@ -1047,5 +1047,19 @@
   "POST /api/skills/updates": "admin",
   "PUT /api/gateways/launch": "admin",
   "PUT /api/gateways/{gateway_id}": "admin",
-  "PUT /api/gateways/{gateway_id}/hub/{path:path}": "admin"
+  "PUT /api/gateways/{gateway_id}/hub/{path:path}": "admin",
+  "GET /api/admin/mcp/{name}/log": "admin",
+  "GET /api/curator/reports": "admin",
+  "GET /api/curator/reports/{report_id}": "admin",
+  "GET /api/kg/facts/proposals": "admin",
+  "GET /api/kg/facts/{fact_id}/affected": "admin",
+  "PATCH /api/admin/mcp/{name}": "admin",
+  "POST /api/admin/mcp/probe": "admin",
+  "POST /api/admin/mcp/{name}/probe": "admin",
+  "POST /api/admin/mcp/{name}/refresh": "admin",
+  "POST /api/admin/mcp/{name}/revoke": "admin",
+  "POST /api/kg/entities/merge": "admin",
+  "POST /api/kg/facts/proposals/{proposal_id}/decide": "admin",
+  "POST /api/kg/facts/{fact_id}/feedback": "admin",
+  "POST /api/kg/facts/{fact_id}/retract": "admin"
 }
