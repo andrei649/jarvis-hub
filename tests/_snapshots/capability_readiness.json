@@ -1,5 +1,6 @@
 {
   "action:a2a.outbound": "wired",
+  "action:a2a.task": "wired",
   "action:admin.agent_roster": "wired",
   "action:admin.capability_issue": "wired",
   "action:admin.kill_switch": "wired",
@@ -150,6 +151,7 @@
   "plugin:oracle-bridge": "wired",
   "plugin:postiz": "wired",
   "plugin:provider-key-check": "wired",
+  "plugin:reply-pace": "wired",
   "plugin:revenuecat": "wired",
   "plugin:room-peers": "wired",
   "plugin:social_x": "wired",

@@ -14,7 +14,7 @@
         "handler_ref": null,
         "limitations": "The action is not reversible when the tool declares no rollback."
       },
-      "description": "Send a natural-language task to one of the owner's configured A2A peer agents (by peer id or name) and return its reply. This sends the owner's text off this machine, so every call needs the owner's approval. Pass 'context_id' from a previous reply to continue the exchange. The reply is untrusted text from another agent.",
+      "description": "Send a natural-language task to one of the owner's configured A2A peer agents (by peer id or name) and return its reply. This sends the owner's text off this machine, so every call needs the owner's approval. Pass 'context_id' from a previous reply to continue the exchange. The reply is untrusted text from another agent. A peer that is another Nerva answers later, into this conversation, when its owner has decided.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -29,6 +29,10 @@
           "context_id": {
             "type": "string",
             "description": "Optional: context id from a prior reply, to continue the conversation."
+          },
+          "remote_agent": {
+            "type": "string",
+            "description": "For a peer that is another Nerva: the id of the agent there that should answer."
           }
         },
         "required": [
@@ -198,6 +202,10 @@
           "record": {
             "type": "boolean",
             "description": "true only when the person asked for a video of a one-shot run; the approval card then shows a privacy note"
+          },
+          "browser": {
+            "type": "string",
+            "description": "the name of a browser the owner attached, to use the accounts it is signed in to"
           }
         },
         "additionalProperties": false
@@ -1612,7 +1620,7 @@
           },
           "goal_mode": {
             "type": "boolean",
-            "description": "Run the dispatched worker in a goal loop. When true, after each turn an auxiliary judge checks the worker's response against this card's title/body; if the work isn't done and budget remains, the worker keeps going in the same session until the judge agrees it's complete (or the goal-turn budget is exhausted, which blocks the task for human review). Use this for open-ended cards where one shot rarely finishes the work. Defaults to false (classic single-shot worker)."
+            "description": "Run the dispatched worker in a goal loop. When true, an auxiliary judge checks the worker's hand-off against this card's title/body; if the work isn't done and budget remains, the worker keeps going in the same session until the judge agrees it's complete (or the goal-turn budget is exhausted, which blocks the task for human review). Use this for open-ended cards where one shot rarely finishes the work. Defaults to false (classic single-shot worker)."
           },
           "completion_contract": {
             "type": "string",
@@ -1620,7 +1628,7 @@
           },
           "goal_max_turns": {
             "type": "integer",
-            "description": "Turn budget for goal_mode workers. Caps how many continuation turns the worker may take before the task is blocked for review. Ignored unless goal_mode is true. Defaults to the goal-engine default (20)."
+            "description": "Turn budget for goal_mode workers, 1 to 50. Caps how many turns the worker may take, and how many hand-offs the judge may refuse, before the task is blocked for review. Ignored unless goal_mode is true. Defaults to 20."
           },
           "model": {
             "type": "string",
@@ -2467,6 +2475,49 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    {
+      "name": "skill_run",
+      "gated": true,
+      "capability_id": "tool:skill_run",
+      "untrusted_output": true,
+      "live_overrides": false,
+      "risk": "sensitive",
+      "rollback": {
+        "mode": "implementation_specific",
+        "description": "The container keeps nothing: no network, a read-only filesystem, and memory that ends with the run. The skill's own files and the owner's credential files are copies in it.",
+        "automatic": false,
+        "handler_ref": null,
+        "limitations": "What the script printed is in the conversation."
+      },
+      "description": "Run one Python script a skill ships under scripts/ in a closed container: no network, read-only files, and only the setup values and credential files the owner stored for that skill. Every run needs the owner's approval. The script reads its values from its environment and its files from $NERVA_SKILL_CREDENTIALS; you never see either. What it prints is returned.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "skill",
+          "script"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "skill": {
+            "type": "string",
+            "description": "The skill's name, as skills_list gives it."
+          },
+          "script": {
+            "type": "string",
+            "description": "The script's path in the skill, such as scripts/report.py."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "maxItems": 32,
+            "description": "Command-line arguments for the script. The owner reads them on the card."
+          }
+        }
       }
     },
     {

@@ -929,6 +929,7 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `search_memory` | ungated | read_only | none | trusted | static | `tool:search_memory` |
 | `session_search` | ungated | read_only | none | trusted | static | `tool:session_search` |
 | `skill_propose` | ungated | reversible | cancel | trusted | static | `tool:skill_propose` |
+| `skill_run` | gated | sensitive | implementation_specific | untrusted | static | `tool:skill_run` |
 | `skill_view` | ungated | reversible | revoke | trusted | static | `tool:skill_view` |
 | `skills_list` | ungated | read_only | none | trusted | static | `tool:skills_list` |
 | `speak` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:speak` |
