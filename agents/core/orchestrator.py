@@ -480,6 +480,7 @@ def child_turn_scope(session_id: str):
         (turn_stops._CURRENT, turn_stops._CURRENT.set(None)),
         (turn_outcome._current, turn_outcome._current.set(None)),
         (trajectory._active, trajectory._active.set(None)),
+        (trajectory._cancelled_at, trajectory._cancelled_at.set(None)),
     )
     try:
         yield
@@ -7998,15 +7999,17 @@ class Orchestrator:
             try:
                 with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
+                    from .trajectory import time_limit
 
                     resp = None
                     try:
-                        resp = await asyncio.wait_for(
-                            runtime_for(self).bind_child_operation(
-                                lambda: self.agents[agent_id].process(enriched_text, agent_context,
-                                **({"prepared": prepared} if prepared is not None else {}))),
-                            timeout=seconds,
-                        )
+                        with time_limit(seconds):
+                            resp = await asyncio.wait_for(
+                                runtime_for(self).bind_child_operation(
+                                    lambda: self.agents[agent_id].process(enriched_text, agent_context,
+                                    **({"prepared": prepared} if prepared is not None else {}))),
+                                timeout=seconds,
+                            )
                     finally:   # a turn that ran out of time or failed still used these models
                         if agent_id in alternatives:
                             self._last_models[agent_id] = alternatives[agent_id].model

@@ -96,7 +96,8 @@ $env:NERVA_SAVE_TRAJECTORIES = "1"
 Only turns made from then on are saved, one file for each session under `trajectories` in the data
 folder, with recognised API keys and tokens removed. A text longer than 32,000 characters is cut, a
 session's file stops growing at 16 MB, and an export holds the last 1,000 turns of a session. A turn that
-uses private memory is not saved.
+uses private memory is not saved. A turn that was stopped, ran out of time or failed is saved too, marked
+as not completed; `--completed-only` in the export below leaves it out.
 
 When you have collected enough turns, export them in the first window while the hub runs. The export
 needs admin rights: if your hub uses an admin token, first set `$env:NERVA_ADMIN_TOKEN` in this window.

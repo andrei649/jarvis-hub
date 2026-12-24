@@ -151,7 +151,14 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
   `agents/core/trajectory.py::TrajectoryRecorder`. On the plain path
   `Agent._generate_response` re-notes the prompt after folding steering into it, so the
   saved human turn is the one sent. `Agent.generate_response` adds the reply and saves
-  one redacted record per turn under `<data root>/trajectories/<session>.jsonl`. Export
+  one redacted record per turn under `<data root>/trajectories/<session>.jsonl`. A turn
+  that ends in a cancellation or an error is saved with the steps it reached and no
+  reply, then the exception goes on: `completed` is false, `exit_reason` is
+  `interrupted` (somebody stopped it), `deadline`
+  (`agents/core/trajectory.py::time_limit` ran out) or `error`, and a call the model got
+  no result for has `unanswered: true` (the tool itself may have run). In an export
+  those calls are listed under `unanswered_tool_calls`, and `--completed-only` leaves
+  every unfinished turn out. Export
   it as ShareGPT with `nerva sessions export <session> --sharegpt` or
   `GET /sessions/{id}/trajectories`: the system turn carries the tools as a Hermes
   `<tools>[{name, description, parameters, required: null}]</tools>` block, every gpt

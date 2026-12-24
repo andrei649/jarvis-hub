@@ -7,6 +7,7 @@ Offline: a scripted tool-turn backend and a real ToolRPC server and runtime.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -160,19 +161,199 @@ async def test_a_bracketed_tool_loop_answer_stays_completed(answer):
     assert len(trajectory.export("sess-6", completed_only=True)) == 1
 
 
-async def test_a_turn_without_a_session_or_that_raises_writes_nothing(data_home):
-    class _Boom:
-        async def generate(self, **kwargs):
-            raise RuntimeError("provider down")
-
-    agent = Agent("jarvis", {"name": "Jarvis"})
-    agent.tool_runtime = None
-    with pytest.raises(RuntimeError):
-        await agent.generate_response(backend=_Boom(), model="m", prompt="x", system="s",
-                                      max_tokens=8, temperature=0.1, session_id="sess-4")
+async def test_a_turn_without_a_session_writes_nothing(data_home):
     with trajectory.capture(agent_id="a", model="m", system="s", prompt="p") as rec:
         rec.finish("no session bound")
+    with pytest.raises(RuntimeError), trajectory.capture(agent_id="a", model="m", system="s", prompt="p"):
+        raise RuntimeError("no session bound")
     assert not trajectory.trajectory_dir().exists()
+
+
+# ── a turn that did not finish ───────────────────────────────────────────────
+
+
+def _call(call_id, name, arguments):
+    return ToolCall(id=call_id, name=name, raw_arguments=json.dumps(arguments), arguments=arguments)
+
+
+def _slow_server(started):
+    server = _server()
+
+    async def wait(args):
+        started.set()
+        await asyncio.Event().wait()
+
+    server.register_tool("wait", wait, description="Never answers.",
+                         input_schema={"type": "object", "properties": {}, "additionalProperties": False})
+    return server
+
+
+def _echo_then_wait():
+    return [
+        ToolTurn(content="echo first", tool_calls=(_call("call-1", "echo", {"value": "hi"}),),
+                 finish_reason="tool_calls"),
+        ToolTurn(content="now wait", tool_calls=(_call("call-2", "wait", {}),), finish_reason="tool_calls"),
+    ]
+
+
+def _assert_echo_then_unanswered_wait(record):
+    """One answered call with its result, then one the model never got a result for."""
+    first, result, second = record["steps"]
+    assert first["tool_calls"] == [{"id": "call-1", "name": "echo", "arguments": '{"value": "hi"}'}]
+    assert (result["role"], result["tool_call_id"], result["name"]) == ("tool", "call-1", "echo")
+    assert json.loads(result["content"])["result"] == {"echo": "hi"}
+    assert second["content"] == "now wait"
+    assert second["tool_calls"] == [{"id": "call-2", "name": "wait", "arguments": "{}", "unanswered": True}]
+
+
+def _hub(tmp_path, monkeypatch, server, turns):
+    """The real orchestrator with one agent on the real tool loop and a scripted model."""
+    from tests.test_h026_skill_bundles import _hub as hub
+
+    orch, _ = hub(tmp_path, monkeypatch)
+    backend = _ScriptedBackend(turns)
+    orch.llm_router.select_backend = lambda aid, prompt: (backend, "m", "local")
+    orch.agents["athena"].tool_runtime = AgentToolRuntime(server, enabled=lambda: True)
+    return orch
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_finished_and_a_stopped_turn_are_saved_with_their_outcome_and_tool_entries(
+        tmp_path, monkeypatch, stream):
+    from agents.core import turn_interrupts
+    from tests.test_h026_skill_bundles import _say
+
+    started = asyncio.Event()
+    orch = _hub(tmp_path, monkeypatch, _slow_server(started), [*_tool_turns(), *_echo_then_wait()])
+    reply, _ = await _say(orch, "echo hi", stream=stream)
+    assert reply.endswith("Echo completed")
+
+    async def stopped():
+        with turn_interrupts.track("owner", "s"):      # as /chat registers the turn Stop names
+            await _say(orch, "echo, then wait", stream=stream)
+
+    turn = asyncio.create_task(stopped())
+    await asyncio.wait_for(started.wait(), 10)
+    assert turn_interrupts.interrupt("owner", "s") == 1
+    with pytest.raises(asyncio.CancelledError):        # the Stop still reaches the caller
+        await turn
+
+    done, cut = trajectory.load("s")
+    assert done["completed"] is True and done["exit_reason"] == "model_response"
+    assert done["reply"] == "Echo completed"
+    assert done["steps"][0]["tool_calls"] == [{"id": "call-1", "name": "echo", "arguments": '{"value": "hi"}'}]
+    assert done["steps"][1]["name"] == "echo" and done["steps"][1]["tool_call_id"] == "call-1"
+    assert cut["completed"] is False and cut["exit_reason"] == "interrupted" and cut["reply"] is None
+    assert "echo, then wait" in cut["prompt"]
+    _assert_echo_then_unanswered_wait(cut)
+
+    client = _client(monkeypatch)
+    rows = client.get("/sessions/s/trajectories").json()["trajectories"]
+    assert [(row["completed"], row["exit_reason"], row["unanswered_tool_calls"]) for row in rows] == [
+        (True, "model_response", []), (False, "interrupted", ["call-2"])]
+    # No answer is invented: the row ends on the call the turn was stopped in.
+    assert [m["from"] for m in rows[1]["conversations"]] == ["system", "human", "gpt", "tool", "gpt"]
+    assert '"name": "wait"' in rows[1]["conversations"][-1]["value"]
+    sft = client.get("/sessions/s/trajectories", params={"format": "messages"}).json()["trajectories"][1]
+    assert sft["messages"][-1]["tool_calls"][0]["id"] == "call-2" and sft["unanswered_tool_calls"] == ["call-2"]
+    for fmt in trajectory.FORMATS:
+        kept = client.get("/sessions/s/trajectories", params={"format": fmt, "completed_only": "true"}).json()
+        assert [row["id"] for row in kept["trajectories"]] == [done["id"]]
+
+
+async def test_a_turn_cut_by_the_hubs_time_limit_says_deadline_not_interrupted(tmp_path, monkeypatch):
+    from tests.test_h026_skill_bundles import _say
+
+    orch = _hub(tmp_path, monkeypatch, _slow_server(asyncio.Event()), _echo_then_wait())
+    orch._agent_call_timeout = lambda **_: (0.5, "flat")
+    reply, _ = await _say(orch, "echo, then wait")
+    assert "timeout" in reply
+    [record] = trajectory.load("s")
+    assert record["completed"] is False and record["exit_reason"] == "deadline"
+    _assert_echo_then_unanswered_wait(record)
+
+
+async def test_a_turn_that_hits_the_loops_own_time_limit_keeps_its_steps():
+    agent, backend = _agent(_echo_then_wait())
+    agent.tool_runtime = AgentToolRuntime(_slow_server(asyncio.Event()), enabled=lambda: True, max_wall_seconds=0.3)
+    reply = await _ask(agent, backend)
+    [record] = trajectory.load("sess-1")
+    assert record["completed"] is False and record["exit_reason"] == "deadline" and record["reply"] == reply
+    _assert_echo_then_unanswered_wait(record)
+    assert trajectory.export("sess-1", completed_only=True) == []
+
+
+async def test_a_turn_that_hits_its_step_limit_keeps_every_answered_call():
+    turns = [ToolTurn(content="", tool_calls=(_call(f"call-{n}", "echo", {"value": str(n)}),),
+                      finish_reason="tool_calls") for n in range(1, 4)]
+    agent, backend = _agent(turns)
+    agent.tool_runtime = AgentToolRuntime(_server(), enabled=lambda: True, max_iterations=lambda: 2)
+    await _ask(agent, backend)
+    [record] = trajectory.load("sess-1")
+    assert record["completed"] is False and record["exit_reason"] == "iteration_limit"
+    assert [step["role"] for step in record["steps"]] == ["assistant", "tool"] * 2
+    assert not any("unanswered" in call for step in record["steps"] for call in step.get("tool_calls", []))
+    [row] = trajectory.export("sess-1")
+    assert row["unanswered_tool_calls"] == []
+    assert trajectory.export("sess-1", completed_only=True) == []
+
+
+async def test_a_turn_that_ends_in_an_error_is_saved_with_the_steps_it_reached():
+    class _Fails(_ScriptedBackend):
+        async def generate_tool_turn(self, **kwargs):
+            if not self.turns:
+                raise RuntimeError("provider down")
+            return await super().generate_tool_turn(**kwargs)
+
+    agent, _ = _agent([])
+    with pytest.raises(RuntimeError, match="provider down"):
+        await _ask(agent, _Fails(_tool_turns()[:1]))
+    [record] = trajectory.load("sess-1")
+    assert record["completed"] is False and record["exit_reason"] == "error" and record["reply"] is None
+    assert [step["role"] for step in record["steps"]] == ["assistant", "tool"]
+    assert "provider down" not in trajectory.path_for("sess-1").read_text(encoding="utf-8")
+
+
+async def test_a_stop_after_the_model_answered_is_not_a_completed_turn():
+    # The loop already reported model_response; the reply never reached the owner.
+    agent, backend = _agent(_tool_turns())
+
+    async def dropped(_text):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent.generate_response(backend=backend, model="m", prompt="echo hi", system="s", max_tokens=64,
+                                      temperature=0.1, session_id="sess-1", on_token=dropped)
+    [record] = trajectory.load("sess-1")
+    assert record["completed"] is False and record["exit_reason"] == "interrupted"
+
+
+@pytest.mark.parametrize("exc", [asyncio.CancelledError, RuntimeError])
+def test_a_private_turn_that_does_not_finish_writes_nothing(exc):
+    from agents.core.memory import turn_tools
+
+    turn_tools.begin()
+    try:
+        with pytest.raises(exc), session_scope("sess-1"), \
+                trajectory.capture(agent_id="frigga", model="m", system="s", prompt="p"):
+            trajectory.note_message({"role": "user", "content": "before the private read"})
+            turn_tools.mark_private()
+            trajectory.suppress_current()
+            raise exc
+    finally:
+        turn_tools.end()
+    assert not trajectory.trajectory_dir().exists()
+
+
+def test_an_answered_call_whose_result_did_not_fit_the_record_is_not_called_unanswered(monkeypatch):
+    monkeypatch.setattr(trajectory, "MAX_STEPS", 1)
+    with session_scope("sess-1"), trajectory.capture(agent_id="a", model="m", system="s", prompt="p") as rec:
+        trajectory.note_message({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "echo", "arguments": "{}"}}]})
+        trajectory.note_message({"role": "tool", "tool_call_id": "c1", "content": "{}"})
+        rec.finish("done")
+    [record] = trajectory.load("sess-1")
+    assert record["dropped_steps"] == 1 and "unanswered" not in record["steps"][0]["tool_calls"][0]
 
 
 async def test_secrets_are_redacted_and_text_is_bounded(monkeypatch):
