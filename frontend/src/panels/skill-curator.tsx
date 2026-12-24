@@ -25,6 +25,9 @@ const REFUSED: Record<string, string> = {
   rollback_conflict: 'a skill changed since: nothing was overwritten',
   rollback_superseded: 'a later change of the same setting stands',
   rollback_failed: 'one skill could not be put back, so all of it was taken back: nothing changed',
+  hub_stopped: 'the hub stopped half way, so the library was put back as it was',
+  archive_drifted: 'the archive is damaged: a file in it changed',
+  archive_unavailable: 'the archive is damaged: its folder is missing',
   rollback_target_unavailable: 'what it needs to be undone is no longer kept',
   folder_in_use: 'its folder could not be moved, so nothing was changed: close what has it open and check that its parent folder can be written',
   folder_in_the_way: "a folder of the skill's name that is not a skill is in the skills folder: move it away first",
@@ -204,8 +207,12 @@ export function SkillCuratorPanel() {
       {shelf.map((a: any) => (
         <Row key={a.id}>
           <span style={mono}>{a.name}</span>
-          <span style={meta}>{when(a.at)}{a.reason ? ` · ${a.reason}` : ''}</span>
-          <span style={{ marginLeft: 'auto' }}>{button(`restore ${a.name}`, 'restore', { archive_id: a.id }, 'restore')}</span>
+          {a.damaged && <Tag c="var(--red)">damaged</Tag>}
+          <span style={meta}>{when(a.at)}{a.reason ? ` · ${a.reason}` : ''}
+            {a.damaged ? ' · a file in it changed or its folder is missing; undoing its pass can still bring the skill back' : ''}</span>
+          <span style={{ marginLeft: 'auto' }}>{a.damaged
+            ? button(`delete the damaged archive of ${a.name}`, 'purge', { archive_ids: [a.id], days: 1 }, 'delete')
+            : button(`restore ${a.name}`, 'restore', { archive_id: a.id }, 'restore')}</span>
         </Row>
       ))}
       {shelf.length > 0 && (
@@ -225,6 +232,7 @@ export function SkillCuratorPanel() {
           <span style={note}>{words(h.operation)}</span>
           <span style={meta}>{named(h)}</span>
           {h.status !== 'applied' && <Tag c="var(--red)">{words(h.status)}</Tag>}
+          {h.reason === 'hub_stopped' && <span style={meta}>{words(h.reason)}</span>}
           {h.undoable && <span style={{ marginLeft: 'auto' }}>
             {button(`undo ${h.operation} ${h.id}`, 'rollback', { ledger_id: h.id }, 'undo')}</span>}
         </Row>

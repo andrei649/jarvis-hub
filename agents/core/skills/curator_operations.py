@@ -83,6 +83,9 @@ _MOVING = ".curator-moving-"
 _CLEARABLE = frozenset({"destination_occupied", "folder_in_the_way", "pinned", "source_referenced",
                         "source_switched_off"})
 _PUBLIC_TOKEN = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
+#: What the journal keeps of an applied act, for undoing it.
+_RECEIPT = frozenset({"archive_ids", "backup_id", "archived", "stale", "prior_usage", "prior_paused", "prior_run", "undo",
+                      "removed_archives", "restored_identity", "snapshot_id", "passes"})
 
 
 def _fingerprint(value: Any) -> str:
@@ -265,7 +268,8 @@ def _empty() -> dict:
             "run_count": 0,
             "archives": {}, "backups": {}, "ledger": [], "adopted": {}, "requests": {},
             "clocks": {},  # name -> when it last came back: its idle clock restarts there
-            "leftovers": []}  # archive folders whose skill is back, or purged, still to be deleted
+            "leftovers": [],  # archive folders whose skill is back, or purged, still to be deleted
+            "unfinished": None}  # what the restore of a backup moves, until it is done (``_take_up``)
 
 
 class CuratorOperations:
@@ -289,6 +293,7 @@ class CuratorOperations:
         self._last_skipped: dict | None = None
         self._failed_on: str | None = None   # a nightly pass that failed is not retried the same day
         self._memo: dict | None = None       # what one read of the history has measured so far
+        self._settled = False                # what a process that died half way left was looked at
         self._lock = threading.RLock()
         self._seen_state = self.state_file.exists() or self.state_file.is_symlink()
         usage_path = getattr(usage, "path", None)
@@ -314,6 +319,7 @@ class CuratorOperations:
         if isinstance(state, dict):
             state.setdefault("clocks", {})  # state written before a returned skill had a clock
             state.setdefault("leftovers", [])
+            state.setdefault("unfinished", None)
         if not isinstance(state, dict) or state.get("version") != 1 or any(
             not isinstance(state.get(k), type(v)) for k, v in expected.items() if v is not None
         ):
@@ -325,7 +331,99 @@ class CuratorOperations:
             if (not (self.archive_dir / row["folder"]).exists()
                     and _holds(Path(row["source_parent"]) / row["name"], row.get("tree_revision"))):
                 state["archives"].pop(key)
+        if not self._settled:
+            self._settle(state)
         return state
+
+    # ── after a process that died half way ───────────────────────────────────
+
+    def _settle(self, state: dict) -> None:
+        """Once in a process, before anything is judged: finish what is done but not recorded,
+        and put back what was cut off. What cannot be done now is tried again at the next look."""
+        changed = False
+        for entry in state["ledger"]:
+            if entry.get("status") not in {"in_progress", "partial_recovery"}:
+                continue
+            if entry.get("restores") and entry["status"] == "in_progress" and entry["id"] != (
+                    state["unfinished"] or {}).get("ledger_id"):
+                entry["status"], entry["reason"] = "refused", "hub_stopped"     # before its first move
+                changed = True
+            for key in entry.get("pending_archive_ids", []):
+                row = state["archives"].get(key)
+                folder = self.archive_dir / key
+                if row and _holds(folder, row.get("tree_revision")) and row.get("identity") != _identity(folder):
+                    row["identity"] = _identity(folder)     # it was copied, and the process died before it said so
+                    changed = True
+        shelved = {row["name"] for row in state["archives"].values()}
+        with contextlib.suppress(OSError, ValueError):
+            for name in list(self.loader.skills):
+                if (name not in shelved and self._installed(name)
+                        and (self._usage(name) or {}).get("state") == STATE_ARCHIVED):
+                    self.usage.reconcile_controls(name, state=STATE_ACTIVE)     # it came back, and nobody noted it
+                    state["clocks"][name] = _now()
+                    changed = True
+        if state["unfinished"]:
+            try:
+                self._take_up(state)
+                changed = True
+            except Exception:
+                logger.warning("the restore of a skill backup that was cut off could not be put right yet", exc_info=True)
+                return
+        try:
+            if changed:
+                self._save(state)
+            self._settled = True
+        except (OSError, ValueError):
+            logger.warning("the curator's journal could not be saved after a restart", exc_info=True)
+
+    def _take_up(self, state: dict) -> None:
+        """The restore of a backup the process died in. All its moves were made: say so.
+        Otherwise the library goes back to what it was: each skill taken out returns to its place, or
+        to the archive when the place is taken, and each copy brought in is dropped."""
+        note = state["unfinished"]
+        entry = next((row for row in state["ledger"] if row["id"] == note["ledger_id"]), None) or {}
+        if "done" in note:
+            entry.update(status="applied", after=note["done"].get("after", []),
+                         receipt={key: value for key, value in note["done"].items() if key != "after"})
+            if entry.get("card_id") in state["requests"]:
+                state["requests"][entry["card_id"]]["status"] = "applied"
+            if note["done"].get("passes"):
+                self._mark_passes(note["done"]["passes"], note["ledger_id"])
+            state["unfinished"] = None
+            return
+        stage = self.state_dir / note["stage"]
+        for item in note["in"]:
+            place = Path(item["place"])
+            if _holds(place, item["tree_revision"]):
+                if not _discard(place):
+                    raise _NotMoved()
+                self.loader.skills.pop(place.name, None)
+        for item in note["out"]:
+            hold, place, state_then = stage / item["hold"], Path(item["place"]), (item["usage"] or {}).get("state")
+            if hold.is_dir() and not _holds(place, item["tree_revision"]):
+                try:
+                    _move_tree(hold, place)
+                except ValueError:                  # something else has its place now
+                    self._shelve(item["name"], None, item["fingerprint"], hold, state,
+                                 "its place was taken while a backup was restored", parent=place.parent,
+                                 approved=item["approved"])
+                    continue
+            self.usage.reconcile_controls(item["name"], state=state_then or STATE_ACTIVE,
+                                          pinned=bool((item["usage"] or {}).get("pinned")))
+        for name, row in note["usage"].items():
+            if row is None:
+                self.usage.restore_record(name, None)
+            else:
+                self.usage.reconcile_controls(name, state=row.get("state", STATE_ACTIVE), pinned=bool(row.get("pinned")))
+        for folder in note["archives"]:             # copies from the backup that no row names yet
+            if (self.archive_dir / folder).is_dir() and folder not in state["archives"] and not _discard(
+                    self.archive_dir / folder) and folder not in state["leftovers"]:
+                state["leftovers"].append(folder)
+        if entry:
+            entry["status"], entry["reason"] = "refused", "hub_stopped"
+            self._audit(entry, "the hub stopped half way; the library was put back as it was")
+        state["unfinished"] = None
+        self._rediscover()
 
     def _sweep(self, state: dict) -> None:
         """Delete what an earlier act could not: only copies whose skill is whole elsewhere."""
@@ -342,9 +440,10 @@ class CuratorOperations:
                 if not aside.is_symlink():
                     shutil.rmtree(aside, ignore_errors=True)
         if not self.state_dir.is_symlink():
+            kept = (state["unfinished"] or {}).get("stage")
             for name in ("curator-verify-*", "curator-rollback-*"):      # unpacked for one act only
                 for stage in self.state_dir.glob(name):
-                    if not stage.is_symlink():
+                    if not stage.is_symlink() and stage.name != kept:
                         shutil.rmtree(stage, ignore_errors=True)
 
     def _save(self, state: dict) -> None:
@@ -586,10 +685,9 @@ class CuratorOperations:
                                       "pinned": bool(rec.get("pinned")),
                                       "state": rec.get("state", STATE_ACTIVE)})
                     for archive_id, archived in state["archives"].items():
-                        if _tree_revision(self.archive_dir / archived["folder"]) != archived.get("tree_revision"):
-                            raise ValueError("archive_unavailable")
                         rec = self._usage(archived["name"]) or {}
                         items.append({"name": archived["name"], "archive_id": archive_id,
+                                      "damaged": self._damaged(archived),
                                       "origin": archived.get("origin", "unknown"),
                                       "fingerprint": archived["fingerprint"],
                                       "use_count": int(rec.get("use_count") or 0),
@@ -613,11 +711,8 @@ class CuratorOperations:
                 if view == "list-archived":
                     items = []
                     for key, value in state["archives"].items():
-                        path = self.archive_dir / value["folder"]
-                        if (path.is_symlink() or _tree_revision(path) != value.get("tree_revision")):
-                            raise ValueError("archive_unavailable")
                         items.append({"id": key, "name": value["name"], "at": value["at"],
-                                      "fingerprint": value["fingerprint"],
+                                      "fingerprint": value["fingerprint"], "damaged": self._damaged(value),
                                       "reason": value.get("reason", "")})
                     items.sort(key=lambda item: item["at"], reverse=True)
                     return {"ok": True, "items": items[:limit], "total": len(items)}
@@ -659,6 +754,15 @@ class CuratorOperations:
                 return {"ok": False, "status": "refused", "reason": "unknown_view"}
             except (OSError, ValueError, KeyError, TypeError):
                 return {"ok": False, "status": "refused", "reason": "state_unavailable"}
+
+    @staticmethod
+    def _left_damaged(archive_id: str, row: dict, so: str) -> dict:
+        return {"name": row["name"], "id": archive_id, "code": "archive_damaged",
+                "reason": f"its archive is damaged (a file in it changed, or its folder is missing), {so}"}
+
+    def _damaged(self, row: dict) -> bool:
+        """An archive whose folder is missing or no longer holds the bytes that were put there."""
+        return not _holds(self.archive_dir / row["folder"], row.get("tree_revision"))
 
     def legacy_status(self) -> dict:
         """Existing cognition API shape, derived only from committed governed runs."""
@@ -875,6 +979,12 @@ class CuratorOperations:
                 if not record:
                     raise ValueError("archive_missing")
                 path = self.archive_dir / record["folder"]
+                if operation == "purge" and self._damaged(record):
+                    if not args.get("archive_ids"):
+                        kept.append(self._left_damaged(archive_id, record, "so it is deleted only when you name it"))
+                    elif target := self._damaged_target(archive_id, record, days):
+                        targets.append(target)
+                    continue
                 if path.parent != self.archive_dir or path.is_symlink() or not path.is_dir():
                     raise ValueError("archive_unavailable")
                 snap = source_snapshot(path)
@@ -909,7 +1019,7 @@ class CuratorOperations:
             record = next((row for row in collection if row.get("id") == ledger_id), None) if ledger_id else collection.get(backup_id)
             if not record:
                 raise ValueError("rollback_target_missing")
-            changes = (self._undo_plan(record, state) if ledger_id
+            changes = (self._undo_plan(record, state, left=kept) if ledger_id
                        else self._backup_plan(backup_id, record, state))
             targets = [{"id": ledger_id or backup_id, "fingerprint": _fingerprint(record), "changes": changes}]
         elif operation in {"backup", "pause", "resume"}:
@@ -923,12 +1033,10 @@ class CuratorOperations:
                 for target in targets:
                     self._backup_source_ok(self._skill(target["name"])[2])
                 for archive_id, archived in state["archives"].items():
-                    path = self.archive_dir / archived["folder"]
-                    self._backup_source_ok(path)
-                    if path.is_symlink() or source_snapshot(path).fingerprint != archived["fingerprint"]:
-                        raise ValueError("archive_drifted")
-                    if _tree_revision(path) != archived.get("tree_revision"):
-                        raise ValueError("archive_drifted")
+                    if self._damaged(archived):
+                        kept.append(self._left_damaged(archive_id, archived, "so it is not in this backup"))
+                        continue
+                    self._backup_source_ok(self.archive_dir / archived["folder"])
                     targets.append({"name": archived["name"], "archive_id": archive_id,
                                     "fingerprint": archived["fingerprint"],
                                     "tree_revision": archived["tree_revision"],
@@ -938,6 +1046,21 @@ class CuratorOperations:
         plan = {"operation": operation, "args": args, "targets": targets, "kept": kept, "considered": considered,
                 "state_revision": _fingerprint({k: state[k] for k in ("paused", "archives", "adopted", "backups")})}
         return plan
+
+    def _damaged_target(self, archive_id: str, record: dict, days: int) -> dict | None:
+        """What a purge deletes of a damaged archive the owner named: what is left of it (saved first,
+        as it is now), or only its row when the folder is gone. None: it is not old enough."""
+        path = self.archive_dir / record["folder"]
+        if path.parent != self.archive_dir or path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ValueError("archive_unavailable")
+        if (self._usage(record["name"]) or {}).get("pinned"):
+            raise ValueError("pinned")
+        if (datetime.now(UTC) - datetime.fromisoformat(record["at"])).days < days:
+            return None
+        there = path.is_dir()
+        return {"id": archive_id, "name": record["name"], "folder": record["folder"], "damaged": True,
+                "fingerprint": source_snapshot(path).fingerprint if there else None,
+                "tree_revision": _tree_revision(path) if there else None}
 
     def _installed(self, name: str) -> bool:
         skill = self.loader.skills.get(name)
@@ -957,10 +1080,11 @@ class CuratorOperations:
 
     # ── what a rollback would do (H604) ──────────────────────────────────────
 
-    def _undo_plan(self, record: dict, state: dict, *, verify: bool = True) -> list[dict]:
+    def _undo_plan(self, record: dict, state: dict, *, verify: bool = True, left: list | None = None) -> list[dict]:
         """What undoing one journal entry changes, skill by skill. Every reason it cannot be
         done whole is raised here, before the owner is asked and again before the first move.
-        ``verify=False`` leaves out what is slow: a snapshot's tar, and who still uses a skill."""
+        ``verify=False`` leaves out what is slow: a snapshot's tar, and who still uses a skill.
+        ``left`` gets the skills of the entry that stay as they are, each with why."""
         operation = record.get("operation")
         if operation in _PASSES and record["id"] in self._undone(state):
             raise ValueError("already_rolled_back")
@@ -971,7 +1095,9 @@ class CuratorOperations:
         if operation not in _UNDOABLE:
             raise ValueError("rollback_unsupported")
         if operation in _RETIRES:
-            returns, revived = self._returning(record, state)
+            returns, revived, stay = self._returning(record, state)
+            if left is not None:
+                left += stay
             if operation == "archive" and not returns:
                 raise ValueError("nothing_to_undo")
             if verify and any(item["from_snapshot"] for item in returns):
@@ -1179,6 +1305,8 @@ class CuratorOperations:
                 if operation in _PASSES:
                     # What happens first, what is left alone and why: a preview the owner can judge.
                     shown |= {"kept": plan["kept"], "considered": plan["considered"], "snapshot_first": True}
+                elif plan["kept"]:
+                    shown["kept"] = plan["kept"]
                 return shown
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 return {"ok": False, "status": "refused", "operation": operation,
@@ -1204,8 +1332,8 @@ class CuratorOperations:
     @staticmethod
     def _card_summary(plan: dict) -> str:
         operation, targets = plan["operation"], plan["targets"]
-        if operation == "rollback" and targets[0].get("changes"):
-            said = [f"{row['name']} {row['reason']}" for row in targets[0]["changes"]]
+        if operation == "rollback" and (targets[0].get("changes") or plan["kept"]):
+            said = [f"{row['name']} {row['reason']}" for row in [*plan["kept"], *targets[0].get("changes", [])]]
             return f"Curator rollback: {'; '.join(said[:5])}{'; …' if len(said) > 5 else ''}"[:500]
         if operation not in _PASSES:
             return f"Curator {operation}"
@@ -1536,7 +1664,7 @@ class CuratorOperations:
         if backup_id is None:
             original = next(row for row in state["ledger"] if row["id"] == args["ledger_id"])
             if original["operation"] in _RETIRES:
-                returns, _revived = self._returning(original, state)
+                returns, _revived, _stay = self._returning(original, state)
                 return [item["place"] for item in returns if item["folder"] is not None]
             if original["operation"] == "restore":
                 return [self._skill(original["targets"][0])[2]]
@@ -1581,6 +1709,8 @@ class CuratorOperations:
         reasons = self._reasons(plan)
         if reasons:
             entry["reasons"] = reasons
+        if operation == "rollback" and entry["target_ids"][0] in state["backups"]:
+            entry["restores"] = "backup"        # what it moves is in ``unfinished`` before the first move
         previous_run = state["last_run"]
         self._sweep(state)
         state["ledger"].append(entry)
@@ -1594,17 +1724,17 @@ class CuratorOperations:
                 self._seen_usage = True
             entry["after"] = outcome.get("after", [])
             entry["receipt"] = {key: value for key, value in outcome.items()
-                                if key in {"archive_ids", "backup_id", "archived", "stale", "prior_usage",
-                                           "prior_paused", "prior_run", "undo", "removed_archives",
-                                           "restored_identity", "snapshot_id", "passes"}}
+                                if key in _RECEIPT}
             if "reasons" in outcome:
                 entry["reasons"] = outcome["reasons"]  # what was done, not what was planned
             entry["status"] = "applied"
             if card_id:
                 state["requests"][card_id]["status"] = "applied"
+            state["unfinished"] = None
             self._save(state)
             result = {"ok": True, "status": "applied", "ledger_id": ledger_id, **outcome}
         except _NothingChanged as exc:
+            state["unfinished"] = None
             refused = exc.said
             entry["status"], entry["reason"] = "refused", str(exc)
             with contextlib.suppress(Exception):
@@ -1614,6 +1744,7 @@ class CuratorOperations:
         except Exception:
             logger.warning("curator %s did not finish; its journal entry is %s", operation, ledger_id, exc_info=True)
             entry["status"] = "partial_recovery"
+            self._settled = False       # what is still taken out is put back at the next look
             with contextlib.suppress(Exception):
                 self._save(state)
             result = {"ok": False, "status": "partial_recovery", "reason": "mutation_incomplete", "ledger_id": ledger_id}
@@ -1836,8 +1967,9 @@ class CuratorOperations:
                                                                       "parent": str(self._skill(x["name"])[2].parent),
                                                                       "usage": self._usage(x["name"])} for x in active},
                                             "archives": {x["archive_id"]: state["archives"][x["archive_id"]] for x in archived},
+                                            "outside": {"skills": {}, "archives": [row["id"] for row in plan["kept"]]},
                                             "state_snapshot": {key: copy.deepcopy(state[key]) for key in ("paused", "adopted", "last_run", "last_report", "run_count")}})
-            return {"backup_id": backup_id, "after": [digest]}
+            return {"backup_id": backup_id, "after": [digest], **({"kept": plan["kept"]} if plan["kept"] else {})}
         if operation in {"archive", "prune", "run"}:
             archived, stale, archive_ids, done, late = [], [], [], [], []
             why = {row["name"]: row for row in entry.get("reasons", [])}
@@ -1898,20 +2030,30 @@ class CuratorOperations:
             return {"archive_ids": [target["id"]], **out}
         if operation == "purge":
             captures = []
-            for target in targets:
+            there = [target for target in targets if target["tree_revision"]]
+            for target in there:
                 record = state["archives"][target["id"]]
                 captures.append({"name": record["name"], "key": target["id"], "bucket": "archives",
                                  "fingerprint": target["fingerprint"], "tree_revision": target["tree_revision"],
                                  "path": str(self.archive_dir / record["folder"])})
-            backup_id, digest = self._capture(captures, label="pre-purge")
-            self._keep_backup(state, backup_id, {
-                "at": _now(), "digest": digest, "scope": "archives", "reason": "pre-purge", "skills": {},
-                "archives": {x["id"]: state["archives"][x["id"]] for x in targets}})
-            if any(not _holds(self.archive_dir / target["id"], target["tree_revision"]) for target in targets):
+            backup_id = None
+            if captures:
+                backup_id, digest = self._capture(captures, label="pre-purge")
+                self._keep_backup(state, backup_id, {
+                    "at": _now(), "digest": digest, "scope": "archives", "reason": "pre-purge", "skills": {},
+                    # A damaged one is saved as it is now, and no approval of the owner covers those bytes.
+                    "archives": {x["id"]: {**state["archives"][x["id"]], **({
+                        "fingerprint": x["fingerprint"], "tree_revision": x["tree_revision"], "approved": False}
+                        if x.get("damaged") else {})} for x in there}})
+            if any(not _holds(self.archive_dir / target["id"], target["tree_revision"]) for target in there):
                 raise ValueError("archive_drifted")
             kept = []
             for target in targets:
                 key = target["id"]
+                if not target["tree_revision"]:         # its folder is gone: there is only the row
+                    state["archives"].pop(key)
+                    self._save(state)
+                    continue
                 # Off the list before it is deleted: a crash leaves bytes to sweep, not a row
                 # that names a folder which is gone.
                 row = state["archives"].pop(key)
@@ -1924,14 +2066,14 @@ class CuratorOperations:
                 state["archives"][key] = row
                 kept.append({"name": target["name"], "id": key, "code": "folder_in_use",
                              "reason": "its archive folder could not be deleted; is it open in another program?"})
-            if len(kept) == len(targets):
+            if len(kept) == len(targets) and backup_id:
                 state["backups"].pop(backup_id)
                 (self.backup_dir / f"{backup_id}.tar.gz").unlink(missing_ok=True)
                 raise _NotMoved()
             still = {row["id"] for row in kept}
             entry["targets"] = [target["name"] for target in targets if target["id"] not in still]
             entry["target_ids"] = [target["id"] for target in targets if target["id"] not in still]
-            return {"backup_id": backup_id, "kept": kept, "after": []}
+            return {**({"backup_id": backup_id} if backup_id else {}), "kept": [*kept, *plan["kept"]], "after": []}
         if operation == "rollback":
             return self._rollback(args, state, journal_id=entry["id"])
         raise ValueError("invalid_operation")
@@ -1947,15 +2089,16 @@ class CuratorOperations:
         return archive_id
 
     def _shelve(self, name: str, skill, digest: str, source: Path, state: dict, reason: str, *,
-                entry: dict | None = None) -> str:
+                entry: dict | None = None, parent: Path | None = None, approved: bool | None = None) -> str:
         """Move a skill to the archive. Its row is on disk before the move, so a crash right
         after it leaves a skill that is listed and can be restored."""
         archive_id = uuid.uuid4().hex[:16]
         dest = self.archive_dir / archive_id
         state["archives"][archive_id] = {"name": name, "folder": archive_id, "at": _now(),
-                                         "fingerprint": digest, "source_parent": str(source.parent),
+                                         "fingerprint": digest, "source_parent": str(parent or source.parent),
                                          "tree_revision": _tree_revision(source), "identity": _identity(source),
-                                         "reason": reason, "approved": self._approved(skill),
+                                         "reason": reason,
+                                         "approved": self._approved(skill) if approved is None else approved,
                                          "origin": (self._usage(name) or {}).get("origin", "unknown")}
         if entry is not None:
             entry.setdefault("pending_archive_ids", []).append(archive_id)
@@ -2027,9 +2170,10 @@ class CuratorOperations:
         for pass_id in passes["in_force"]:
             self._amend_report(pass_id, rolled_back=None)
 
-    def _returning(self, record: dict, state: dict) -> tuple[list[dict], dict[str, str]]:
+    def _returning(self, record: dict, state: dict) -> tuple[list[dict], dict[str, str], list[dict]]:
         """What undoing a retirement brings back, and from where; then the skills it only marked
-        stale, with the state each had. Raises when one of them cannot come back.
+        stale, with the state each had; then those it leaves alone, and why. Raises when one of
+        them cannot come back.
 
         What the owner did to a skill since stands: one restored, or retired again, by itself
         is left as it is, and so is one an unfinished pass never moved."""
@@ -2050,10 +2194,11 @@ class CuratorOperations:
         def saved_files(name: str) -> dict[str, str]:
             return self._members(self._saved_files(snapshot_id, state), "skills", name)
 
-        returns = []
+        returns, stay = [], []
         for name, key in taken:
             row, saved = state["archives"].get(key), saved_skills.get(name)
-            if row is None and self._left_since(name, key, record, state):
+            if row is None and (why := self._left_since(name, key, record, state, (saved or {}).get("tree_revision"))):
+                stay.append({"name": name, "code": "left_since", "reason": why})
                 continue
             source = {**row, "parent": row["source_parent"]} if row else saved
             if source is None:
@@ -2090,18 +2235,23 @@ class CuratorOperations:
             if name in self.loader.skills and (self._usage(name) or {}).get("state") == STATE_STALE \
                     and state_before(name) != STATE_STALE:
                 revived[name] = state_before(name)
-        return returns, revived
+        return returns, revived, stay
 
-    def _left_since(self, name: str, key: str, record: dict, state: dict) -> bool:
-        """Whether a skill whose archive *key* is off the list was dealt with after *record*: it
-        was given back, or a skill of its name is installed or retired since."""
+    def _left_since(self, name: str, key: str, record: dict, state: dict, revision: str | None) -> str:
+        """Why a skill whose archive *key* is off the list stays as it is: it was given back, or a
+        skill of its name is installed or retired since. Empty when nobody dealt with it."""
         ids = [row["id"] for row in state["ledger"]]
         for row in state["ledger"][ids.index(record["id"]) + 1:]:
             if row.get("status") == "applied" and (
                     row.get("operation") == "restore" and key in row.get("target_ids", [])
                     or key in row.get("receipt", {}).get("removed_archives", [])):
-                return True
-        return self._installed(name) or any(other["name"] == name for other in state["archives"].values())
+                return "was given back since, and stays as it is now"
+        if self._installed(name):
+            return ("is already back in its place" if _holds(Path(self.loader.skills[name].path), revision) else
+                    "does not come back: its archive was deleted, and another skill has its name now")
+        if any(other["name"] == name for other in state["archives"].values()):
+            return "was retired again since, and stays in the archive"
+        return ""
 
     def _bring_back(self, returns: list[dict], revived: dict[str, str], state: dict, *,
                     snapshot_id: str | None = None) -> dict:
@@ -2218,7 +2368,7 @@ class CuratorOperations:
             discover()
 
     def _undo_retirement(self, original: dict, state: dict, journal_id: str) -> dict:
-        returns, revived = self._returning(original, state)
+        returns, revived, stay = self._returning(original, state)
         snapshot_id = original.get("snapshot_id")
         saved = state["backups"].get(snapshot_id)
         kept: dict = {}
@@ -2238,7 +2388,7 @@ class CuratorOperations:
                 self._rewind_run(state, original, prior_run)
             out["passes"] = {"undone": [original["id"]], "in_force": []}
             self._mark_passes(out["passes"], journal_id)
-        return {**kept, **out}
+        return {**kept, **out, **({"kept": stay} if stay else {})}
 
     def _rollback(self, args: dict, state: dict, *, journal_id: str) -> dict:
         # The exact prior managed slice is captured before any rollback. The source
@@ -2353,9 +2503,9 @@ class CuratorOperations:
                         {*active, *(row["name"] for row in archived.values())}}
         # Unpack into a private stage through archive_safe (re-verifying every hash).
         # Tar metadata never chooses a destination.
-        with tempfile.TemporaryDirectory(prefix="curator-rollback-", dir=self.state_dir,
-                                         ignore_cleanup_errors=True) as stage_name:
-            stage = Path(stage_name)
+        leftovers = list(state["leftovers"])
+        with self._stage(state) as folder:
+            stage = Path(folder.name)
             files, modes = self._unpack_backup(archive_path, record["digest"], stage)
             for name in files:
                 parts = name.split("/")
@@ -2365,16 +2515,27 @@ class CuratorOperations:
                     raise ValueError("backup_target_mismatch")
                 os.chmod(stage.joinpath(*parts), modes[name])
             placed: list[Path] = []
-            kept_folders: list[str] = []
             restored_archive_ids: list[str] = []
             displaced: list[tuple[str, dict]] = []
             displaced_active: list[tuple[Path, Path, dict | None]] = []
             cleared: list[tuple[Path, Path]] = []
+            out = [row for row in current_active if row["name"] not in active] if passes is not None else []
+            # On disk before the first move: a hub that dies in between puts it all back (``_take_up``).
+            state["unfinished"] = note = {
+                "ledger_id": journal_id, "stage": stage.name,
+                "out": [{"name": row["name"], "hold": f"superseded-skills/{row['name']}", "place": row["path"],
+                         "tree_revision": row["tree_revision"], "fingerprint": row["fingerprint"],
+                         "usage": self._usage(row["name"]), "approved": self._approved(self.loader.skills[row["name"]])}
+                        for row in out],
+                "in": [{"place": str(Path(saved["parent"]) / name), "tree_revision": saved.get("tree_revision")}
+                       for name, saved in active.items() if name not in self.loader.skills],
+                "archives": [saved["folder"] for key, saved in archived.items()
+                             if key not in state["archives"] and saved["folder"] not in state["leftovers"]],
+                "usage": usage_before}
             try:
-                if record.get("scope") == "managed_slice":
-                    for current in current_active:
-                        if current["name"] in active:
-                            continue
+                self._save(state)
+                if passes is not None:
+                    for current in out:
                         source = Path(current["path"])
                         hold = stage / "superseded-skills" / current["name"]
                         hold.parent.mkdir(parents=True, exist_ok=True)
@@ -2430,7 +2591,6 @@ class CuratorOperations:
                     self.archive_dir.mkdir(parents=True, exist_ok=True)
                     if saved["folder"] in state["leftovers"]:
                         state["leftovers"].remove(saved["folder"])  # still there, and whole: it is the archive again
-                        kept_folders.append(saved["folder"])
                     else:
                         _move_tree(source, destination)
                         placed.append(destination)
@@ -2446,9 +2606,22 @@ class CuratorOperations:
                 self._rediscover()
                 if any(name not in self.loader.skills for name in active):
                     raise ValueError("restore_not_loaded")
+                done = {**({"passes": passes} if passes is not None else {}), "backup_id": safety_id,
+                        "removed_archives": [archive_id for archive_id, _old in displaced],
+                        "restored_identity": {name: _identity(Path(saved["parent"]) / name)
+                                              for name, saved in active.items()},
+                        "archive_ids": restored_archive_ids,
+                        "after": [record["digest"]]}
+                # Every folder is in its place, and what goes now is in the safety copy: from here
+                # on a hub that dies has done it.
+                state["leftovers"] += [old["folder"] for _id, old in displaced]
+                state["unfinished"] = {"ledger_id": journal_id, "stage": stage.name, "done": done}
+                self._save(state)
+                folder.cleanup()
             except Exception as exc:
                 logger.warning("the backup could not be restored; putting the library back", exc_info=True)
                 # First what was taken out (only the stage and the safety copy have it).
+                state["unfinished"] = note
                 state["archives"].update(displaced)
                 stuck = []
                 for hold, destination, prior_usage in reversed(displaced_active):
@@ -2465,7 +2638,7 @@ class CuratorOperations:
                                 expected_origin=prior_usage.get("origin"),
                             )
                 stuck += self._take_back([(path, path, True) for path in placed], cleared)
-                state["leftovers"] += kept_folders
+                state["leftovers"] = leftovers
                 for name in active:
                     if usage_before[name] is None:
                         self.usage.restore_record(name, None)
@@ -2482,21 +2655,27 @@ class CuratorOperations:
                 self._rediscover()
                 if stuck:
                     raise RuntimeError(f"still in their places: {', '.join(stuck)}") from exc
+                state["unfinished"] = None
                 raise _NothingChanged(_refusal(exc)) from exc
         for aside, _place in cleared:
             shutil.rmtree(aside, ignore_errors=True)
         for _archive_id, old in displaced:
-            if not _discard(self.archive_dir / old["folder"]):
-                state["leftovers"].append(old["folder"])
-        restored_names = [name for name in active if name in self.loader.skills]
+            if _discard(self.archive_dir / old["folder"]):
+                state["leftovers"].remove(old["folder"])
         if passes is not None:
             self._mark_passes(passes, journal_id)
-        return {**({"passes": passes} if passes is not None else {}), "backup_id": safety_id,
-                "removed_archives": [archive_id for archive_id, _old in displaced],
-                "restored_identity": {name: _identity(Path(saved["parent"]) / name)
-                                      for name, saved in active.items() if name in restored_names},
-                "archive_ids": restored_archive_ids,
-                "after": [record["digest"]]}
+        return done
+
+    @contextlib.contextmanager
+    def _stage(self, state: dict):
+        """A private folder for one restore. It stays while a skill the restore took out may be in it."""
+        folder = tempfile.TemporaryDirectory(prefix="curator-rollback-", dir=self.state_dir,
+                                             ignore_cleanup_errors=True, delete=False)
+        try:
+            yield folder
+        finally:
+            if not state["unfinished"]:
+                folder.cleanup()
 
 
 __all__ = ["CuratorOperations", "READ_VIEWS", "MUTATIONS"]

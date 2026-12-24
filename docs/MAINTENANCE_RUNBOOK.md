@@ -76,6 +76,7 @@ command line:
 | undo a whole pass | `nerva curator rollback --ledger-id ID` (the report names it) |
 | see what an undo would change | `nerva curator rollback --ledger-id ID --dry-run` |
 | get one skill back | `nerva curator list-archived`, then `nerva curator restore ID` |
+| clear an archive listed as `damaged` | `nerva curator purge --archive-id ID --days 1` |
 | protect a skill | `nerva curator pin NAME` |
 | stop the nightly pass | `nerva curator pause` (and `resume`) |
 | delete old archives for good | `nerva curator purge --days 180` (never automatic; the bytes are saved first) |
@@ -89,7 +90,10 @@ folder cannot be moved (open in another program, or a read-only parent folder) s
 and the pass names it. An archive in such a folder can still be restored; its old copy is
 deleted by a later curator change. When a restore says `folder_in_the_way`, move away the folder
 of that name in your skills folder: it is not a skill and holds files of its own. Restoring a whole snapshot (`rollback --backup-id`) also puts
-back the pins and the pause of that moment; the preview lists each change.
+back the pins and the pause of that moment; the preview lists each change. If the hub stops in the
+middle of that, the next start puts the library back as it was and the history says so; a skill whose
+place was taken meanwhile goes to the archive. An archive listed as `damaged` does not stop the
+others: a backup leaves it out and names it, and only a purge that names its ID deletes it.
 
 ## 5. Upgrading
 

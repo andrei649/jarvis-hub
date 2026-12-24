@@ -4315,8 +4315,11 @@ def _curator_preview_lines(action: str, preview: Mapping[str, Any]) -> list[str]
     targets = [row for row in preview.get("targets") or [] if isinstance(row, Mapping)]
     if action == "rollback":
         changes = [row for target in targets for row in target.get("changes") or [] if isinstance(row, Mapping)]
+        stay = [row for row in preview.get("kept") or [] if isinstance(row, Mapping)]
         return [f"rollback would make {len(changes)} change(s)"] + [
-            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in changes]
+            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in changes] + (
+            [f"leaves {len(stay)} alone"] if stay else []) + [
+            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in stay[:50]]
     lines = [f"{action} would change {len(targets)} skill(s); a snapshot of the library is taken first"]
     for row in targets:
         verb = "mark stale" if row.get("action") == "stale" else "retire"

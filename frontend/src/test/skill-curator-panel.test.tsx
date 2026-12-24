@@ -40,7 +40,8 @@ beforeEach(() => {
       { name: 'kept-notes', origin: 'agent', managed: true, state: 'active', use_count: 0, view_count: 0, pinned: true },
       { name: 'mine', origin: 'unknown', managed: false, state: 'active', use_count: 0, view_count: 0, pinned: false },
       { name: 'Weather', origin: 'bundled', managed: false, state: 'active', use_count: 9, view_count: 0, pinned: false }] });
-    if (u.includes(`${CURATOR}/list-archived`)) return reply(200, { ok: true, items: [{ id: 'arch-1', name: 'older', at: '2026-11-01T01:00:00+00:00', reason: 'not used for 95 days' }] });
+    if (u.includes(`${CURATOR}/list-archived`)) return reply(200, { ok: true, items: [{ id: 'arch-1', name: 'older', at: '2026-11-01T01:00:00+00:00', reason: 'not used for 95 days', damaged: false },
+      { id: 'arch-2', name: 'cracked', at: '2026-10-01T01:00:00+00:00', reason: 'not used for 100 days', damaged: true }] });
     if (u.includes(`${CURATOR}/reports/run-1`)) return reply(200, { ok: true, report: {}, markdown: '# Skill curator run run-1\n\n- **older** — not used for 95 days' });
     if (u.includes(`${CURATOR}/reports`)) return reply(200, { ok: true, items: [
       { id: 'run-1', at: '2026-12-22T23:10:00+00:00', actor: 'curator', status: 'applied', snapshot_id: 'snap-1', rolled_back: null, undoable: true, retired: 1, stale: 0, kept: 3, renames: 0 },
@@ -50,6 +51,7 @@ beforeEach(() => {
       { id: 'led-3', at: '2026-12-20T09:00:00+00:00', operation: 'rollback', targets: [null], status: 'applied', undoable: false,
         reasons: [{ name: 'older-notes', reason: 'comes back from the archive' }] },
       { id: 'led-4', at: '2026-12-19T23:00:00+00:00', operation: 'run', targets: ['old-notes'], status: 'in_progress', undoable: true },
+      { id: 'led-5', at: '2026-12-18T23:00:00+00:00', operation: 'rollback', targets: [null], status: 'refused', reason: 'hub_stopped', undoable: false },
       { id: 'led-2', at: '2026-12-20T10:00:00+00:00', operation: 'backup', targets: ['kept-notes'], status: 'applied', undoable: false }] });
     if (u.includes(`${CURATOR}/backups`)) return reply(200, { ok: true, items: [{ id: 'snap-1', at: '2026-12-22T23:10:00+00:00', reason: 'before the curator run run-1', skills: 2 }] });
     return reply(404, {});
@@ -104,6 +106,16 @@ describe('SkillCuratorPanel — H347 / H604', () => {
     fireEvent.change(screen.getByLabelText('purge age in days'), { target: { value: '30' } });
     fireEvent.click(screen.getByLabelText('purge old archives'));
     await waitFor(() => expect(posts()[0]?.body).toEqual({ operation: 'purge', args: { days: 30 } }));
+  });
+
+  it('marks a damaged archive, offers its deletion instead of a restore, and says when the hub stopped half way', async () => {
+    await show();
+    expect(screen.getByText('damaged')).toBeTruthy();
+    expect(screen.queryByLabelText('restore cracked')).toBeNull();
+    expect(screen.getByLabelText('restore older')).toBeTruthy();
+    expect(screen.getByText(/the hub stopped half way, so the library was put back/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('delete the damaged archive of cracked'));
+    await waitFor(() => expect(posts().at(-1)!.body).toEqual({ operation: 'purge', args: { archive_ids: ['arch-2'], days: 1 } }));
   });
 
   it('names what a change left alone and why', async () => {
