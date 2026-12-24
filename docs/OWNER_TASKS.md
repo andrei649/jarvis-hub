@@ -412,9 +412,9 @@ Why this is yours: the tests use generated and public scans. Only you have repre
    NERVA_WORKSPACE_OCR=1
    NERVA_WORKSPACE_OCR_LANG=ron+eng
    ```
-4. Run `sudo systemctl restart jarvis-hub`.
+4. Run `nerva-run -m agents.core.workspace ocr-check` (`nerva-run` is defined in the [pilot guide](business/PILOT_GUIDE.md), section 2). It names any part that is missing. When it ends with `OCR works here`, run `sudo systemctl restart jarvis-hub`.
 5. In `/workspace/` open Documents and upload the scans. Use **Reindexează** for a scan that failed earlier.
-6. For each table count the rows where code, quantity, unit price and amount all match the page.
+6. For each table count the rows where code, quantity, unit price and amount all match the page. `ocr-check --pdf FILE --expect FILE` counts them for you when you write the expected rows in a text file, one on each line.
 
 On Windows, set these four variables in the window that starts Nerva and restart it:
 
@@ -427,7 +427,7 @@ $env:NERVA_WORKSPACE_OCR_LANG = "ron+eng"
 
 The first time, open `http://127.0.0.1:8080/workspace/` and create the first account. The page asks for a setup code. Opening the page writes the code to `memory_logs\business\setup-code.txt` in `C:\dev\jarvis-hub`, or to `business\setup-code.txt` in the folder that `JARVIS_HOME` names. Then do steps 5 and 6. The built-in Windows engine is used when Tesseract is absent. It reads Romanian only when Romanian is installed as a language in Windows. Otherwise it uses another language.
 
-It worked if the document becomes ready and a search finds a word from the scan. `no_text` means that a package, the program or a setting is missing, or that a page was unreadable. `invalid_file` on a PDF that opens normally usually means that a language is not installed. `timeout` means that a page took more than 20 seconds or the document more than 60. Until it is corrected, ignore the `ocr` row of `scripts/doctor.py` on Linux. It checks a program that Workspace does not use.
+It worked if the document becomes ready and a search finds a word from the scan. `no_text` means that a package, the program or a setting is missing, or that a page was unreadable. `invalid_file` on a PDF that opens normally usually means that a language is not installed. `timeout` means that a page took more than 20 seconds or the document more than 60. `ocr-check` says which part it is.
 
 To undo: remove the three lines and restart. On Windows, close that window.
 

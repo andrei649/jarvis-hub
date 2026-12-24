@@ -515,6 +515,12 @@ def rekey(conn, *, actor_email: str) -> int   # a key that is truly lost: one au
 # `check` never refuses and writes nothing (the database opened read-only, no key created):
 # workspace on/off, data root, database + schema, audit key state with fingerprints → "ready"
 # exit 0, else "NOT ready" exit 1. `audit-rekey` without --confirm shows the plan and exits 2.
+# `ocr-check [--pdf FILE [--expect FILE]]` (ocr_check.py) opens no workspace data and never refuses for
+# the environment: one `missing:` line per absent part (ocr_parts.py, shared with the doctor's `ocr`
+# row: a setting that is off, pypdfium2, pytesseract, the tesseract program, a language), then a
+# generated two-page scan through extract_document. --expect counts the rows of FILE that one line of
+# the text holds word for word (`...` = any words). Exit 0 only when everything was read as expected,
+# 1 otherwise, 2 for a --pdf / --expect file that cannot be used. No document text is printed.
 
 # notifications.py
 def notify(conn, user_ids: Iterable[int], *, kind: str, title: str, body: str = "", link: str = "") -> None
@@ -816,7 +822,8 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   On scans with detached numeric columns and an extra final total, Workspace checks word positions
   across Tesseract layouts before joining rows. Ambiguous readings retain their original text.
   Verify amounts against the page. See the [invoice trials](../benchmarks/2026-12-02-workshop-comparison.md#recovering-invoice-rows-with-a-final-total).
-  The child runs OpenBLAS and OpenMP with one thread each within its address-space limit. Missing
+  The child runs OpenBLAS and OpenMP with one thread each within its address-space limit
+  (`OMP_THREAD_LIMIT`, because Tesseract sets its own number of OpenMP threads). Missing
   engine components yield `no_text`. The synchronous extractor and legacy pool skip native OCR. No document bytes are sent to a provider. OCR reads at most 50 PDF pages; exceeding
   that cap gives `too_many_pages`. The document child emits a start and completion frame
   around each page's render and recognition work. The hub enforces the 20 s page deadline

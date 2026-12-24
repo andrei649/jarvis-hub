@@ -2239,6 +2239,9 @@ With killable extraction enabled, Workspace runs local OCR on PDF pages that lac
 text. It keeps the original text on digital pages of mixed documents. The extraction child
 uses locally installed PDFium and Tesseract through `pypdfium2` and `pytesseract`.
 Set `NERVA_WORKSPACE_OCR_LANG` to installed Tesseract languages such as `ron+eng`.
+`nerva-run -m agents.core.workspace ocr-check` names the part that is missing and reads a
+generated scan. With `--pdf` and `--expect` it counts the rows it read correctly from your
+own scan. The steps are in the [pilot guide](business/PILOT_GUIDE.md), section 4.1.
 
 On Windows, if that stack is unavailable, the extraction child can use WinRT inside its
 Job Object. WinRT tries the first requested language, then the profile languages, then

@@ -10,6 +10,8 @@ these commands and the workspace's log lines print names that form.
                                      version, audit key ``ok``/``missing``/``unreadable``/``mismatch``
 ``audit-rekey [--confirm]``           replace an audit key that is truly lost (audited; the rows
                                      the old key signed can never be verified again)
+``ocr-check [--pdf F [--expect F]]``  does OCR of scanned PDFs work here: the missing parts by
+                                     name, then a generated scan and the operator's own
 
 The CLI loads the hub's ``.env`` files first, exactly as the hub does, so it sees the
 same ``NERVA_WORKSPACE`` flag and the same data root — and it refuses to run while the
@@ -23,6 +25,7 @@ not exist (``reset-link``/``promote``), or an audit key that is not the one the 
 written with — a row signed with another key would break the audit chain for good.
 ``check`` never refuses: it reports those same conditions (exit 1 when one is not right)
 and writes nothing — it opens the database read-only and never creates a key or a file.
+``ocr-check`` never refuses for those reasons either: it opens no workspace data at all.
 """
 
 from __future__ import annotations
@@ -185,6 +188,14 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="replace an audit key that is truly lost (audited)")
     rekey.add_argument("--confirm", action="store_true",
                        help="write the re-key; without it the command only shows what it would do")
+    ocr = commands.add_parser("ocr-check",
+                              help="read-only: does OCR of scanned PDFs work here, and which part "
+                                   "is missing (a setting, a package, Tesseract, a language)")
+    ocr.add_argument("--pdf", metavar="FILE",
+                     help="also read this scan, as an upload would be read; nothing is stored or sent")
+    ocr.add_argument("--expect", metavar="FILE",
+                     help="text file with one row of the scan on each line; prints how many came back "
+                          "word for word (... stands for any words)")
     return parser
 
 
@@ -359,6 +370,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     load_hub_env()
     if args.command == "check":
         return _check()
+    if args.command == "ocr-check":
+        # imported here: it loads the document readers, which no other command needs
+        from agents.core.workspace import ocr_check
+
+        return ocr_check.run(args.pdf, args.expect, service_env_hint=SERVICE_ENV_HINT)
     if not config.enabled():
         return _fail("Nerva Workspace is disabled in this environment (NERVA_WORKSPACE is not "
                      f"on) — {SERVICE_ENV_HINT}", EXIT_REFUSED)

@@ -333,7 +333,10 @@ def _spawn_owned(kind: str, seconds: float, env: dict[str, str]) -> subprocess.P
     # _owned_command supplies the current Python executable and fixed module;
     # kind/deadline are separate argv elements, with owned cwd/env and no shell.
     # Each native math thread reserves address space inside the child's 512 MiB limit.
-    child_env = dict(env, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    # Tesseract asks OpenMP for its own number of threads, which only OMP_THREAD_LIMIT
+    # holds: on a busy computer those threads wait for each other in a loop, and a page
+    # that takes a second ran into the 20 s page clock.
+    child_env = dict(env, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1")
     return subprocess.Popen(  # nosec B603
         [*_owned_command(), kind, str(seconds), "--owned-ocr"],
         cwd=_REPO, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

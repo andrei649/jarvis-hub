@@ -105,7 +105,8 @@ def test_owned_child_launch_is_fixed_argv_without_shell(monkeypatch):
     assert argv == [*extract_process._owned_command(), 'pdf', '1.5', '--owned-ocr']
     assert os.path.isabs(argv[0])
     assert kwargs['cwd'] == extract_process._REPO
-    assert kwargs['env'] == {**env, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
+    assert kwargs['env'] == {**env, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1',
+                             'OMP_THREAD_LIMIT': '1'}
     assert env['OPENBLAS_NUM_THREADS'] == '16'
     assert kwargs['start_new_session'] is True and kwargs['close_fds'] is True
     assert kwargs['shell'] is False

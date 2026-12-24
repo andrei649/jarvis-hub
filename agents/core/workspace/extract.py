@@ -73,6 +73,7 @@ from pypdf import PasswordType, PdfReader
 
 from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_zip_bytes
 from agents.core.env_config import env_flag, env_str, truthy
+from agents.core.workspace.ocr_parts import TESS_TO_BCP47
 
 logger = logging.getLogger("nerva.workspace.extract")
 
@@ -491,22 +492,6 @@ if ($ocr.Text.Length -le 1000000) {
 }
 [Console]::Out.Write((@{ text = $ocr.Text; lines = @($lines); width = $bmp.PixelWidth } | ConvertTo-Json -Depth 3 -Compress))
 """
-
-_TESS_TO_BCP47 = {
-    "eng": "en-US",
-    "en": "en-US",
-    "ron": "ro-RO",
-    "ro": "ro-RO",
-    "fra": "fr-FR",
-    "fr": "fr-FR",
-    "deu": "de-DE",
-    "de": "de-DE",
-    "spa": "es-ES",
-    "es": "es-ES",
-    "ita": "it-IT",
-    "it": "it-IT",
-}
-
 
 _OCR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _MINUS_PREFIXES = ("-", "\u2212", "\u2013")
@@ -1123,7 +1108,7 @@ def _winrt_bcp47_candidates(raw_lang: str) -> str:
         code = part.strip()
         if not code:
             continue
-        mapped = _TESS_TO_BCP47.get(code.lower(), code if "-" in code else "")
+        mapped = TESS_TO_BCP47.get(code.lower(), code if "-" in code else "")
         if mapped and mapped not in seen:
             seen.append(mapped)
     specific = [tag for tag in seen if not tag.lower().startswith("en")]

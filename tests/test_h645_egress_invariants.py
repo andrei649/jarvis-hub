@@ -30,7 +30,7 @@ NOT_HELD = {
         kanban/upstream/kanban_db_dispatch.py kanban/upstream/sqlite_runtime.py macos_tcc_anchor.py
         mcp/process_guard.py observability/local_live_reality.py power.py profile_bundle_import.py service_status.py
         skills/package_scan.py workspace/extract.py
-        workspace/extract_process.py""",
+        workspace/extract_process.py workspace/ocr_parts.py""",
     "a media tool on a local file, which may be no playlist or manifest (local_media)": """
         blender_preview.py channels/audio_container.py channels/inbound_video.py creative/export_render.py
         creative/video_renderer.py desktop_drivers/capture.py video_analysis.py""",

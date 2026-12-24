@@ -135,23 +135,41 @@ async def test_cli_boards_default_workdir_refuses_escape_relative_file_and_perma
         assert alias_delete["reason"] == "adapter_unbound"
 
 
+def _languages(*names):
+    """Stands in for ``subprocess.run`` of ``tesseract --list-langs``."""
+    printed = "\n".join(['List of available languages in "/usr/share/tessdata/" (2):', *names]).encode()
+    return lambda argv, **_kw: SimpleNamespace(returncode=0, stdout=printed, stderr=b"")
+
+
+def _ocr(env=None, *, packages=(), programs=(), languages=("eng", "osd")):
+    return doctor.check_ocr(
+        {} if env is None else env, which=lambda name: f"/usr/bin/{name}" if name in programs else None,
+        run=_languages(*languages), package=lambda name: "" if name in packages else "is not installed")
+
+
 def test_doctor_check_ocr_reports_posix_and_windows_readiness_without_failing(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, "_is_windows", lambda: False)
-    both = doctor.check_ocr(which=lambda name: f"/usr/bin/{name}")
-    assert both.status == doctor.OK
-    assert both.reason == "ocr_ready:tesseract+pdftoppm"
+    both = ("pypdfium2", "pytesseract")
+    no_packages = _ocr(programs=("tesseract", "pdftoppm"))
+    assert no_packages.status == doctor.WARN, "the programs alone read nothing"
+    assert no_packages.reason == "ocr_partial:missing_pypdfium2+pytesseract"
+    assert doctor.help_for(no_packages) == "docs/TROUBLESHOOTING.md#symptom-cause-fix"
 
-    tess_only = doctor.check_ocr(which=lambda name: "/usr/bin/tesseract" if name == "tesseract" else None)
-    assert tess_only.status == doctor.WARN
-    assert tess_only.reason == "ocr_partial:missing_pdftoppm"
-    assert doctor.help_for(tess_only) == "docs/TROUBLESHOOTING.md#symptom-cause-fix"
+    ready = _ocr(packages=both, programs=("tesseract",))
+    assert (ready.status, ready.reason) == (doctor.OK, "ocr_ready:tesseract"), "pdftoppm is not used"
 
-    neither = doctor.check_ocr(which=lambda _name: None)
+    no_program = _ocr(packages=both, programs=("pdftoppm",))
+    assert (no_program.status, no_program.reason) == (doctor.WARN, "ocr_partial:missing_tesseract")
+
+    no_language = _ocr({"NERVA_WORKSPACE_OCR_LANG": "ron+eng"}, packages=both, programs=("tesseract",))
+    assert (no_language.status, no_language.reason) == (doctor.WARN, "ocr_partial:missing_language:ron")
+
+    neither = _ocr()
     assert neither.status == doctor.WARN
     assert neither.reason == "ocr_unavailable"
 
     monkeypatch.setattr(doctor, "_is_windows", lambda: True)
-    win_missing = doctor.check_ocr({"SYSTEMROOT": str(tmp_path / "NoWindows")})
+    win_missing = _ocr({"SYSTEMROOT": str(tmp_path / "NoWindows")})
     assert win_missing.status == doctor.WARN
     assert win_missing.reason == "ocr_unavailable"
 
@@ -159,7 +177,7 @@ def test_doctor_check_ocr_reports_posix_and_windows_readiness_without_failing(tm
     ps_exe = win_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     ps_exe.parent.mkdir(parents=True)
     ps_exe.write_text("", encoding="utf-8")
-    win_ok = doctor.check_ocr({"SYSTEMROOT": str(win_root)})
+    win_ok = _ocr({"SYSTEMROOT": str(win_root)})
     assert win_ok.status == doctor.OK
     assert win_ok.reason == "ocr_ready:winrt"
 

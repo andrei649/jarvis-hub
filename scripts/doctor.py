@@ -80,8 +80,10 @@ data_root_private   advisory   on Windows, the runtime-data root DACL grants acc
 host_resources      advisory   this computer (or its container) is short of memory, or a
                                disk Nerva uses is nearly full (D14); read here, so it
                                also answers while the hub is down
-ocr                 advisory   Workspace scanned-document OCR prerequisites (``tesseract`` +
-                               ``pdftoppm`` on Linux/macOS, or Windows PowerShell for WinRT)
+ocr                 advisory   a part is missing that Workspace reads scanned PDFs with: the
+                               packages ``pypdfium2`` and ``pytesseract`` in the hub's
+                               interpreter, the ``tesseract`` program, a language of
+                               ``NERVA_WORKSPACE_OCR_LANG`` (Windows: its own reader will do)
 ai_graph            advisory   checkout ``docs/ai_graph.json`` structural snapshot drift vs
                                ``scripts/ai_graph.py verify-fast`` (skipped when absent)
 no_compromised_pkg  advisory   a release on the known-compromised list (``dep_audit.ADVISORIES``)
@@ -141,8 +143,11 @@ accompany --smoke.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import http.client
+import importlib.machinery
+import importlib.util
 import ipaddress
 import json
 import os
@@ -1877,24 +1882,52 @@ def check_smoke(root: Path, *, enabled: bool, run=None) -> Check:
     return _result("smoke", True, "ok", f"{payload.get('agents')} agents")
 
 
-def check_ocr(env=None, *, which=shutil.which) -> Check:
-    """Advisory Workspace OCR readiness: WinRT PowerShell on Windows, tesseract + pdftoppm on POSIX."""
-    source = os.environ if env is None else env
-    if _is_windows():
-        sys_root = Path(source.get("SYSTEMROOT") or r"C:\Windows")
-        ps_exe = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        if ps_exe.is_file():
-            return _result("ocr", True, "ocr_ready:winrt", str(ps_exe))
-        return _result("ocr", False, "ocr_unavailable", f"{ps_exe} not found for WinRT OCR")
-    tess = which("tesseract")
-    pdf = which("pdftoppm")
-    if tess and pdf:
-        return _result("ocr", True, "ocr_ready:tesseract+pdftoppm", f"tesseract={tess}; pdftoppm={pdf}")
-    if tess:
-        return _result("ocr", False, "ocr_partial:missing_pdftoppm",
-                       f"tesseract={tess}; install poppler-utils for scanned PDF OCR")
-    return _result("ocr", False, "ocr_unavailable",
-                   "install tesseract-ocr and poppler-utils for scanned document OCR")
+def _hub_package_problem(root: Path):
+    """What is wrong with a package of the hub's own interpreter, found as a file: nothing in
+    the venv runs (``_hub_packages``). ``ocr-check`` is the command that loads them."""
+    where = _hub_packages(root)
+    finder = (functools.partial(importlib.machinery.PathFinder.find_spec, path=where["path"])
+              if where["scope"] == "hub_venv" else importlib.util.find_spec)
+
+    def problem(name: str) -> str:
+        if finder(name) is not None:
+            return ""
+        return "is not installed" + (f" as far as the doctor can read ({where['gap']})" if where["gap"] else "")
+
+    return problem
+
+
+def check_ocr(env=None, *, root: Path = REPO_ROOT, which=shutil.which, run=subprocess.run,
+              package=None) -> Check:
+    """Advisory: are the parts there that Workspace reads scanned PDFs with? The rules are
+    ``agents.core.workspace.ocr_parts``, shared with ``ocr-check``. OCR that is simply off is
+    no warning; OCR that is on and cannot run is."""
+    try:
+        from agents.core.workspace import ocr_parts
+
+        # the running interpreter when there is no hub venv (a container image, for example)
+        venv_py = bootstrap.venv_python(root)
+        found = ocr_parts.look(
+            _hub_environ(root, env), package=package or _hub_package_problem(root), windows=_is_windows(),
+            python=str(venv_py if venv_py.exists() else sys.executable), which=which, run=run)
+    except Exception as exc:  # noqa: BLE001 - the doctor must run in a broken install
+        return Check("ocr", SKIP, "ocr_check_unavailable", type(exc).__name__)
+    off = [part.part for part in found.settings_off]
+    facts = [f"{found.engine}={found.program}; languages={found.languages}"] if found.engine else []
+    facts += found.notes
+    wrong = list(found.missing)
+    if ocr_parts.KILLABLE in off and ocr_parts.OCR not in off:
+        wrong += found.settings_off           # asked for, and it would not run
+    elif off:
+        facts.append(f"OCR is turned off here: {' and '.join(off)}")
+    if wrong:
+        facts = [f"{part.part} {part.why}" for part in wrong] + facts
+        steps = {"steps": [f"to read scanned PDFs: {part.fix}" for part in wrong]}
+        if not found.program and len(found.missing) > len(ocr_parts.PACKAGES):      # nothing is there
+            return Check("ocr", WARN, "ocr_unavailable", "; ".join(facts), steps)
+        names = "+".join(part.part.replace(" ", ":") for part in wrong)
+        return Check("ocr", WARN, f"ocr_partial:missing_{names}", "; ".join(facts), steps)
+    return Check("ocr", OK, f"ocr_ready:{found.engine}", "; ".join(facts))
 
 
 def check_search_indexes(root: Path, env=None) -> Check:
@@ -1988,7 +2021,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_smoke(root, enabled=smoke, run=run),
         check_data_root_private(root, env),
         check_host_resources(root, env),
-        check_ocr(env),
+        check_ocr(env, root=root),
         check_search_indexes(root, env),
         check_ai_graph(root),
         check_installed_advisories(root, env),   # H500: advisory, never a FAIL
