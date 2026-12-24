@@ -1425,6 +1425,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chat/attachments/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reply Attachment */
+        get: operations["reply_attachment_api_chat_attachments__file_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/webhooks": {
         parameters: {
             query?: never;
@@ -23742,6 +23759,11 @@ export interface components {
              */
             notices: components["schemas"]["TurnNotice"][];
             outcome?: components["schemas"]["TurnOutcome"] | null;
+            /**
+             * Attachments
+             * @default []
+             */
+            attachments: components["schemas"]["ReplyAttachment"][];
             /** Held */
             held?: {
                 [key: string]: unknown;
@@ -26878,6 +26900,17 @@ export interface components {
         RenameSessionRequest: {
             /** Title */
             title: string;
+        };
+        /** ReplyAttachment */
+        ReplyAttachment: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Mime */
+            mime: string;
+            /** Size */
+            size: number;
         };
         /** RequestBody */
         RequestBody: {
@@ -31587,6 +31620,37 @@ export interface operations {
             path: {
                 job_id: string;
                 request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_attachment_api_chat_attachments__file_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: string;
             };
             cookie?: never;
         };

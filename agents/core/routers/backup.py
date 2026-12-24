@@ -534,6 +534,8 @@ async def forget_data(req: Request):
     except (OSError, ValueError, _purge.PurgeError) as e:
         logger.warning("forget purge failed: %s", e)
         return JSONResponse({"error": "forget failed"}, status_code=500)
+    if orch is not None:
+        live_failed += await asyncio.to_thread(_purge.keep_where_data_is_left, orch)
     # AUDIT-2: never report an unqualified success over data that survived. A wipe that
     # could not reach Qdrant or Neo4j used to be logged and dropped, so the response said
     # ok:true while every embedding was still on disk — an F5 (a claimed completed action

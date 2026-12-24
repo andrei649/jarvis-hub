@@ -649,12 +649,37 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
     return cleared, failed
 
 
+def keep_where_data_is_left(orch) -> list[str]:
+    """After the sweep of the files: write down again which services outside may still hold what was
+    forgotten, by address only. Swept with the rest, the next start would not know of them and the
+    next forget would answer that nothing is left. Returns what could not be written. Blocking."""
+    failed, mem = [], getattr(orch, "memory", None)
+    for name in ("graph_edits", "_places"):
+        write = getattr(getattr(mem, name, None), "after_forget", None)
+        if callable(write):
+            try:
+                write()
+            except Exception as exc:
+                logger.warning("the services that may still hold data could not be written down", exc_info=True)
+                failed.append(f"the record of the services outside that may still hold data: {type(exc).__name__}")
+    return failed
+
+
 async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> None:
     from agents.core.after_turn import settled
 
     # H426: a write already under way ends before the files go, or the forget says so.
     if mem is not None and not await settled(orch, timeout=STORE_LOCK_WAIT_S):
         _note_failure("conversation being saved", TimeoutError("a chat was still being written"))
+    # H432: the timeline of facts, from which recall answers and the map is drawn. Before
+    # the map: a sentence said while a store is being emptied would draw the old facts again.
+    facts = getattr(orch, "bitemporal", None)
+    if facts is not None and hasattr(facts, "clear_memory"):
+        try:
+            facts.clear_memory()
+            cleared.append("facts")
+        except Exception as exc:
+            _note_failure("facts", exc)
     if mem is not None and hasattr(mem, "clear"):
         try:
             await mem.clear()
@@ -709,14 +734,6 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
         finally:
             if locked:
                 store_lock.release()
-    # H432: the timeline of facts, from which recall answers and the map is drawn.
-    facts = getattr(orch, "bitemporal", None)
-    if facts is not None and hasattr(facts, "clear_memory"):
-        try:
-            facts.clear_memory()
-            cleared.append("facts")
-        except Exception as exc:
-            _note_failure("facts", exc)
     for attr in ("entities", "decay"):
         store = getattr(orch, attr, None)
         if store is not None and hasattr(store, "clear"):

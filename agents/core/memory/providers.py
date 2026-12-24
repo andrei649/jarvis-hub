@@ -192,6 +192,12 @@ class Places(JsonStore):
                     del self._places[key]
                 self._save()
 
+    def after_forget(self) -> None:
+        """The files were swept: write down again the places, and what they still owe."""
+        with self._lock:
+            if self._places:
+                self._save()
+
     def owed(self, key: str) -> list[dict]:
         with self._lock:
             return list((self._places.get(key) or {}).get("owes", ()))

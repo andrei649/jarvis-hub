@@ -53,6 +53,12 @@ class Hub:
             self.orch.kg_updater.ingest(text)
         return self
 
+    def forget(self):
+        """Forget everything, files too; what it says is left."""
+        reply = self.client.post("/api/admin/forget", json={"confirm": "FORGET"}).json()
+        assert reply["ok"] is not bool(reply["not_erased"]), reply
+        return reply["not_erased"]
+
     def names(self):
         return {e["name"] for e in self.client.get("/api/kg/entities", params={"limit": 500}).json()["entities"]}
 
@@ -72,6 +78,7 @@ class Hub:
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "data_root", lambda environ=None: tmp_path)
+    monkeypatch.setattr(data_purge, "data_root", lambda environ=None: tmp_path)
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db", raising=False)
     monkeypatch.setenv("NERVA_PUBLIC_PROFILE", "1")                    # no built-in starter entities
     monkeypatch.setattr(web, "ADMIN_TOKEN", "t")
@@ -192,10 +199,52 @@ def test_a_forget_never_empties_a_neo4j_at_another_address_than_the_one_used(hub
         assert somebody_else.requests == 0 and hub.neo4j.lines
 
 
+@pytest.mark.parametrize("used", ["memory", "neo4j"])
+def test_a_forget_that_could_not_reach_neo4j_is_still_known_after_a_restart(hub, used):
+    hub.start("neo4j").say(*SAID)
+    hub.start(used)
+    hub.neo4j.off = True
+    assert any("Neo4j" in line or "knowledge-graph" in line for line in hub.forget())
+    assert any("still holds" in line for line in hub.start("memory").forget())
+    hub.neo4j.off = False
+    assert hub.start("memory").forget() == [] and hub.neo4j.nodes == {} == hub.neo4j.lines
+
+
+def test_what_is_said_after_a_forget_that_missed_neo4j_reaches_it_later(hub):
+    hub.start("neo4j").say(*SAID)
+    hub.neo4j.off = True
+    assert hub.start("neo4j").forget()                                     # on the stand-in
+    hub.say("Gimli lives in Moria.")
+    hub.neo4j.off = False
+    assert ("Gimli", "lives_in", "Moria") in hub.start("neo4j").lines()
+
+
+def test_a_neo4j_this_profile_has_no_record_of_gets_the_facts_even_when_it_holds_something(hub):
+    hub.start("neo4j").say(SAID[0])
+    hub.start("memory").say(*SAID[1:])
+    (hub.root / "cognition" / "graph_edits.json").unlink()                  # as a version before the record left it
+    assert hub.start("neo4j").lines() == LINES
+
+
+def test_a_line_drawn_after_a_forget_is_reached_by_the_next_one(hub):
+    hub.start("neo4j").say(*SAID)
+    assert hub.forget() == []
+    assert hub.client.post("/api/kg/relations", json={"source": "Sam", "relation": "KNOWS", "target": "Frodo"}).json()["ok"]
+    assert hub.start("memory").forget() == [] and hub.neo4j.lines == {}
+
+
+def test_a_sentence_said_during_a_forget_does_not_draw_the_forgotten_ones_again(hub, monkeypatch):
+    hub.start("neo4j").say("Sam's friend is Frodo.")
+    hub.start("memory")
+    empty = hub.orch.memory.graph_edits.forget_where_left
+    monkeypatch.setattr(hub.orch.memory.graph_edits, "forget_where_left",
+                        lambda: (hub.say("Sam's friend is Merry."), empty())[1])
+    assert hub.forget() == [] and {line[2] for line in hub.lines()} == {"Merry"}
+
+
 def test_what_is_said_after_a_forget_is_still_known_to_be_on_neo4j(hub):
     hub.start("neo4j").say(*SAID)
-    asyncio.run(data_purge.clear_live_memory(hub.orch))
-    (hub.root / "cognition" / "graph_edits.json").unlink()                  # the sweep of the files that follows
+    assert hub.forget() == []
     hub.say(SAID[1])
     hub.start("memory").say("Faramir lives in Rivendell.")
     assert hub.start("neo4j").lines() == {("Faramir", "lives_in", "Rivendell")}

@@ -154,9 +154,14 @@ class GraphEdits(JsonStore):
         """Drop everything held here, in memory only: the forget that calls this backs the
         file up first and then erases it (``data_purge``)."""
         with self._lock:
-            self._entities, self._deleted = {}, set()
-            if self.mode == BACKEND:                # emptied by the same forget; written down again with
-                self._neo4j = None                  # the next thing it is given (``followed``)
+            self._entities, self._deleted = {}, set()      # which Neo4j it was stays (``after_forget``)
+
+    def after_forget(self) -> None:
+        """The files were swept: write down again which Neo4j is in use, or still holds what was
+        forgotten. A later forget must find it."""
+        with self._lock:
+            if self._neo4j:
+                self._save()
 
     # ── the Neo4j this profile writes to, or left (H432) ──
     def started(self, graph, empty: bool = False) -> bool:
@@ -166,7 +171,8 @@ class GraphEdits(JsonStore):
             before = self._neo4j
             if self.mode == BACKEND:
                 self._at = _address(graph)
-                behind = empty or (before is not None and (before["behind"] or before["at"] != self._at))
+                # No record: a version before this one, or another profile, may have filled it.
+                behind = empty or before is None or before["behind"] or before["at"] != self._at
                 self._neo4j = {"at": self._at, "behind": behind}
             elif self.mode == STAND_IN:
                 self._neo4j = {"at": _address(), "behind": True}
@@ -203,13 +209,13 @@ class GraphEdits(JsonStore):
 
         way_out = "Start Nerva with KNOWLEDGE_GRAPH_BACKEND=neo4j while it answers and forget again, or empty it yourself."
         if mark["at"] != _address():
-            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there, and NEO4J_URL now "
-                               f"names another address. Set it back. {way_out}")
+            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there, unless you emptied or "
+                               f"removed it, and NEO4J_URL now names another address. Set it back. {way_out}")
         try:
             Neo4jGraph().clear()
         except Exception as exc:
-            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there ({exc}). "
-                               f"{way_out}") from exc
+            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there, unless you emptied or "
+                               f"removed it ({exc}). {way_out}") from exc
         with self._lock:
             self._neo4j = None
         return True

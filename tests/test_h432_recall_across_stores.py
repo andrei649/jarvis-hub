@@ -225,6 +225,31 @@ def test_a_deletion_reaches_the_service_even_when_it_was_off_or_has_been_left(wo
     asyncio.run(run())
 
 
+def test_a_forget_of_everything_is_still_owed_to_a_service_after_a_restart(world, monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.testclient import TestClient
+
+    import agents.web as web
+    from agents.core import data_purge
+
+    monkeypatch.setattr(data_purge, "data_root", lambda environ=None: world.root)
+    monkeypatch.setattr(web, "ADMIN_TOKEN", "t")
+    asyncio.run(tell(hub("qdrant")))
+    world.qdrant.refuse.add("DELETE /collection")
+    monkeypatch.setattr(web, "orch", SimpleNamespace(memory=hub("sqlite")))
+    reply = TestClient(web.app, headers={"X-Admin-Token": "t"}).post("/api/admin/forget", json={"confirm": "FORGET"}).json()
+    assert any("it is deleted as soon as it answers" in line for line in reply["not_erased"]), reply
+    world.qdrant.refuse.clear()
+
+    async def restarted():
+        here = hub("sqlite")
+        await here.recall("anything")
+        await here._tidying
+        assert world.qdrant.records() == {}
+    asyncio.run(restarted())
+
+
 def test_a_service_on_another_computer_gets_nothing_before_the_owner_agrees_to_its_address(world, monkeypatch):
     async def run():
         monkeypatch.setenv("QDRANT_URL", "http://nas.example:6333")
