@@ -431,6 +431,11 @@ def _is_backup_key_file(path: Path) -> bool:
     return path.name in (_KEY_FILE, _SALT_FILE)
 
 
+def is_the_backup_key(path: Path) -> bool:
+    """*path* is the generated key or salt in the key directory in use, not a file that is only called so."""
+    return _is_backup_key_file(path) and not path.is_symlink() and path.parent.resolve() == _key_dir().resolve()
+
+
 # An archive up to one chunk is a single cipher token, the format every release reads. A
 # larger one is sealed chunk by chunk, so a backup of a large data root holds one chunk in
 # memory, not the archive. Every chunk token carries the archive's random id, its index and

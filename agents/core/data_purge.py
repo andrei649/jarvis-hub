@@ -426,6 +426,11 @@ def _purge_everything_but_keep(root: Path) -> dict:
         if _is_kept(rel):
             continue
         name = rel.as_posix()
+        # The key directory can be inside the data root (a container whose home is the data volume). Its
+        # key opens the recovery archive this forget has just made, and the backups the owner keeps.
+        if _backup.is_the_backup_key(path):
+            report.setdefault("kept_keys", []).append(name)
+            continue
         # Never follow an owner-controlled symlink during destructive erasure.
         # Remove the reference itself, whether it points at a file, directory, or
         # missing target; an external target is outside this data root's authority.
@@ -881,6 +886,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
                 "verified": True,
                 "encrypted": True,
                 "outside_data_root": True,
+                "key_note": snap.get("key_note"),
                 "pruned": _backup.prune_pre_forget_archives(source_root=root),
             }
 

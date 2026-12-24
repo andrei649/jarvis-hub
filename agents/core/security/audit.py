@@ -46,8 +46,31 @@ def _v2_hash_algo(conn: sqlite3.Connection) -> None:
 _MIGRATIONS = [_v1_hash_columns, _v2_hash_algo]
 
 
+class AuditKeyMissing(RuntimeError):
+    """The audit log is signed with a key that this process does not have."""
+
+    def __init__(self) -> None:
+        super().__init__("the audit log is signed with JARVIS_AUDIT_KEY, which this command does not have; "
+                         "give it the key the hub has")
+
+
+def open_offline(db_path: str | None = None) -> "AuditLogger":
+    """The hub's audit log for a command that runs without the hub. A plain row after a signed one reads
+    as tampering for good, so the key is looked for in the hub's ``.env`` too; without it the log
+    can be read, and :meth:`AuditLogger.log` raises :class:`AuditKeyMissing`."""
+    log = AuditLogger(db_path, offline=True)
+    if not log.needs_key():
+        return log
+    log.close()
+    from agents.core.backup import load_hub_keys
+
+    load_hub_keys()
+    return AuditLogger(db_path, offline=True)
+
+
 class AuditLogger:
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: str = None, *, offline: bool = False):
+        self._offline = offline
         self._db_path = Path(db_path) if db_path is not None else data_path("security", "audit.db")
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         # threading.Lock serialises all writes; check_same_thread=False allows
@@ -141,6 +164,8 @@ class AuditLogger:
             # before reading the chain tail so neither can hash the same parent.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                if self._offline and self._needs_key_unlocked():
+                    raise AuditKeyMissing
                 prev_hash = self._tail_hash_unlocked()
                 hash_input = f"{prev_hash}|{event.timestamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
                 row_hash = self._digest(algo, hash_input)
@@ -226,6 +251,17 @@ class AuditLogger:
         """Return the latest row_hash; caller must hold self._lock."""
         row = self._conn.execute("SELECT row_hash FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
         return row[0] if row and row[0] else ""
+
+    def needs_key(self) -> bool:
+        """The newest row is signed and this process has no key."""
+        with self._lock:
+            return self._needs_key_unlocked()
+
+    def _needs_key_unlocked(self) -> bool:
+        if self._key is not None:
+            return False
+        row = self._conn.execute("SELECT hash_algo FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
+        return bool(row) and row[0] == "hmac-sha256"
 
     def tail_hash(self) -> str:
         with self._lock:

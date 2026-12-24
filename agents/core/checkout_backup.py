@@ -32,6 +32,15 @@ FOLDERS = ("agents/data", "memory_logs")
 PREFIX = "jarvis-data-"
 
 
+def _crosses_a_link(checkout: Path, name: str) -> bool:
+    path = checkout
+    for part in name.split("/"):
+        path = path / part
+        if path.is_symlink() or path.is_junction():
+            return True
+    return False
+
+
 def create(checkout: Path, dest: Path) -> dict | None:
     """Seal the data folders of *checkout* into one archive in *dest*; None when it has none.
 
@@ -59,7 +68,8 @@ def create(checkout: Path, dest: Path) -> dict | None:
     archive = dest / f"{PREFIX}{stamp:%Y%m%d-%H%M%S}-{secrets.token_hex(3)}.tar.gz.enc"
     backup._write_archive(archive, checkout, files, manifest, cipher)
     return {"archive": str(archive), "bytes": archive.stat().st_size, **manifest,
-            "key_note": backup.backup_key_note()}
+            "key_note": backup.backup_key_note(),
+            "linked": [name for name in present if _crosses_a_link(checkout, name)]}
 
 
 def restore(checkout: Path, archive: Path) -> dict:
@@ -129,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Backup created: {made['archive']} ({made['file_count']} files, {made['bytes']:,d} B)")
         print(made["key_note"])
+        for name in made["linked"]:
+            print(f"{name} is a link here. Its files are in the backup, but a restore never writes through a link: "
+                  "before you restore, put a real folder in its place, or restore into another checkout and copy them.")
     root = data_root()
     if not any(backup._is_within(root, args.checkout / name) for name in FOLDERS):
         print(f"This does not hold the data folder in use, {root}: back that up with `nerva backup create`.")

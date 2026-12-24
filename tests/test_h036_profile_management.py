@@ -276,6 +276,17 @@ def test_an_archive_that_cannot_be_trusted_or_opened_leaves_nothing_behind(insta
     assert install.saved("demo") == SAVED["demo"]
 
 
+def test_a_quick_backup_is_refused_as_a_profile_because_it_holds_only_the_databases(install):
+    install.make("demo")
+    archive = install.json("backup", "create", "--quick", "--encrypt", JARVIS_PROFILE="demo")["archive"]
+    refused = install.run("profile", "import", archive, "copy")
+    assert refused.returncode == 1 and "holds the databases only" in refused.stderr, refused.stderr
+    assert "copy" not in install.names() and not install.root("copy").exists()
+    full = install.json("backup", "create", "--encrypt", JARVIS_PROFILE="demo")["archive"]
+    install.ok("profile", "import", full, "copy")
+    assert install.saved("copy") == SAVED["demo"]
+
+
 def test_an_import_keeps_this_installations_own_identity(install):
     """An archive of another machine's profile may carry the id of the installation it came from."""
     install.make("demo")

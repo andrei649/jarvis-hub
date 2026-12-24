@@ -33,7 +33,8 @@ def _make_backup(root, value: bytes):
     source = root.parent / f"source-{secrets.token_hex(4)}"
     source.mkdir()
     (source / "payload.bin").write_bytes(value)
-    made = bk.create_backup(source_root=str(source), out_dir=str(bk.default_backup_dir(root)))
+    # Plain: these tests pad an archive with zero bytes, which a sealed one does not survive.
+    made = bk.create_backup(source_root=str(source), out_dir=str(bk.default_backup_dir(root)), encrypt=False)
     return Path(made["archive"])
 
 

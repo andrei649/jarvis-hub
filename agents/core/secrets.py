@@ -40,6 +40,7 @@ import os
 import secrets as _secrets
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -68,6 +69,10 @@ except Exception:  # pragma: no cover - exercised only without the dep
     Fernet = None  # type: ignore
     InvalidToken = Exception  # type: ignore
     _HAS_CRYPTOGRAPHY = False
+
+
+#: How long to wait for a key file that another process has created and not filled yet.
+_KEY_WAIT_SECONDS = 2.0
 
 
 class SecretStoreError(Exception):
@@ -153,7 +158,7 @@ class SecretStore:
             try:
                 fd = os.open(path, flags, 0o600)
             except FileExistsError:
-                return path.read_bytes()
+                return self._written(path)
             try:
                 material = mint()
                 with os.fdopen(fd, "wb") as fh:   # os.write may write short; this may not
@@ -164,6 +169,18 @@ class SecretStore:
                     os.close(fd)
             _chmod_600(path)  # belt and braces: O_EXCL's mode is subject to umask
             return material
+
+    @staticmethod
+    def _written(path: Path) -> bytes:
+        """What another process wrote there. It creates the file first and fills it a moment later, so an
+        empty file is waited for; one that stays empty was left by a start that was cut off."""
+        until = time.monotonic() + _KEY_WAIT_SECONDS
+        while not (material := path.read_bytes()):
+            if time.monotonic() >= until:
+                raise SecretStoreError(f"{path} is empty: the process that made it was cut off before it wrote "
+                                       "the key. Nothing was encrypted with it; remove the file and try again")
+            time.sleep(0.01)
+        return material
 
     def _load_or_create_salt(self) -> bytes:
         return self._read_or_create_atomically(

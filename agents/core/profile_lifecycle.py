@@ -204,14 +204,16 @@ def _retire(root: Path, record: dict) -> None:
 # ── audit ────────────────────────────────────────────────────────────────────
 
 def _record(environ: Mapping[str, str], action: str, text: str) -> None:
-    from agents.core.security.audit import AuditLogger
+    from agents.core.security.audit import AuditKeyMissing, open_offline
     from agents.core.security.types import SecurityEvent, SecurityEventType
 
     try:
-        log = AuditLogger(str(install_root(environ) / "security" / "audit.db"))
+        log = open_offline(str(install_root(environ) / "security" / "audit.db"))
         with closing(log):
             log.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=time.time(),
                                   content_preview=text, action_taken=action))
+    except AuditKeyMissing as exc:
+        raise ProfileFailed(f"{exc}. Nothing was changed") from exc
     except (OSError, sqlite3.Error) as exc:
         raise ProfileFailed("the audit log of the default profile cannot be written "
                             f"({type(exc).__name__})") from exc
@@ -513,6 +515,9 @@ def _import(environ: Mapping[str, str], archive: Path, name: str, root: Path) ->
         if not result["ok"]:
             raise ProfileFailed(f"the archive did not pass its check: {result['problem'] or result['dbs']}")
         manifest = json.loads((staging / backup._MANIFEST_NAME).read_text(encoding="utf-8"))
+        if manifest.get("mode") == "quick":
+            raise ProfileFailed("this is a quick backup: it holds the databases only, without the profile's keys, .env "
+                                "and chats. Use `nerva profile export` or `nerva backup create --encrypt`")
         source = str(manifest.get("source_root") or "")
         # The id and the stop belong to the installation the archive came from.
         for foreign in (install_identity.ID_FILE, install_identity.LOCK_FILE, estop.SENTINEL_NAME):

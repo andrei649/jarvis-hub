@@ -106,9 +106,14 @@ def _selection_body(ns: argparse.Namespace, body: dict) -> dict:
 def _audit_log():
     """The hub's audit log, opened from this process: a consent row a choice made here needs."""
     try:
-        from agents.core.security.audit import AuditLogger
+        from agents.core.security.audit import AuditKeyMissing, open_offline
 
-        return AuditLogger()
+        log = open_offline()
+        if log.needs_key():
+            log.close()
+            print(f"This is not on the audit log: {AuditKeyMissing()}.", file=sys.stderr)
+            return None
+        return log
     except Exception:  # noqa: BLE001 — no audit log, no consent, no choice
         return None
 

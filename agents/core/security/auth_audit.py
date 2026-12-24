@@ -15,7 +15,7 @@ from typing import Any
 
 from agents.core.app_state import get_orch
 
-from .audit import AuditLogger
+from .audit import AuditLogger, open_offline
 from .types import SecurityEvent, SecurityEventType
 
 logger = logging.getLogger(__name__)
@@ -137,7 +137,7 @@ def _fallback_sink() -> AuditLogger:
     if _sink is None:
         with _sink_lock:
             if _sink is None:
-                _sink = AuditLogger()
+                _sink = open_offline()
     return _sink
 
 

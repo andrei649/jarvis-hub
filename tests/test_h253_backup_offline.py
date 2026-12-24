@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -354,6 +355,43 @@ def test_a_checkout_copy_written_beside_or_into_its_folders_is_complete(checkout
         assert Path(made["archive"]).name.startswith("jarvis-data-")
     # the hub does not list it: restoring it over a data root would nest the folders
     assert bk.list_backups(str(checkout / "memory_logs")) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory link needs a privilege on Windows")
+def test_a_data_folder_that_is_a_link_is_named_when_the_copy_is_made(checkout, box, tmp_path, capsys):
+    from agents.core import checkout_backup
+
+    elsewhere = tmp_path / "other drive"
+    (checkout / "memory_logs").rename(elsewhere)
+    (checkout / "memory_logs").symlink_to(elsewhere, target_is_directory=True)
+    assert checkout_backup.main(["create", str(checkout), str(tmp_path / "copies")]) == 0
+    said = capsys.readouterr().out
+    assert "memory_logs is a link here" in said and "agents/data is a link" not in said
+    archive, = (tmp_path / "copies").glob("jarvis-data-*")
+    assert checkout_backup.main(["restore", str(checkout), str(archive)]) == 1      # as it was announced
+    (checkout / "memory_logs").unlink()
+    (checkout / "memory_logs").mkdir()
+    assert checkout_backup.main(["restore", str(checkout), str(archive)]) == 0
+    assert (checkout / "memory_logs" / "settings.db").is_file()
+
+
+def test_two_processes_that_make_the_first_key_together_use_the_same_one(tmp_path, monkeypatch):
+    """The first creates the file and fills it a moment later; the second must not read it in between."""
+    from agents.core import secrets as store
+
+    path = tmp_path / "k" / "backup.cipher"
+    path.parent.mkdir()
+    keyfile = path.with_name("backup.cipher.key")
+    keyfile.touch()                                         # another process is between the two steps
+    material = base64.urlsafe_b64encode(b"k" * 32)
+    threading.Timer(0.2, keyfile.write_bytes, [material]).start()
+    assert SecretStore(path=path, key="")._load_or_create_keyfile() == material
+
+    keyfile.write_bytes(b"")                                # and one that was cut off there
+    monkeypatch.setattr(store, "_KEY_WAIT_SECONDS", 0.05)
+    with pytest.raises(store.SecretStoreError, match="cut off before it wrote"):
+        SecretStore(path=path, key="")._load_or_create_keyfile()
+    assert keyfile.read_bytes() == b""                      # never replaced behind the owner's back
 
 
 def test_the_windows_script_goes_through_the_same_encrypting_code():

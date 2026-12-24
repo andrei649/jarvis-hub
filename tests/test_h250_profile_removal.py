@@ -401,6 +401,39 @@ def test_the_shared_emergency_stop_and_install_id_outlive_the_profile_that_held_
     assert (install.default / install_identity.ID_FILE).read_text(encoding="ascii").strip() == "a" * 32
 
 
+@pytest.mark.parametrize("key_in_env_file", [False, True])
+def test_a_command_without_the_audit_key_does_not_break_a_signed_audit_log(install, monkeypatch, key_in_env_file):
+    from agents.core.security.audit import AuditLogger
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    path = install.default / "security" / "audit.db"
+
+    def chain():
+        with contextlib.closing(AuditLogger(str(path))) as log:
+            return log.verify_chain()[0]
+
+    install.make("demo")
+    path.unlink(missing_ok=True)
+    with monkeypatch.context() as hub:
+        hub.setenv("JARVIS_AUDIT_KEY", "signing-key-of-the-owner")
+        with contextlib.closing(AuditLogger(str(path))) as log:
+            log.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=1.0,
+                                  content_preview="the hub", action_taken="started"))
+    if key_in_env_file:
+        (install.home / ".env").write_text("JARVIS_AUDIT_KEY=signing-key-of-the-owner\n", encoding="utf-8")
+    done = install.cli("profile", "delete", "demo", "--confirm", "demo")
+    if key_in_env_file:
+        assert done.returncode == 0 and not install.root("demo").exists(), done.stderr
+    else:
+        assert done.returncode == 1 and "JARVIS_AUDIT_KEY" in done.stderr and "Traceback" not in done.stderr
+        assert install.saved("demo") == SAVED["demo"], "nothing was removed"
+    told = install.cli("config", "set", "llm.tool_loop_max_iterations", "7")
+    assert told.returncode == 0 and ("not on the audit log" in told.stderr) is not key_in_env_file, told.stderr
+    assert "Traceback" not in told.stderr
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "signing-key-of-the-owner")
+    assert chain() is True, "a plain row after a signed one reads as tampering"
+
+
 def test_nothing_is_deleted_when_the_audit_log_cannot_be_written(install):
     install.make("demo")
     install.default.mkdir(exist_ok=True)
