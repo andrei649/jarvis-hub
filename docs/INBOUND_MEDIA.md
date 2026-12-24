@@ -86,8 +86,8 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
   folder, or in a folder listed in `NERVA_MEDIA_DELIVERY_DIRS`. In a `MEDIA:` line, `outputs/` means
   `workspace/outputs` first, because the file tools write there. The checks on links, hidden and
   secret-like names and size stay the same for all of them.
-- A guest, a group and a turn the hub started by itself (`/bg`, `/loop`, a scheduled instruction)
-  get no files.
+- A guest, a group and a turn the hub started by itself (`/bg`, `/loop`) get no files. A scheduled
+  question does: see below.
 - When a file is not sent, the chat gets the reason: it does not exist, it is too large, its folder
   is not allowed, or Telegram asked to wait. Nerva waits once per file, for up to 10 seconds; a longer wait
   is reported.
@@ -95,9 +95,41 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
   The request states the folder, type, size and digest. After you approve it, the file is sent only
   if it is still the same file; otherwise the chat is told it was not sent.
 - A scheduled reminder with attachments sends them as the same kinds.
-- The browser and the voice channel carry no files, and Nerva is not told there how to attach one. In
-  a message sent to them a `MEDIA:` line is replaced by a note with the file's name. The answer the
-  browser chat shows to your own question keeps such a line as text.
+- The voice channel carries no files. In a message sent there, or in a notice sent to the browser, a
+  `MEDIA:` line is replaced by a note with the file's name.
+
+### In the browser and the terminal
+
+The answer to your own question carries files the same way, under the same folders, checks and limit
+of four. The line is taken out of the answer, also while it is being written.
+
+- In the console's chat the files stand under the answer. A picture is shown, a sound or a video opens
+  with its player when you click **Show**, and every file has **Save**. Other types, a web page or a drawing in SVG
+  among them, are never opened there.
+- `nerva chat -i` lists each file with a number; `/attached 2` saves the second in the current folder and
+  `/attached 2 report.pdf` elsewhere. `nerva chat MESSAGE` names the files on standard error, and
+  `--save-files DIR` saves them; when one cannot be saved the command ends with 1. A file that exists
+  is never written over.
+- An editor connected over ACP and the galaxy window at `/os/` show the names only, with the reason for a file that was refused.
+- When a file is not attached, the reason stands beside the answer.
+- The hub keeps a copy of each file as it was when the answer was given, in `reply-attachments` in the
+  data folder. Copies go after 30 days, or earlier when they pass 256 MB or 1000 files together, the
+  oldest first. Deleting a conversation or a job deletes its copies, and a deleted conversation that
+  you restore comes back without them. The original stays where it was saved. A backup of the data
+  folder holds the copies too.
+- Only the owner gets files, and only the owner can open them (`GET /api/chat/attachments/{id}`). A
+  guest's answer loses the line and says so.
+- The Action Kernel is not asked here, because the file goes to the owner's own page and not to an
+  outside service.
+
+### From a scheduled question
+
+A job that asks Nerva something can attach files too. They stay with the run (Jobs, **runs** and the
+unread results), and the message names them. When the job delivers to your own private Telegram chat
+the files follow the message, once, also after quiet hours; with the Action Kernel on it decides each
+one as for a script's file. In any other chat or channel you get the names, and in another Telegram
+chat a line that says why the files did not come. A file that Telegram does not take is reported there
+and stays with the run.
 
 ### From a script
 

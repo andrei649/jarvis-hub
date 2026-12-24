@@ -39,7 +39,8 @@ leave is an exfiltration policy, not a convenience, so every rule here refuses b
   (20 MiB by default, never above 50 MiB — Telegram's bot upload limit); an empty file is
   refused.
 * **Directives.** Only a ``MEDIA:`` line of its own, outside a fenced code block, counts;
-  while a reply streams, those lines are held back (:func:`strip_partial`).
+  while a reply streams, those lines are held back (:func:`strip_partial`; on the pages and
+  the terminal, which are sent only what is new, :class:`DirectiveFilter`).
 * **At most** :data:`MAX_FILES_PER_REPLY` files per reply.
 
 A refusal is a short reason (``outside_allowed_dirs``, ``symlink``, ``too_large`` …) that
@@ -225,16 +226,22 @@ def located(path: str) -> str:
     return path
 
 
-def guidance() -> str:
+#: How a file reaches a person in a chat app, and on a page of the hub or in the terminal.
+_ARRIVES_IN_CHAT = ("arrives after it: a picture as a photo, a video as a video, sound as a voice note, "
+                    "anything else as a document")
+_ARRIVES_BELOW = ("stands below it: a picture, sound or a video can be opened there, and every file can be saved")
+
+
+def guidance(*, below: bool = False) -> str:
     """What the model is told in a turn whose reply can carry files. It names the hub's folders
-    and no place on this machine, because the model may run in a cloud."""
+    and no place on this machine, because the model may run in a cloud. *below*: the owner reads
+    the reply on a page of the hub or in the terminal (:mod:`agents.core.reply_attachments`)."""
     limit = max_bytes()
     size = f"{limit // (1024 * 1024)} MB" if limit >= 1024 * 1024 else f"{limit} bytes"
     listed = " (or its full path in another folder the owner approved)" if env_str(DIRS_ENV).strip() else ""
     return ("To send the owner a file with your reply, write a line of its own that says "
-            f"MEDIA: outputs/<file name>{listed}. The line is taken out of the reply and the file arrives after "
-            f"it: a picture as a photo, a video as a video, sound as a voice note, anything else as a "
-            f"document. At most {MAX_FILES_PER_REPLY} files of {size} each go with one reply. "
+            f"MEDIA: outputs/<file name>{listed}. The line is taken out of the reply and the file "
+            f"{_ARRIVES_BELOW if below else _ARRIVES_IN_CHAT}. At most {MAX_FILES_PER_REPLY} files of {size} each go with one reply. "
             "Only files saved in outputs/, reports/ or media/generated/ can leave; a picture you "
             "generated is media/generated/<artifact id>.png. Name only a file that exists.")
 
@@ -575,6 +582,93 @@ def strip_partial(text: str) -> str:
     return "\n".join(shown)
 
 
+class DirectiveFilter:
+    """A reply without its ``MEDIA:`` lines, given out as it is written.
+
+    :meth:`feed` returns only what is new and safe to show: a line that may still become a
+    directive waits, and so do the line breaks before it, because the breaks around a line that
+    is taken out go with it. Text without a directive comes out as it went in (the breaks at its
+    end stay behind). What counts as a directive is what :func:`extract_directives` counts."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self._line = ""          # the line being written
+        self._begun = False      # part of it is out already, so it cannot be a directive
+        self._gap = ""           # line breaks and blank lines held since the last words
+        self._dropped = False    # a directive was taken out of that gap
+        self._empty = True       # nothing is out yet
+        self._fenced = False
+
+    def _out(self, piece: str) -> str:
+        gap = self._gap
+        if self._dropped:
+            gap = "" if self._empty else "\n\n" if gap.count("\n") > 1 else "\n"
+        self._gap, self._dropped, self._empty = "", False, False
+        return gap + piece
+
+    def _path(self, line: str) -> str:
+        match = None if self._fenced else _DIRECTIVE.fullmatch(line.rstrip("\r"))
+        return match.group("path").strip().strip("`'\"") if match else ""
+
+    def _close(self, line: str, ending: str) -> str:
+        """One finished line, or what is left of one whose beginning is out."""
+        begun, self._begun = self._begun, False
+        if not begun:
+            path = self._path(line)
+            if path:
+                if path not in self.paths:
+                    self.paths.append(path)
+                self._dropped = True
+                return ""
+            if not line.strip():
+                self._gap += line + ending
+                return ""
+            shown = self._out(line)
+        else:
+            shown = line
+        self._gap += ending
+        return shown
+
+    def feed(self, piece: str) -> str:
+        *lines, last = piece.split("\n")
+        return "".join([self._feed_line(line + "\n") for line in lines] + [self._feed_line(last)])
+
+    def _feed_line(self, part: str) -> str:
+        ended = part.endswith("\n")
+        words = part[:-1] if ended else part
+        whole = self._line + words
+        if ended:
+            fence = whole.lstrip().startswith(("```", "~~~"))
+            shown = self._close(words if self._begun else whole, "\n")
+            self._line, self._fenced = "", self._fenced != fence
+            return shown
+        self._line = whole
+        if self._begun:
+            return words
+        head = whole.lstrip()
+        if not head or (not self._fenced and ("MEDIA:".startswith(head) or head.startswith("MEDIA:"))):
+            return ""
+        self._begun = True
+        return self._out(whole)
+
+    def finish(self) -> str:
+        """What was still held when the reply ended."""
+        line, self._line = self._line, ""
+        if self._begun or not line:
+            return ""
+        return self._close(line, "")
+
+
+def split_reply(text: str) -> tuple[str, list[str]]:
+    """The words of a finished reply and the paths its directives name, by :class:`DirectiveFilter`:
+    a page that showed the reply as it was written ends with exactly these words."""
+    if not isinstance(text, str) or "MEDIA:" not in text:
+        return text, []
+    reading = DirectiveFilter()
+    words = reading.feed(text) + reading.finish()
+    return (words, reading.paths) if reading.paths else (text, [])
+
+
 def unattached(text: str) -> str:
     """*text* for a channel that carries no files: each ``MEDIA:`` line says so, with the file's
     name and never its folder."""
@@ -597,7 +691,7 @@ def refusal_line(index: int, refusal: Refusal) -> str:
 
 
 __all__ = [
-    "DIRS_ENV", "DeliverableFile", "HUB_FOLDERS", "MAX_BYTES_ENV", "MAX_FILES_PER_REPLY", "REFUSAL_TEXT",
+    "DIRS_ENV", "DeliverableFile", "DirectiveFilter", "HUB_FOLDERS", "MAX_BYTES_ENV", "MAX_FILES_PER_REPLY", "REFUSAL_TEXT",
     "Refusal", "allowed_roots", "described", "extract_directives", "find_described", "guidance", "located", "max_bytes",
-    "protected_roots", "refusal_line", "resolve", "strip_partial", "unattached",
+    "protected_roots", "refusal_line", "resolve", "split_reply", "strip_partial", "unattached",
 ]

@@ -43,6 +43,8 @@ are one hourly job (``data-retention-sweep``) that runs at most every
    ``retention.vacuum_after_prune`` is on and ``retention.min_vacuum_interval_days`` have
    passed since the last one, each pending database is compacted (checkpoints.db,
    audit.db, artifacts.db). One that could not be stays pending for the next due sweep.
+   Before any of it, and with every setting off, the copies of files that replies handed over
+   (:mod:`agents.core.reply_attachments`) go when their own time is up.
 7. The report is kept in the ``lifecycle_sweep`` state row and logged in one line.
 
 Not closed here: there is no cross-process turn lease, so a coordinator turn on an
@@ -51,6 +53,7 @@ archived, expired chat can still race the hub's delete (the in-lease re-check na
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import sqlite3
@@ -59,7 +62,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agents.core import retention, session_access, session_archive
+from agents.core import reply_attachments, retention, session_access, session_archive
 from agents.core.paths import data_root
 
 logger = logging.getLogger("jarvis.lifecycle_sweep")
@@ -295,6 +298,8 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
     """Run the lifecycle sweep once, if it is due (see the module docstring); the report,
     or ``{"_scheduler_status": "skipped"}`` with the reason."""
     now = time.time() if now is None else now
+    with contextlib.suppress(OSError, sqlite3.Error):       # H580: each has its own end, whatever is set below
+        await asyncio.to_thread(reply_attachments.Store(root).sweep, now=now)
     days = session_archive.auto_archive_days(orch.get_setting(session_archive.SETTING_AUTO_DAYS, 0))
     enabled = orch.get_setting("retention.enabled", False) is True
     moment = datetime.fromtimestamp(now, UTC)

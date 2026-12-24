@@ -59,7 +59,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
-from agents.core import process_start_fix, profile_endpoint
+from agents.core import process_start_fix, profile_endpoint, reply_attachments
 from agents.core.kanban.chat_sources import BoardReference, BoardSource
 
 logger = logging.getLogger("jarvis.web")
@@ -1830,6 +1830,13 @@ class ModelCall(TypedDict):
     model: str
 
 
+class ReplyAttachment(TypedDict):
+    id: str
+    name: str
+    mime: str
+    size: int
+
+
 class ChatResponse(BaseModel):
     reply: str
 
@@ -1861,6 +1868,9 @@ class ChatResponse(BaseModel):
     # was still being written), one per kind: {"code", "text"}.
     notices: list[TurnNotice] = []
     outcome: TurnOutcome | None = None
+    # H580: files the reply handed to the owner, each kept at /api/chat/attachments/{id}. What was
+    # refused is a notice ("attachment_refused").
+    attachments: list[ReplyAttachment] = Field(default=[], exclude_if=lambda value: not value)
     # H060: the message was not run (it waits, or was sent before): its receipt.
     held: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -2102,6 +2112,15 @@ async def chat(req: ChatRequest, request: Request):
         disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
         with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
             return await _chat_with_usage(req, request, collector, stops)
+
+
+def _reply_may_carry_files(orch, message: str) -> bool:
+    """H580: whether what comes back is a model's reply. A command prints its text as it is."""
+    from agents.core.runtime_commands import asks_a_model
+    try:
+        return bool(asks_a_model(orch, message))
+    except Exception:
+        return True
 
 
 async def _message_model(req: ChatRequest, request: Request):
@@ -2413,6 +2432,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
     # answering "Internal error." with an empty list would hide them.
     queued_approvals: list[int] = []
     turn_notices: list[dict] = []
+    attachments: list[dict] = []
+    carries_files = False
     transition_sink = None
     try:
         if req.session_id is not None:
@@ -2540,12 +2561,14 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                     if not _instance_matches(req.session_id, req.expected_session_instance):
                                         return JSONResponse({"error": "session_replaced"}, status_code=409)
                                     await entry.note_sent(bound_session)
-                                    reply = await orch.handle_input(
-                                        message, channel="web",
-                                        agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
-                                        **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
-                                        **({"session_id": req.session_id} if req.session_id is not None else {}),
-                                    )
+                                    carries_files = _reply_may_carry_files(orch, req.message)
+                                    with reply_attachments.offered(carries_files and _web_principal(request).admin):
+                                        reply = await orch.handle_input(
+                                            message, channel="web",
+                                            agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
+                                            **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
+                                            **({"session_id": req.session_id} if req.session_id is not None else {}),
+                                        )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2553,6 +2576,12 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
                                 # A command may have changed sessions.
                                 reply_session = getattr(orch, "session_id", reply_session)
+                                if carries_files:
+                                    kept = await reply_attachments.collect(
+                                        reply, source=reply_attachments.session_source(reply_session),
+                                        owner=_web_principal(request).admin)
+                                    reply, attachments = kept.text, kept.files
+                                    reply_attachments.note_problems(kept.problems)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
         except turn_interrupts.TurnIdInUse:
@@ -2585,6 +2614,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                             model_calls=collector.reply_model_calls(reply_session),
                             reply_usage=collector.reply_usage(reply_session),
                             pending_approvals=queued_approvals, warming=warming, notices=turn_notices,
+                            attachments=attachments,
                             outcome=_selected_turn_outcome(orch, measured_outcome, usage=collector.snapshot(),
                                                            session_id=reply_session), usage=collector.snapshot(),
                             runtime_stops=stops.snapshot())
@@ -2650,15 +2680,20 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     turn_notices: list[dict] = []
     sourced = attached is not None and attached.history_source is not None
     live_usage = None
+    from agents.core.channels.media_delivery import DirectiveFilter
     from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
 
     outbound = OutboundStream()
+    # H580: a MEDIA: line of a model's reply is never written out; the end names the file instead.
+    carries_files = _reply_may_carry_files(orch, message if own_words is None else own_words)
+    directives = DirectiveFilter() if carries_files else None
+    attachments: list[dict] = []
     draft = None
 
     async def on_token(token: str):
         from agents.core.turn_outcome import current_turn_outcome, record_visible_output
 
-        visible = outbound.push(token)
+        visible = outbound.push(directives.feed(token) if directives is not None else token)
         if visible:
             if draft is not None:
                 await draft.push(visible)
@@ -2746,7 +2781,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             from agents.core.turn_outcome import record_visible_output
 
             # A queued stop never started output. Running streams keep the CLI token contract.
+            held = directives.finish() if directives is not None and not queued_stop else ""
+            held = outbound.push(held) if held else ""
             tail, text = ("", final_text(text)) if queued_stop else outbound.finish(text)
+            tail = held + tail
             if tail:
                 record_visible_output(tail)
                 await queue.put(("token", tail))
@@ -2851,12 +2889,13 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                         return
                                     if entry is not None:
                                         await entry.note_sent(bound_session)
-                                    full = await orch.handle_input_stream(
-                                        message, channel="web", on_token=on_token, agent_override=agent_override,
-                                        **({"preload_skills": disclosure.preload_skills}
-                                           if disclosure and disclosure.preload_skills else {}),
-                                        **({"session_id": session_id} if session_id is not None else {}),
-                                    )
+                                    with reply_attachments.offered(carries_files and bool(principal and principal.admin)):
+                                        full = await orch.handle_input_stream(
+                                            message, channel="web", on_token=on_token, agent_override=agent_override,
+                                            **({"preload_skills": disclosure.preload_skills}
+                                               if disclosure and disclosure.preload_skills else {}),
+                                            **({"session_id": session_id} if session_id is not None else {}),
+                                        )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2884,6 +2923,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     await queue.put(("session_replaced", None))
                     return
                 session = actual
+            if carries_files:
+                kept = await reply_attachments.collect(full, source=reply_attachments.session_source(session),
+                                                       owner=bool(principal and principal.admin))
+                full, attachments[:] = kept.text, kept.files
+                reply_attachments.note_problems(kept.problems)
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
@@ -2960,6 +3004,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     extra["steering"] = steering
                 if held is not None:
                     extra["held"] = held
+                if attachments:
+                    extra["attachments"] = attachments
                 if model_calls:
                     extra["model_calls"] = model_calls
                     if reply_usage is not None:
@@ -3217,6 +3263,9 @@ app.include_router(_feedback_router)
 from agents.core.routers.jobs import router as _jobs_router  # noqa: E402
 
 app.include_router(_jobs_router)
+from agents.core.routers.chat_attachments import router as _chat_attachments_router  # noqa: E402
+
+app.include_router(_chat_attachments_router)
 # These preserve each route's original per-route deps (gating lives on the routes
 # themselves, not the include), so behavior is unchanged.
 from agents.core.routers.a2a import router as _a2a_router  # noqa: E402

@@ -25,6 +25,7 @@ import { JobCreateDialog } from './job-create-dialog';
 import { fieldsOf, readBlueprintLink, readFormValues, type Blueprint, type BlueprintField, type FormValues } from './blueprint-values';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 import { appUrl } from '../base-path';
+import { ReplyFiles, replyFiles } from '../home/talk/ReplyFiles';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, guardRefusal, type GuardFlags } from '../selection-guard';
@@ -119,9 +120,9 @@ const STATUS_COLOR: Record<string, string> = {
   skipped: 'var(--amber)',
 };
 
-type RecordedRun = { id: number; job_id: string; status: string; started_at: string; finished_at?: string; summary?: string; error?: string | null };
+type RecordedRun = { id: number; job_id: string; status: string; started_at: string; finished_at?: string; summary?: string; error?: string | null; attachments?: unknown };
 
-function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: boolean }) {
+function RunHistoryRow({ run, showJob = false, ro }: { run: RecordedRun; showJob?: boolean; ro: boolean }) {
   const text = run.summary || run.error || '';
   const separateError = run.error && run.error !== text ? run.error : null;
   const long = text.length > 140;
@@ -134,7 +135,8 @@ function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: b
     <summary>{preview}</summary>
     {long && <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
     {separateError && <p style={{ whiteSpace: 'pre-wrap' }}>Error · {separateError}</p>}
-  </details> : preview}</Note>;
+  </details> : preview}
+  <ReplyFiles files={replyFiles(run.attachments)} lang={ro ? 'ro' : 'en'} /></Note>;
 }
 
 function RunHistory({path, limit, jobId, ro}: {path: string; limit: number; jobId?: string; ro: boolean}) {
@@ -180,7 +182,7 @@ function RunHistory({path, limit, jobId, ro}: {path: string; limit: number; jobI
     {loading && <Note>{label('Loading runs…', 'Se încarcă rulările…')}</Note>}
     {error && <div role="alert"><Note c="var(--red)">{label('Could not load runs', 'Nu s-au putut încărca rulările')} · {error}</Note></div>}
     {!loading && rows.length === 0 && !error && <Note>{jobId ? label('no attempts recorded yet', 'nicio rulare înregistrată') : label('no cross-job runs recorded yet', 'nicio rulare înregistrată')}</Note>}
-    {rows.map((run, index) => <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}-${index}`} run={run} showJob={!jobId} />)}
+    {rows.map((run, index) => <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}-${index}`} run={run} showJob={!jobId} ro={ro} />)}
   </div>;
 }
 
@@ -1099,6 +1101,7 @@ export function JobsPanel() {
                   </span>
                 </Row>
                 <Note>{String(item.summary || item.content || '')}</Note>
+                <ReplyFiles files={replyFiles(item.attachments)} lang={ro ? 'ro' : 'en'} />
               </div>
             );
           })}

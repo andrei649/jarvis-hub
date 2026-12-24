@@ -166,7 +166,7 @@ off by default; while it is off the model has no `clarify` or `request_secret` t
 
 `nerva chat -i` keeps a conversation open on the terminal. It needs a terminal on stdin
 and stdout, writes no receipt, and refuses the scripted-turn flags (`-f`, `-z`, `--json`,
-`--usage-file`, `--no-prompts`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
+`--usage-file`, `--no-prompts`, `--save-files`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
 is sent as the chat's first message (H223). `--session`, `-r`/`-c` (the hub's own
 sessions), `--agent`, `--reasoning`, `--model` and `--provider` apply to every turn. It is built on GNU readline
 from the standard library.
@@ -200,7 +200,8 @@ next message goes to the vision model with the image, as `--image` does), `/swit
 (list your sessions, then `/switch N`, `/switch <id>` or `/switch new`), `/model` (the
 hub's local models; switching uses the owner's admin route, so a user token is told
 no), `/queue` (messages typed while a turn runs wait here: `/queue drop N`,
-`/queue clear`, `/queue edit N` to take one back into the draft), `/copy` (the last
+`/queue clear`, `/queue edit N` to take one back into the draft), `/attached` (the files the
+replies here handed over; `/attached N [PATH]` saves one), `/copy` (the last
 answer to the clipboard through the terminal, OSC 52: base64, so the answer cannot carry
 a terminal sequence; a terminal that does not allow OSC 52 ignores it), `/where` (the
 working directory, its git branch read from `.git/HEAD`, and the battery; also shown at

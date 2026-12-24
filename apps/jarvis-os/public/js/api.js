@@ -174,9 +174,15 @@ export async function chat({ prompt, brain, context }) {
   const data = await res.json();
   if (!data || !data.reply) return null;
 
+  // This window draws no files; the hub keeps them with the conversation (H580).
+  const attached = (Array.isArray(data.attachments) ? data.attachments : []).map(file => file.name).join(", ");
+  const refused = (Array.isArray(data.notices) ? data.notices : [])
+    .filter(notice => notice.code === "attachment_refused").map(notice => notice.text);
+  const said = [data.reply, ...(attached ? [`Attached: ${attached}. Open this conversation in Nerva's console to see or save it.`] : []),
+    ...refused].join("\n\n");
   const focusGalaxy = grounding.focus && context && context.activeView === "galaxy";
   return {
-    reply: data.reply,
+    reply: said,
     action: focusGalaxy
       ? { type: "focus_hub", params: { query: grounding.focus } }
       : { type: "none", params: {} },

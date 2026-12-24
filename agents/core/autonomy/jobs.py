@@ -47,9 +47,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agents.core import owner_clock
+from agents.core import owner_clock, reply_attachments
 from agents.core.paths import data_path
 
+from ..channels import media_delivery
 from ..security.store_seal import SealedConnection, seal_earlier, unopened
 from .nl_schedule import parse_schedule
 from .schedule_timezone import app_schedule_timezone
@@ -2487,7 +2488,17 @@ class JobRunner:
         removed = self.store.delete(job_id)
         if removed:
             self.media.remove(job_id)
+            self._forget_files(job_id)
         return removed
+
+    @staticmethod
+    def _forget_files(job_id: str) -> None:
+        """H580: the files its runs handed over go with the job. The delete has happened, so a
+        copy that cannot be removed now only waits for its time to run out."""
+        try:
+            reply_attachments.Store().forget(f"job:{job_id}", below=True)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("the files of a deleted job were not removed: %s", type(exc).__name__)
 
     # firing -----------------------------------------------------------------
 
@@ -2916,7 +2927,7 @@ class JobRunner:
         policy = self._job_tool_policy(job.options)
         # H457: a turn that reads another job's output, a tainted one of its own, or the task lists, is
         # authorized as tainted; what this turn reads decides how its own reply is kept.
-        with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
+        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
               loaded_source_taint(foreign), turn_reads_scope() as reads, through_door("job-turn"),
               owner_search_scope(str(job.action.get("prompt") or ""),
@@ -2948,8 +2959,17 @@ class JobRunner:
         if not reply:
             raise RuntimeError("the agent returned no answer (no model backend, or a degraded reply)")
         from .jobs_gates import JobSuppressed, is_silent_response
-        if is_silent_response(reply):
+        if is_silent_response(media_delivery.split_reply(reply)[0]):
             raise JobSuppressed("model_silent", notepad=reply[:MAX_NOTEPAD])
+        if job._delivery_run is not None:
+            # H580: the files stay with this run, and Telegram gets them after the words
+            # (jobs_text). The words name them: a run, a held message and a channel without
+            # files show nothing else.
+            kept = await reply_attachments.collect(
+                reply, source=reply_attachments.run_source(job.id, job._delivery_run), owner=True)
+            named = [f"Attached: {reply_attachments.names(kept.files)}"] if kept.files else []
+            if kept.files or kept.problems:
+                reply = "\n\n".join(([] if kept.text in named else [kept.text]) + named + kept.problems)
         summary = reply[:MAX_TEXT]
         if action.get("deliver", True):
             message = reply

@@ -57,6 +57,9 @@ export interface TalkMessage extends ReplyStamps {
   readonly tools?: readonly ToolCard[];
   /** The approval cards this turn queued (turn-tools.tsx approvalIds). */
   readonly approvals?: readonly number[];
+  /** H580: the files this reply handed over, and why one it named was not (a reopened chat). */
+  readonly files?: readonly import('./ReplyFiles').ReplyFile[];
+  readonly fileNotes?: readonly string[];
   readonly toolActivity?: unknown;
   readonly replyUsage?: import('../../model-call-provenance').ReplyUsage;
   /** Measured provider/model pairs (model-call-provenance). */

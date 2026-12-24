@@ -1486,6 +1486,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--no-prompts", action="store_true",
                       help="do not answer the turn's questions, secret requests or approvals here, "
                            "even on a terminal")
+    chat.add_argument("--save-files", metavar="DIR", default=None,
+                      help="save the files the reply hands over in this folder (an existing file is never "
+                           "written over); without it they are only named")
     chat.add_argument("--image", action="append", metavar="PATH",
                       help="ask the vision model about this PNG/JPEG/GIF/WebP file (up to 8, 4 MiB "
                            "each); the turn goes to the hub's vision model only, never to an agent")
@@ -9712,7 +9715,8 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     conflicts = [flag for flag, given in (
         ("--file", ns.file), ("-z", getattr(ns, "oneshot", False)),
         ("--json", ns.json), ("--usage-file", getattr(ns, "usage_file", None)),
-        ("--no-prompts", getattr(ns, "no_prompts", False))) if given]
+        ("--no-prompts", getattr(ns, "no_prompts", False)),
+        ("--save-files", getattr(ns, "save_files", None))) if given]
     if conflicts:
         ctx.err.write(f"-i is the interactive chat; {', '.join(conflicts)} belong to a scripted turn\n")
         return EXIT_USAGE
@@ -9812,6 +9816,11 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         if oneshot and ns.json:
             ctx.err.write("-z and --json both own stdout; pick one\n")
             return finish(EXIT_USAGE, status="usage", reason="-z and --json are mutually exclusive")
+        folder = getattr(ns, "save_files", None)
+        if folder is not None and not Path(folder).expanduser().is_dir():     # before the message is sent
+            why = f"--save-files: {_plain(folder, 300)} is not a folder"
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
         message, why = _send_body(ns, ctx, verb="nerva chat", bound=CHAT_MAX_CHARS)
         if message is None:
             ctx.err.write(f"{why}\n")
@@ -9957,6 +9966,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         stop_reason = ("the hub returned invalid runtime-stop metadata" if stops_unreadable else
                        f"model turn stopped: {', '.join(observed_stops)}" if observed_stops else None)
 
+        unsaved = _reply_files(ns, ctx, reply)               # H580
         if not oneshot:
             # The interactive shape is unchanged: print whatever came back, exit 0. Scripts
             # that need the verdict use -z; changing this would break every existing caller.
@@ -9980,6 +9990,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
                 decide_queued(ctx, pending)
             status = "queued_for_approval" if queued else "refused" if incomplete else "completed"
+            if unsaved:
+                return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
             return finish(EXIT_OK, status=status, reason=stop_reason or refusal, pending=pending,
                           completed=not incomplete)
 
@@ -10017,6 +10029,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         _write_answer(ctx, answer)
         for line in _context_lines(reply):
             ctx.err.write(f"{line}\n")
+        if unsaved:
+            return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
         return finish(EXIT_OK, status="completed", pending=pending)
 
     try:
@@ -10024,6 +10038,29 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
     except KeyboardInterrupt:
         finish(EXIT_INTERRUPTED, status="interrupted", reason="interrupted", pending=observed_pending)
         raise
+
+
+def _reply_files(ns: argparse.Namespace, ctx: Context, reply: Any) -> str | None:
+    """H580: name on stderr the files a reply handed over and what could not be, and save them when
+    ``--save-files`` asks for it. The reason when one that was to be saved was not."""
+    from . import reply_files
+
+    where, failed = getattr(ns, "save_files", None), None
+    for line in reply_files.refusals(reply):
+        _write_answer(ctx, line, stream=ctx.err)
+    for file in reply_files.listed(reply):
+        named = f"{file['name']} ({reply_files.size_words(file['size'])})"
+        if where is None:
+            _write_answer(ctx, f"attached: {named}; --save-files DIR saves it", stream=ctx.err)
+            continue
+        try:
+            path = reply_files.save(ctx.client(), file, Path(where).expanduser())
+        except (HubError, OSError, ValueError) as exc:
+            failed = f"{file['name']} was not saved: {_plain(exc, 400)}"
+            _write_answer(ctx, failed, stream=ctx.err)
+        else:
+            _write_answer(ctx, f"saved {path}", stream=ctx.err)
+    return failed
 
 
 #: What one vision turn carries (agents/core/routers/composer_vision.py, the HUD's

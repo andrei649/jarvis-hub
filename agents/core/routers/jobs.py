@@ -7,6 +7,8 @@ orchestrator (`orch.jobs`); a hub without one answers 503 honestly.
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -327,6 +329,19 @@ async def jobs_incident_ack(incident_id: int):
     return shown_json({"ok": True, "incident": incident})
 
 
+async def _with_files(rows: list[dict], run_key: str) -> list[dict]:
+    """H580: *rows* of runs, each with the files its reply handed over."""
+    from agents.core import reply_attachments
+
+    sources = [reply_attachments.run_source(row["job_id"], row[run_key]) for row in rows]
+    try:
+        kept = await asyncio.to_thread(reply_attachments.Store().of_sources, sources)
+    except (OSError, sqlite3.Error):
+        return rows                     # the runs are read all the same
+    return [{**row, "attachments": kept[source]["files"]} if kept.get(source, {}).get("files") else row
+            for row, source in zip(rows, sources, strict=True)]
+
+
 @router.get("/api/jobs/runs", dependencies=[Depends(admin_guard)])
 async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default=100, ge=1, le=100),
                            before: int | None = Query(None, ge=1, le=2**63 - 1)):
@@ -334,7 +349,7 @@ async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default
     if runner is None:
         return _unavailable()
     runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
-    return shown_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
+    return shown_json({"runs": await _with_files([run.as_dict() for run in runs], "id"), "next_before": next_before})
 
 
 class JobDeliveryReview(BaseModel):
@@ -404,7 +419,7 @@ async def jobs_inbox_list(
     )
     return shown_json({
         "unread_count": runner.store.outputs.unread_count(),
-        "items": items,
+        "items": await _with_files(items, "run_id"),
     })
 
 
@@ -666,7 +681,7 @@ async def jobs_runs(job_id: str, limit: int = 20,
     if not 1 <= limit <= 100:
         return _refused("run limit must be 1-100")
     runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
-    return shown_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
+    return shown_json({"runs": await _with_files([run.as_dict() for run in runs], "id"), "next_before": next_before})
 
 
 @router.post("/api/jobs/{job_id}/pause", dependencies=[Depends(admin_guard)])

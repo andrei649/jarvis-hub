@@ -19,6 +19,7 @@ import { useClock, fmtTimeShort, Icon, ICONS } from './primitives';
 import { setClockLanguage } from './clock';
 import { CinemaMesh } from './shell';
 import { approvalIds, mergeToolEvent } from './turn-tools';
+import { fileNotes, replyFiles } from './home/talk/ReplyFiles';
 import { bindings as shortcutBindings, firesInInputs, matchAction, useShortcutOverrides } from './shortcuts';
 import { ShortcutsPanel } from './shortcuts-panel';
 import { ScreenAskBox, useScreenAsk } from './screen-ask';
@@ -158,6 +159,8 @@ export function visibleTurns(turns: any[]): any[] {
     const activity = tn.role === 'assistant' && !('foreign_origin' in tn) && !('tainted' in tn)
       && typeof tn.agent_id === 'string' && tn.agent_id.trim()
       ? toolActivity(tn.tool_activity) : null;
+    const files = tn.role === 'assistant' ? replyFiles(tn.attachments) : [];
+    const notes = tn.role === 'assistant' ? fileNotes(tn.attachment_notes) : [];
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
     const interruptedReply = ownerTurn ? cutOffReply(tn.interrupted_reply) : null;
     const toolOutcomes = ownerTurn ? savedToolOutcomes(tn.tool_outcomes) : [];
@@ -171,7 +174,8 @@ export function visibleTurns(turns: any[]): any[] {
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
         ...(calls.length ? { prov: { models: calls },
           replyUsage: !('foreign_origin' in tn) && !('tainted' in tn) ? replyUsage(tn.reply_usage) : undefined } : {}),
-        ...(activity ? { toolActivity: activity } : {}) };
+        ...(activity ? { toolActivity: activity } : {}),
+        ...(files.length ? { files } : {}), ...(notes.length ? { fileNotes: notes } : {}) };
   });
 }
 
@@ -1115,7 +1119,7 @@ function App({ floating = false }: {
         const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (changed && sessionChange(text)) {
           const said = { role: 'agent', who: evt.agent || turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: finalText, _complete: true,
-            toolActivity: activity, ...receipt };
+            toolActivity: activity, ...receipt, files: replyFiles(evt.attachments) };
           if (sessionChange(text) === 'copy') {
             const commandEpoch = turnEpoch.current;
             readSelected(evt.session_id)
@@ -1135,7 +1139,7 @@ function App({ floating = false }: {
           }
           setMessages([said]);
         } else {
-          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,approvals:approvalIds(evt.pending_approvals),
+          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,approvals:approvalIds(evt.pending_approvals),files:replyFiles(evt.attachments),
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);

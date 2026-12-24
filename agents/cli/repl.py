@@ -82,6 +82,7 @@ LOCAL_COMMANDS: dict[str, str] = {
               "/model status, default, --once or <provider>:<model> are this conversation's",
     "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
               "(/queue send N, drop #N, hold <message>, resume)",
+    "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
     "/keys": "the keyboard reference",
@@ -456,6 +457,7 @@ class Repl:
         self._startup: Outgoing | None = None
         #: H235: the last answer (for /copy), and the battery's last reading and warning
         self.last_answer = ""
+        self.files: list[dict[str, Any]] = []      # H580: what the replies here handed over, in order
         self._battery_checked = 0.0
         self._battery_warned: int | None = None
 
@@ -784,6 +786,8 @@ class Repl:
             self.model(rest)
         elif head == "/copy":
             self.copy_answer()
+        elif head == "/attached":
+            self.attached(rest)
         elif head == "/where":
             for line in self.where_lines():
                 self.say(line)
@@ -808,6 +812,33 @@ class Repl:
         if charge is not None:
             parts.append(charge.label())
         return [" · ".join(parts)]
+
+    def attached(self, rest: str) -> None:
+        """H580: list the files of this chat's replies, or save one of them."""
+        from .client import HubError
+        from .reply_files import save, size_words
+
+        number, _, where = rest.partition(" ")
+        if not self.files:
+            self.say("no reply here has handed over a file yet")
+            return
+        if not number:
+            for at, file in enumerate(self.files, start=1):
+                self.say(f"[{at}] {file['name']} ({size_words(file['size'])})")
+            return
+        if not number.isascii() or not number.isdigit() or not 1 <= int(number) <= len(self.files):
+            self.say("usage: /attached [N [PATH]], with N from the list /attached shows")
+            return
+        try:
+            path = save(self.ctx.client(), self.files[int(number) - 1],
+                        Path(os.path.expanduser(where.strip().strip("'\""))) if where.strip() else Path.cwd())
+        except HubError as exc:
+            self.say("not saved: the hub no longer keeps this file; look in outputs/ of the hub's data folder"
+                     if exc.status == 404 else f"not saved: {exc}")
+        except (OSError, ValueError) as exc:
+            self.say(f"not saved: {exc}")
+        else:
+            self.say(f"saved {path}")
 
     def copy_answer(self) -> None:
         from . import term_info
@@ -1346,6 +1377,12 @@ class Repl:
                 from .chat_prompts import card_safe
 
                 self.say(f"ℹ {card_safe(notice['text'])[:300]}")
+        from .reply_files import listed, size_words
+
+        for file in listed(reply):
+            self.files.append(file)
+            self.say(f"Attached [{len(self.files)}] {file['name']} ({size_words(file['size'])}) · "
+                     f"/attached {len(self.files)} saves it")
         pending, _ = _pending_ids(reply.get("pending_approvals"))
         if pending:
             with self._lock:
@@ -1400,7 +1437,8 @@ class Repl:
                 elif kind == "end":
                     reply = {"reply": event.get("text"), "session_id": event.get("session_id"),
                              "pending_approvals": event.get("pending_approvals"),
-                             "notices": event.get("notices"), "outcome": event.get("outcome")}
+                             "notices": event.get("notices"), "outcome": event.get("outcome"),
+                             "attachments": event.get("attachments")}
                     break
         except HubError as exc:
             if not started and _chat_is_gone(exc):

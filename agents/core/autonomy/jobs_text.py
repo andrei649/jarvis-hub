@@ -6,8 +6,8 @@ import json
 import logging
 import sqlite3
 
-from .. import estop, safe_mode
-from ..channels import delivery_ledger, directory
+from .. import estop, reply_attachments, safe_mode
+from ..channels import delivery_ledger, directory, media_delivery, outbound_files
 from ..channels.outbound import _owner_chat_id
 from ..channels.session_mirror import NERVA_TEXT, OUTSIDE_TEXT, OWNER_TEXT, mirror_delivery
 from . import jobs_monitor, jobs_routes
@@ -37,6 +37,7 @@ def in_words(target):
     return "telegram" if target == jobs_routes.ORIGIN else target
 
 
+_COPY_GONE = "its copy is no longer kept"
 #: Refusals that say the place itself is gone, so nothing sent there can arrive.
 _PLACE_GONE = {"chat_not_found", "thread_not_found", "forbidden"}
 
@@ -255,7 +256,7 @@ class ScheduledText:
                 raise RuntimeError("Delivery was incomplete or unconfirmed")
             status = "sent"
             self._mirror(claimed, destination)
-            return f"delivered to {claimed['route']}" if claimed["target"] == jobs_routes.ORIGIN else fragment
+            sent = f"delivered to {claimed['route']}" if claimed["target"] == jobs_routes.ORIGIN else fragment
         except TimeoutError:
             raise
         except Exception as exc:
@@ -270,6 +271,67 @@ class ScheduledText:
         finally:
             delivery_ledger.end_outcome(token)
             self.receipts.settle(claimed["id"], claimed["revision"], status)
+        await self._send_files(claimed, destination)
+        return sent
+
+    async def _send_files(self, row, destination):
+        """H580: the files this run handed over, after its words. The words are out, so whatever
+        becomes of a file changes nothing about their receipt: it is said in a line of its own."""
+        target = row["target"]
+        try:
+            source = reply_attachments.run_source(row["job_id"], row["run_id"])
+            kept = await asyncio.to_thread(reply_attachments.Store().of_sources, [source])
+            files = kept.get(source, {}).get("files", [])
+            if not files or transport(target) != "telegram":
+                return
+            problems = await self._files_to_chat(row, destination, files)
+            if problems:
+                lines = [line[:1].upper() + line[1:] + "." for line in problems]
+                if not all(line.endswith(_COPY_GONE + ".") for line in lines):
+                    lines.append("Nerva keeps what was attached with this run, on the Jobs page.")
+                await self.runner._send_tracked(
+                    "\n".join(lines),
+                    target, row["job_id"], destination=destination)
+        except Exception as exc:  # noqa: BLE001 — see above
+            logger.warning("the files of a job's run were not all sent: %s", type(exc).__name__)
+
+    async def _files_to_chat(self, row, destination, files):
+        """Send each file through the gates of a script's own (``channels.outbound_files``): the
+        owner's private chat only, then the Action Kernel. A sentence for each that did not go."""
+        adapter, address = destination
+        kwargs = directory.parse_address(address)
+        manager = getattr(self.runner._orch, "channel_manager", None)
+        why = outbound_files.recipient_problem(adapter, "telegram", kwargs, "this chat")
+        if not why and manager is None:
+            why = "this hub has no channel manager to send files with"
+        if why:
+            return [f"the attached files were not sent here: {why}"]
+        problems = []
+        for index, file in enumerate(files, start=1):
+            what = f"attachment {index}"
+            found = await asyncio.to_thread(reply_attachments.Store().read, file["id"])
+            if found is None:
+                problems.append(f"{what} was not sent: {_COPY_GONE}")
+                continue
+            row_of_file, data = found
+            item = media_delivery.DeliverableFile(file["name"], data, file["mime"], row_of_file["sha256"])
+            verdict, denied = adapter.file_verdict(kwargs["chat_id"], item, kind="channel_send",
+                                                   title=f"Send {item.name} of a scheduled job to the owner's Telegram chat")
+            if verdict == "queue":
+                waiting = outbound_files.Files(asks=[(index, item, row_of_file["path"])])
+                denied = outbound_files.ask(adapter, waiting, kwargs)
+                problems.append(denied or f"{what} waits for your approval. /approve {waiting.waiting[0]} shows the request")
+            elif verdict != "grant":
+                problems.append(f"{what} was not sent: {denied}")
+            else:
+                # One delivery of this run to this place, however often its words are tried.
+                problem = await manager.send_file(
+                    "telegram", item, what, chat_id=kwargs["chat_id"],
+                    message_thread_id=kwargs.get("message_thread_id"),
+                    delivery_key=f"job-file:{row['run_id']}:{row['target']}:{file['id']}")
+                if problem:
+                    problems.append(problem)
+        return problems
 
     async def _attempt_or_home(self, row, destination, *, recovery=False):
         """One attempt, and the home channel when Telegram says the chat that asked is gone.

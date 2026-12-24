@@ -674,6 +674,9 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
     if outcome_cleanup_error is not None:
         raise SessionDeleteError("approval_outcomes_unavailable") from outcome_cleanup_error
     forget_skill_loads(session_id)
+    from agents.core import reply_attachments
+
+    await reply_attachments.forget(reply_attachments.session_source(session_id))     # H580
     if session_id.startswith("acp_"):
         # H542 review: a deleted editor conversation leaves the editors' list too.
         from agents.core.acp import sessions as acp_sessions

@@ -313,6 +313,23 @@ class HubClient:
     def request(self, method: str, path: str, body: Any = None, *,
                 timeout: float | None = None, headers: Mapping[str, str] | None = None) -> Any:
         """*headers* are added to this call's own (never replacing the credential ones)."""
+        raw = self._bytes(method, path, body, timeout=timeout, headers=headers)
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw.decode("utf-8", errors="replace")
+
+    def fetch(self, path: str, *, limit: int, timeout: float | None = None) -> bytes:
+        """A file's bytes as they are, at most *limit* of them (more is a ``ValueError``)."""
+        raw = self._bytes("GET", path, None, timeout=timeout, headers=None, limit=limit)
+        if len(raw) > limit:
+            raise ValueError(f"the file is larger than {limit:,} bytes")
+        return raw
+
+    def _bytes(self, method: str, path: str, body: Any, *, timeout: float | None,
+               headers: Mapping[str, str] | None, limit: int | None = None) -> bytes:
         data = None if body is None else json.dumps(body).encode("utf-8")
         sent = {**{k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS},
                 **self._announce(method, path, body), **self._headers()}
@@ -321,7 +338,7 @@ class HubClient:
         )
         try:
             with self.open_request(request, timeout=self._timeout if timeout is None else timeout) as response:
-                raw = response.read()
+                return response.read() if limit is None else response.read(limit + 1)
         except urllib.error.HTTPError as exc:
             reason, usage, stops, code, message, needs = _error_details(exc)
             raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message,
@@ -336,12 +353,6 @@ class HubClient:
             reached = not isinstance(exc, (urllib.error.URLError, ValueError, http.client.InvalidURL))
             raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError),
                                  reached=reached) from None
-        if not raw:
-            return None
-        try:
-            return json.loads(raw)
-        except ValueError:
-            return raw.decode("utf-8", errors="replace")
 
     def stream(self, path: str, body: Any, *, timeout: float | None = None,
                headers: Mapping[str, str] | None = None, opener: Callable[..., Any] | None = None,

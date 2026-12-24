@@ -87,6 +87,7 @@ RULES = [
     # cockpit / conversation
     ("/chat", "cockpit"),
     ("/api/chat/cloud-history/preview", "cockpit"),
+    ("/api/chat/attachments", "cockpit"),                   # H580: the files under a reply
     ("/api/chat/models", "cockpit"),                        # H364: the composer's model for one message
     ("/api/status", "cockpit"),
     ("/status", "cockpit"),

@@ -1241,7 +1241,9 @@ async def _display_history(orch, checkpoints, sid, instance, *, owner):
 
         shown = await for_display(checkpoints, sid, instance, shown,
                                   queue=getattr(orch, "autonomy_queue", None))
-    return history, shown
+    from agents.core import reply_attachments
+
+    return history, await reply_attachments.for_display(sid, shown, owner=owner)     # H580
 
 
 @router.get("/sessions/{session_id}/view", dependencies=[Depends(user_guard)])

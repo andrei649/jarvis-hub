@@ -573,6 +573,13 @@ class AcpServer:
                               "not sent again; check what it did before you repeat it.")
         if end and not streamed["any"] and isinstance(end.get("text"), str) and end["text"]:
             await self._say(session, end["text"])
+        names = [render.safe_line(row.get("name"), 120) for row in (end or {}).get("attachments") or []
+                 if isinstance(row, dict)]
+        if names:       # H580: an editor gets text only
+            await self._say(session, f"\n\nAttached: {', '.join(names)}. Open this conversation in Nerva to see or save it.")
+        for notice in (end or {}).get("notices") or []:
+            if isinstance(notice, dict) and notice.get("code") == "attachment_refused":
+                await self._say(session, "\n\n" + render.safe_line(notice.get("text"), 1000))
         for call_id, state in list(session.tool_calls.items()):
             if state in ("pending", "in_progress"):
                 # The turn ended (or was cancelled) with this call unfinished.

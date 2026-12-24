@@ -2279,6 +2279,7 @@ class AutonomyCoordinator:
             flags, overrides = config.get("flags", {}), specific.get("flags", {})
             if not isinstance(flags, dict) or not isinstance(overrides, dict):
                 return None
+            from . import reply_attachments
             from .execution_guidance_context import execution_guidance_context
 
             surface = _turn_principal().channel
@@ -2286,7 +2287,8 @@ class AutonomyCoordinator:
             attachments = getattr(adapter, "attachment_guidance", None)
             return {
                 "surface": surface,
-                "attachments": attachments() if callable(attachments) else "",
+                # H580: else the turn is read on a page of the hub or in the terminal, or is a job's.
+                "attachments": (attachments() if callable(attachments) else "") or reply_attachments.guidance(),
                 "enabled": {**flags, **overrides},
                 "platform_overrides": config.get("platform_overrides"),
                 "profile": agent_id,

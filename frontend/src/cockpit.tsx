@@ -57,6 +57,7 @@ import { internalLink } from './base-path';
 import { HTTPS_STEPS, micNeedsHttps } from './mic-secure';
 import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkMessage, TalkVariant } from './home/talk/types';
 import { WorkingReply, PendingReply } from './home/talk/WorkingReply';
+import { ReplyFiles, type ReplyFile } from './home/talk/ReplyFiles';
 import { ReplyFootnote } from './home/talk/ReplyFootnote';
 import { ReplyActions, OwnerActions } from './home/talk/ReplyActions';
 import { RecalledFactSourceDialog, mayFindSavedSource } from './home/talk/RecalledFactSourceDialog';
@@ -289,6 +290,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               ) : (
                 <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} tableExport={canExport(m, i)} codeExport={canExport(m, i)} lang={lang} /></div>
               )}
+              {!working && <ReplyFiles files={m.files as ReplyFile[] | undefined} notes={m.fileNotes as string[] | undefined} lang={lang} />}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
               {own && <TurnFailureNote failure={own.failure} lang={lang} />}

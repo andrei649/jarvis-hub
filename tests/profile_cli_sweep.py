@@ -104,6 +104,7 @@ h mcp install x --input A=b
 h mcp add x --url https://mcp.example --trust read-only --auth oauth --key-header X-A --secret S --allow a --deny b --timeout 5 --connect-timeout 5 --test
 h mcp add x --url https://mcp.example --tools a --yes
 h mcp add x --url https://mcp.example --unchecked --no-ask-before-changes
+h chat hi --save-files .
 h mcp edit x --url https://mcp.example --test
 h mcp inbound on --agents jarvis
 h mcp inbound on --all-agents
