@@ -1877,6 +1877,7 @@ function LedgerPage({ route, page, lang, demo, hub, clock, talk, turns, question
         : modeBody(mode);
   return (
     <ModePage mode={mode} {...common} demo={demo} live={live} onDemo={onDemo} hubState={hubReading(hub).state}
+      emptyReason={V2.MODE_NOTES[mode]}
       liveKeys={OWN_PAGES.has(mode) ? null : MODE_LIVE_KEYS[mode] ?? null}>
       {body}
     </ModePage>

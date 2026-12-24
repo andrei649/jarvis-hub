@@ -257,6 +257,8 @@ async def metrics_capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     # Keep static H296 schemas; connected tool descriptions still need the user guard.
     return nocache_json(snapshot(orch, live_schemas=False))
 
@@ -272,6 +274,8 @@ async def capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     return nocache_json(snapshot(orch))
 
 

@@ -101,6 +101,8 @@ async def summary(args: str, context: dict = None) -> str:
     except Exception as e:
         logger.warning(f"Apple Health bridge unreachable: {e}")
         return "Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL."
+    if getattr(plugin, "answered", None) is False:
+        return "Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL."
     if not data:
         return "Nu am date de sănătate momentan."
     parts = [f"{k}: {v}" for k, v in data.items()]

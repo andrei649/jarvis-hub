@@ -12,6 +12,10 @@ make it live. This is the authoritative source the HUD "honesty badges" render.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger("jarvis.plugins.honesty")
+
 # Plugins that are genuinely live with no configuration at all. This used to be a comment
 # on _NEEDS ("keyless plugins … are live with no setup") and nothing but a comment, so the
 # code could not tell "keyless by design" apart from "exposes no contract, so we know
@@ -114,8 +118,21 @@ def degradation_info(plugin) -> dict | None:
     return info if isinstance(info, dict) else None
 
 
+async def check_bridges(orch) -> None:
+    """Ask the bridges whose live state is only known from an answer (Apple Health), before a
+    page reads ``degradation_info``. Each check is short and its answer is kept a while."""
+    health = (getattr(orch, "plugins", None) or {}).get("apple-health")
+    manifests = getattr(getattr(orch, "permission_gate", None), "plugins", None) or {}
+    if callable(getattr(health, "check", None)) and getattr(manifests.get("apple-health"), "enabled", False):
+        try:
+            await health.check()
+        except Exception:                   # a page is not lost to one plugin's check
+            logger.warning("apple health bridge check failed", exc_info=True)
+
+
 def honesty_for(plugin_id: str, configured: bool,
-                configuration_source: str = "", degraded: bool = False) -> dict:
+                configuration_source: str = "", degraded: bool = False,
+                degraded_reason: str = "", degraded_needs: list | None = None) -> dict:
     """Runtime honesty verdict for one plugin.
 
     * ``live`` — configured (or keyless-by-design): returns real data / real actions.
@@ -146,8 +163,8 @@ def honesty_for(plugin_id: str, configured: bool,
         # will return mock data on the next call.
         return {
             "status": "needs_config",
-            "reason": "running on a mock/degraded fallback",
-            "needs": _NEEDS.get(plugin_id, []) or ["see the plugin's degradation details"],
+            "reason": degraded_reason or "running on a mock/degraded fallback",
+            "needs": degraded_needs or _NEEDS.get(plugin_id, []) or ["see the plugin's degradation details"],
         }
 
     contract_less = configuration_source in ("", "loaded")

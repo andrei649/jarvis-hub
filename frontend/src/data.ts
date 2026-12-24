@@ -519,7 +519,9 @@ export const V2 = { GLYPHS, FALLBACK_GLYPH, glyphFor, TIERS, AGENTS, COLLAB, DOS
     CALENDAR, DECISIONS, HEARTBEAT, AUDIT_CHAIN, CAPABILITIES, PAYMENTS, MEMORY_STATS, RECALLS,
     TOPICS, KG, I18N, LANGUAGES,
     AUTONOMY, BUILD, OBSERVE, INTEROP, COMMS, ADMIN,
-    FINANCE, HEALTH, KNOWLEDGE, FAMILY };
+    FINANCE, HEALTH, KNOWLEDGE, FAMILY,
+    /** Why a page's source is not live, by mode, as the hub said it (api/live.ts). */
+    MODE_NOTES: {} as Record<string, string> };
 
 /* Pristine copies of the two demo corpora that live hydration mutates in place.
  * useLiveModes strips ADMIN keys/backups/channels/system and OBSERVE

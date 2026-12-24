@@ -10,7 +10,9 @@ Rules this surface lives by (plan: docs/superpowers/plans/2026-08-31-live-system
 
 - **One bounded read.** Every reducer composes *existing* cached readers
   (tracer rollups, plugin honesty verdicts, kernel metrics, egress tallies,
-  queue stats). Nothing here probes the network or blocks the event loop.
+  queue stats). No reducer probes the network or blocks the event loop; the route
+  first asks the Apple Health bridge, for two seconds at most, and that answer is
+  kept (``plugins.honesty.check_bridges``).
 - **Unknown never renders green.** A reader that raises, or a subsystem with
   no evidence, reduces to ``unknown`` — a first-class, visibly gray state.
 - **Payload-free.** Statuses, counts and model/backend names only — never task
@@ -397,7 +399,11 @@ async def system_map_page(request: Request):
 @router.get("/api/system-map", dependencies=[Depends(user_guard)])
 async def system_map_feed():
     """Live subsystem-health snapshot driving the map — read-only."""
+    from agents.core.plugins.honesty import check_bridges
+
+    orch = get_orch()
+    await check_bridges(orch)
     egress = await asyncio.to_thread(_egress_snapshot)
-    feed = build_system_map(get_orch(), egress=egress)
+    feed = build_system_map(orch, egress=egress)
     feed["topology"] = load_topology()
     return nocache_json(feed)

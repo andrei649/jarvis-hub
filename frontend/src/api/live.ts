@@ -66,6 +66,16 @@ export function balancePayloadIsLive(payload: any): boolean {
   return Object.entries(payload).some(([key, value]) => key !== 'mock' && Array.isArray(value) && value.length > 0);
 }
 
+/** What the Health page may say about its bridge, from the hub's own row for the plugin. Live
+ *  only after the bridge answered: an address alone is not a connection. */
+export function healthSource(plugin: any): { live: boolean; note: string } {
+  if (!plugin) return { live: false, note: 'Not connected: the hub did not say whether the Apple Health bridge answers.' };
+  if (plugin.enabled === false) return { live: false, note: 'Not connected: the Apple Health plugin is off.' };
+  if (!pluginIsConfigured(plugin)) return { live: false, note: 'Not connected: no Apple Health bridge is set (APPLE_HEALTH_BRIDGE_URL).' };
+  if (plugin.degraded !== false) return { live: false, note: 'Not connected: the Apple Health bridge did not answer.' };
+  return { live: true, note: '' };
+}
+
 function pluginById(plugins: any[] | null | undefined, id: string) {
   return (plugins || []).find((p) => (p && (p.id === id || p.name === id)));
 }
@@ -415,6 +425,7 @@ export function useLiveModes(): LiveModes {
       const mark = (key: string) => { if (current(loadId)) setLive((p) => (p[key] ? p : { ...p, [key]: true })); };
       const clearMark = (key: string) => { if (current(loadId)) setLive((p) => (p[key] ? { ...p, [key]: false } : p)); };
       const set = (key: string, val: any) => { if (current(loadId) && val !== undefined && val !== null) { (V2 as any)[key] = val; changed = true; } };
+      const note = (mode: string, val: string) => { if (current(loadId)) { V2.MODE_NOTES[mode] = val; changed = true; } };
       // Model residency is current-cycle evidence. Clear seed/stale rows and
       // their proof before any request from this cycle can complete. Same rule
       // for the rest of the ADMIN corpus: plugins/keys/backups/channels/system
@@ -605,9 +616,14 @@ export function useLiveModes(): LiveModes {
       }).catch(() => {});
       if (!current(loadId)) return;
 
-      if (pluginReady(pluginList, 'apple-health')) {
-        set('HEALTH', { ...V2.HEALTH, rings: [], metrics: [], week: [], plan: [], sync: 'Apple Health · configured LAN bridge' });
+      const health = healthSource(pluginById(pluginList, 'apple-health'));
+      note('health', health.note);
+      if (health.live) {
+        set('HEALTH', { ...V2.HEALTH, rings: [], metrics: [], week: [], plan: [], sync: 'Apple Health · the LAN bridge answers' });
         mark('HEALTH');
+      } else {
+        set('HEALTH', { ...V2.HEALTH, sync: health.note });
+        clearMark('HEALTH');
       }
 
       if (current(loadId) && changed) setVer((v) => v + 1);
