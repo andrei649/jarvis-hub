@@ -39,7 +39,7 @@ python -m agents.cli.nerva -p NAME import apply --from hermes --home "FOLDER_WIT
 
 Skills arrive quarantined, persona files become a preview, and memory facts wait in a queue file.
 
-Tokens stay where they are unless you name them. `plan` and `apply` say how many they found in the token files (`.env` for Hermes) and left behind. To include them, run the same command with `--only skills,persona,memory,tokens`. They are then saved in Nerva's encrypted store and never printed. `--overwrite-tokens` also needs `tokens` in `--only`. The count covers those files only: a key that you wrote into a memory note, a persona file or a skill is part of that text and is imported with it.
+Tokens stay where they are unless you name them. `plan` and `apply` say how many they found in the token files (`.env` for Hermes) and left behind. To include them, run the same command with `--only skills,persona,memory,tokens`. They are then saved in Nerva's encrypted store (`security/secrets.enc` in the profile's folder) and never printed. Earlier versions of `nerva import apply` saved them in a `secrets.enc` directly in that folder, which Nerva does not read: import those tokens again. `--overwrite-tokens` also needs `tokens` in `--only`. The count covers those files only: a key that you wrote into a memory note, a persona file or a skill is part of that text and is imported with it.
 
 `import cleanup` moves the old files, token files included, to an archive in the profile's folder. Import the tokens that you want in Nerva before you confirm it.
 

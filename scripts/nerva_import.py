@@ -398,7 +398,7 @@ def parse_json_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
     Claude Code ``settings.json``), named by their key path (``PREFIX_A_B``)."""
     try:
         data = json.loads(text or "")
-    except json.JSONDecodeError:
+    except ValueError:                                     # malformed, or a number too long to read
         return ()
     out: list[TokenCandidate] = []
     root: tuple[str, ...] = (prefix,) if prefix else ()
@@ -450,6 +450,8 @@ def collect_tokens(source: DetectedSource) -> tuple[TokenCandidate, ...]:
         except RecursionError:                             # nested too deep to be a settings file
             continue
         for item in items:
+            if "TOKENS" in item.name.upper() and item.value.isdigit():
+                continue                                   # a limit (MAX_THINKING_TOKENS=31999), not a secret
             if item.name not in seen:
                 seen.add(item.name)
                 found.append(item)

@@ -43,7 +43,7 @@ def by_script(world, capsys, verb: str, *words: str) -> tuple[int, str]:
     from agents.core.paths import data_path
 
     with pytest.MonkeyPatch.context() as patch:            # its default was fixed when it was imported
-        patch.setattr(secrets, "DEFAULT_STORE", data_path("secrets.enc"))
+        patch.setattr(secrets, "DEFAULT_STORE", data_path("security", "secrets.enc"))
         code = nerva_import.main([*(["--apply"] if verb == "apply" else []), *words, "--home", str(world / "copy")])
     said = capsys.readouterr()
     return code, said.out + said.err
@@ -53,11 +53,11 @@ BOTH = pytest.mark.parametrize("run", [by_command, by_script])
 
 
 def stored(world: Path) -> set[str]:
-    from agents.core.secrets import SecretStore
+    """The names the hub itself finds: it looks in one store only, whichever command filled it."""
+    from agents.core.integration_keys import _store
+    from agents.core.paths import data_path
 
-    path = world / "data" / "secrets.enc"
-    return {name for name in ("SAMPLE_API_KEY", "BOT_TOKEN", "CODEX_API_KEY") if name in SecretStore(path=path)} \
-        if path.exists() else set()
+    return set(_store().names()) if data_path("security", "secrets.enc").exists() else set()
 
 
 def left_lines(said: str) -> list[str]:
@@ -71,7 +71,7 @@ def test_an_import_with_default_options_leaves_the_tokens_and_says_so_in_one_lin
         assert code == 0, said
         [line] = left_lines(said)
         assert "2 tokens" in line and "--only skills,persona,memory,tokens" in line
-        assert not list(world.glob("data/secrets.enc*"))
+        assert not list(world.glob("data/**/secrets.enc*"))
         assert not any(value in said for value in VALUES)
     assert (world / "data" / "imports" / "imports.db").is_file()                 # the rest was imported
     held = b"".join(p.read_bytes() for p in (world / "data").rglob("*") if p.is_file())
@@ -135,9 +135,23 @@ def test_counting_the_tokens_never_stops_an_import_that_does_not_want_them(world
         encoding="utf-8")
     code, said = run(world, capsys, "apply", "--from", "claude-code", "--only", "persona")
     assert code == 0 and "1 previewed" in said and "2 tokens left behind" in said
-    (claude / "settings.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
-    code, said = run(world, capsys, "apply", "--from", "claude-code", "--only", "persona")
-    assert code == 0 and "1 previewed" in said
+    for unreadable in ("[" * 5000 + "]" * 5000, '{"n": ' + "1" * 5000 + "}"):     # too deep, too long a number
+        (claude / "settings.json").write_text(unreadable, encoding="utf-8")
+        code, said = run(world, capsys, "apply", "--from", "claude-code", "--only", "persona")
+        assert code == 0 and "1 previewed" in said
+
+
+@BOTH
+def test_a_token_limit_is_a_number_and_not_a_token(world, capsys, run):
+    """Claude Code keeps such limits in `env`; as a saved secret the hub would mask that number everywhere."""
+    claude = world / "copy" / ".claude"
+    claude.mkdir()
+    (claude / "settings.json").write_text(
+        json.dumps({"env": {"MAX_THINKING_TOKENS": "31999", "ANTHROPIC_AUTH_TOKEN": "20261224"}}), encoding="utf-8")
+    code, said = run(world, capsys, "plan", "--from", "claude-code")
+    assert code == 0 and "1 token left behind" in said
+    code, said = run(world, capsys, "apply", "--from", "claude-code", "--only", "tokens")
+    assert code == 0 and stored(world) == {"ANTHROPIC_AUTH_TOKEN"}
 
 
 def test_a_cleanup_preview_says_that_token_files_are_archived_and_how_to_import_them_first(world, capsys):

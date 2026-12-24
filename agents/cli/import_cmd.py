@@ -134,7 +134,7 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
         if "tokens" in sections:
             from agents.core.secrets import SecretStore
 
-            secret_store = SecretStore(path=data_root / "secrets.enc")
+            secret_store = SecretStore(path=data_root / "security" / "secrets.enc")   # the one the hub reads
         if getattr(ns, "update", False) and "skills" in sections:
             revoker = ni._approval_revoker()
 

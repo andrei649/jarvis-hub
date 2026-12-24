@@ -90,7 +90,7 @@ def test_an_import_an_update_and_a_cleanup_for_a_named_profile_write_only_there(
     code, said = _nerva(env, "import", "apply", *chosen, "--only", "skills,tokens", "--update")
     assert code == 0 and "1 reimported" in said, said
     assert list((trial / "imports" / "skill_backups" / "notes").iterdir())
-    assert (trial / "secrets.enc").is_file()
+    assert (trial / "security" / "secrets.enc").is_file()
 
     code, said = _nerva(env, "import", "cleanup", *chosen, "--apply", "--confirm")
     assert code == 0, said
