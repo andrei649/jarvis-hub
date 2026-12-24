@@ -148,8 +148,11 @@ async def test_a_card_that_stopped_after_its_failures_is_still_stopped_on_the_ot
     inbox = new.controller.home / Path(archive).name
     inbox.parent.mkdir(parents=True, exist_ok=True)
     inbox.write_bytes(Path(archive).read_bytes())
-    assert (await new.terminal("boards", "import", str(inbox), "--as", "autumn"))["ok"]
+    got = await new.terminal("boards", "import", str(inbox), "--as", "autumn")
+    assert got["ok"] and "for you, blocked" not in got["output"], "it is stopped already, not held as a card that could start"
     assert await new.propose("autumn") == [] and new.card(tid, "autumn")["status"] == "blocked"
+    shown = await new.terminal("--board", "autumn", "show", tid)
+    assert "stopped after 1 failed attempt (the limit for every card)" in shown["output"], shown
 
 
 def test_a_damaged_archive_leaves_nothing_and_the_whole_one_takes_the_same_name(tmp_path):
