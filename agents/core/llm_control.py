@@ -103,10 +103,12 @@ def wire_local_models(orch) -> None:
 
     # enabled is re-synced from live settings in load_runtime_settings(); the
     # env var is the boot-time default and a hard kill-switch (see docs).
-    shared = {"router": orch.llm_router, "permission_gate": orch.permission_gate, "capacity": LocalCapacity(),
-              "enabled": env_flag("JARVIS_LMSTUDIO_CONTROL", True)}
-    orch.lmstudio = LMStudioController(**shared)
-    orch.ollama = OllamaController(**shared)
+    # The arguments are written out: the client check (H381) reads that no address is handed on.
+    capacity, enabled = LocalCapacity(), env_flag("JARVIS_LMSTUDIO_CONTROL", True)
+    orch.lmstudio = LMStudioController(
+        router=orch.llm_router, permission_gate=orch.permission_gate, capacity=capacity, enabled=enabled)
+    orch.ollama = OllamaController(
+        router=orch.llm_router, permission_gate=orch.permission_gate, capacity=capacity, enabled=enabled)
     # H22.5 — attach the LRU residency manager, backed by the controller of the server in
     # use. Default-off via JARVIS_MODEL_MANAGER: when off, the router's ensure_resident hook
     # is a no-op. Best-effort, never raises into routing.
@@ -115,7 +117,7 @@ def wire_local_models(orch) -> None:
 
         orch.llm_router.attach_model_manager(ModelManager(
             LocalServerAdapter(orch.llm_router, {"lm-studio": orch.lmstudio, "ollama": orch.ollama}),
-            capacity=shared["capacity"]))
+            capacity=capacity))
     except Exception:
         logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
 

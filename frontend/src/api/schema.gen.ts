@@ -24724,6 +24724,11 @@ export interface components {
         LMLoad: {
             /** Model */
             model: string;
+            /**
+             * Make Room
+             * @default false
+             */
+            make_room: boolean;
         };
         /** LMUnload */
         LMUnload: {
@@ -24767,6 +24772,10 @@ export interface components {
             lm_studio_url?: string | null;
             /** Ollama Url */
             ollama_url?: string | null;
+            /** Lm Studio Key */
+            lm_studio_key?: string | null;
+            /** Ollama Key */
+            ollama_key?: string | null;
         };
         /** LocalDocsIndexBody */
         LocalDocsIndexBody: {
