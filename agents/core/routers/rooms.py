@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from agents.core import room_tool_log
 from agents.core.app_state import get_orch
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
@@ -216,11 +217,12 @@ async def rooms_message(room_id: str, req: Request):
 
     off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
     try:
-        reply = off or await orch.handle_input(
-            prompt,
-            channel="room",
-            agent_override=target if target != "jarvis" else None,
-        )
+        with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)):   # D18
+            reply = off or await orch.handle_input(
+                prompt,
+                channel="room",
+                agent_override=target if target != "jarvis" else None,
+            )
     except Exception as e:
         # CWE-209: log the full detail server-side, never echo the raw exception
         # text (it can carry internal paths / stack info) back to the client.

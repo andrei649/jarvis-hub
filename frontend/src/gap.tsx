@@ -3895,6 +3895,13 @@ function PromptsPanel() {
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>click v# to pick A/B · ✎ edit · ⟲ rollback (an agent's rollback is live) · commit saves a version, apply makes it live (H10.22, H156)</div>
   </Card>;
 }
+// The last eight messages with the tool calls between them (D18), so a turn with many calls
+// does not push its own question out of sight.
+function roomRowsStart(turns: any[]) {
+  let messages = 0;
+  for (let i = turns.length - 1; i >= 0; i -= 1) if (turns[i].role !== 'tool' && ++messages === 8) return i;
+  return 0;
+}
 export function RoomsPanel() {
   const { d, e, loading, reload } = useApi('/api/rooms');
   const rooms = arr(d, 'rooms');
@@ -3993,7 +4000,13 @@ export function RoomsPanel() {
         <button className="tool-btn" style={{ marginLeft: 'auto' }} title="reload room history" onClick={hist.reload}>↻</button>
       </div>
       <State e={hist.e} loading={hist.loading} n={turns.length} />
-      {turns.slice(-8).map((t, i) => {
+      {turns.slice(roomRowsStart(turns)).map((t, i) => {
+        if (t.role === 'tool') return <Row key={i}>
+          <Tag c={t.outcome === 'ok' ? 'var(--ink-2)' : 'var(--amber)'}>{t.outcome || 'tool'}</Tag>
+          <span style={{ ...noteS, color: 'var(--ink-2)', flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            {t.tool && <span style={mono} title={t.child ? 'child agent ' + t.child : undefined}>{t.agent}{t.child ? ' › ' + t.child : ''} · {t.tool} </span>}{t.text}
+          </span>
+        </Row>;
         const label = t.agent || t.role || 'turn';
         const text = t.content || t.message || t.text || '';
         const ts = t.at || t.created_at || t.ts || '';

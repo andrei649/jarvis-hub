@@ -11,6 +11,10 @@ idempotent replica ingestion (refusing sequence gaps, epoch regressions, and
 log divergence), explicit-confirm replica promotion at ``epoch + 1`` with an
 ``authority_claimed`` lineage event, and cryptographic fencing demotion when a
 dead owner host comes back after a newer epoch has been claimed.
+
+D18 adds the tool calls a turn completed (:meth:`RoomStore.add_tool_result`): one bounded
+entry each, in the same log, so replicas carry them too. ``room_tool_log`` decides what an
+entry may say. They are never part of what the next agent is sent (:meth:`context_for`).
 """
 
 from __future__ import annotations
@@ -36,6 +40,9 @@ _MENTION = re.compile(r"@([A-Za-z0-9_\-]+)")
 _EVENT_LOG_CAP = max(int(_HISTORY_CAP) * 4, 500)
 _GENESIS_DIGEST = "genesis"
 _HOST_ID_CHARS = 80
+_TOOL_KIND = "tool_result"
+_TOOL_LOG_CAP = 2000
+_TOOL_FIELD_CHARS = {"child": 80, "tool": 80, "outcome": 80, "summary": 400}
 
 
 class RoomAuthorityError(Exception):
@@ -80,6 +87,21 @@ def _compute_event_digest(room_id: str, entry: dict[str, Any]) -> str:
     }
     raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _tool_row(entry: dict[str, Any]) -> dict[str, Any]:
+    """The history row of a tool entry. Its fields travel as JSON in the entry's ``text``, so
+    the digest covers them and a hub that does not know the kind still verifies the log. A
+    page from another hub may hold anything there: it is cut, never trusted to be whole."""
+    try:
+        said = json.loads(entry["text"])
+    except (ValueError, RecursionError):
+        said = {}
+    said = said if isinstance(said, dict) else {}
+    child, tool, outcome, summary = (
+        str(said.get(field) or "")[:limit] for field, limit in _TOOL_FIELD_CHARS.items())
+    return {"role": "tool", "agent": entry["agent"], "child": child, "tool": tool, "outcome": outcome,
+            "text": summary, "ts": entry["ts"], "seq": entry["seq"], "epoch": entry["epoch"]}
 
 
 def _sign_fencing_payload(secret: str, payload: dict[str, Any]) -> str:
@@ -191,13 +213,38 @@ class RoomStore(JsonStore):
         }
         entry["digest"] = _compute_event_digest(str(room["id"]), entry)
         room["event_log"].append(entry)
-        if len(room["event_log"]) > _EVENT_LOG_CAP:
-            overflow = len(room["event_log"]) - _EVENT_LOG_CAP
-            dropped = room["event_log"][overflow - 1]
-            room["base_seq"] = int(dropped["seq"])
-            room["base_digest"] = str(dropped["digest"])
-            room["event_log"] = room["event_log"][overflow:]
+        self._trim(room)
         return dict(entry)
+
+    @staticmethod
+    def _trim(room: dict[str, Any]) -> None:
+        """What is said and what tools did are counted apart, so a turn with many tool calls
+        does not push the conversation out. The log is a chain: only its start can go."""
+        said = tools = 0
+        kept = []
+        for row in reversed(room["history"]):
+            if row.get("role") == "tool":
+                tools += 1
+                keep = tools <= _HISTORY_CAP
+            else:
+                said += 1
+                keep = said <= _HISTORY_CAP
+            if keep:
+                kept.append(row)
+        room["history"] = kept[::-1]
+        log = room["event_log"]
+        tools = sum(entry["kind"] == _TOOL_KIND for entry in log)
+        said, overflow = len(log) - tools, 0
+        while said > _EVENT_LOG_CAP or tools > _TOOL_LOG_CAP:
+            if log[overflow]["kind"] == _TOOL_KIND:
+                tools -= 1
+            else:
+                said -= 1
+            overflow += 1
+        if overflow:
+            room["base_seq"] = int(log[overflow - 1]["seq"])
+            room["base_digest"] = str(log[overflow - 1]["digest"])
+            room["event_log"] = log[overflow:]
 
     # ── CRUD ─────────────────────────────────────────────────────────────────
 
@@ -274,29 +321,32 @@ class RoomStore(JsonStore):
 
     # ── messages ─────────────────────────────────────────────────────────────
 
+    def _require_authority(self, room_id: str, room: dict[str, Any]) -> None:
+        self._ensure_authority_fields(room_id, room)
+        auth_role = room.get("authority_role", "owner")
+        if auth_role == "fenced":
+            fenced = room.get("fenced_by") or {}
+            raise RoomAuthorityError(
+                "room_fenced",
+                status=409,
+                detail=(
+                    f"room {room_id} is fenced by epoch {fenced.get('epoch')} "
+                    f"({fenced.get('host', 'remote-host')})"
+                ),
+            )
+        if auth_role != "owner":
+            raise RoomAuthorityError(
+                "room_not_authority",
+                status=409,
+                detail=f"room {room_id} has role={auth_role}; promote replica before writing",
+            )
+
     def add_message(self, room_id: str, role: str, text: str, agent: str = "") -> Optional[dict]:
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return None
-            self._ensure_authority_fields(room_id, room)
-            auth_role = room.get("authority_role", "owner")
-            if auth_role == "fenced":
-                fenced = room.get("fenced_by") or {}
-                raise RoomAuthorityError(
-                    "room_fenced",
-                    status=409,
-                    detail=(
-                        f"room {room_id} is fenced by epoch {fenced.get('epoch')} "
-                        f"({fenced.get('host', 'remote-host')})"
-                    ),
-                )
-            if auth_role != "owner":
-                raise RoomAuthorityError(
-                    "room_not_authority",
-                    status=409,
-                    detail=f"room {room_id} has role={auth_role}; promote replica before writing",
-                )
+            self._require_authority(room_id, room)
             now = time.time()
             entry = self._append_log_entry(
                 room,
@@ -315,9 +365,28 @@ class RoomStore(JsonStore):
                 "epoch": entry["epoch"],
             }
             room["history"].append(msg)
-            room["history"] = room["history"][-_HISTORY_CAP:]
+            self._trim(room)
             self._save()
             return dict(msg)
+
+    def add_tool_result(self, room_id: str, *, agent: str, child: str, tool: str, outcome: str,
+                        summary: str) -> Optional[dict]:
+        """Record one tool call an agent, or the child it started, completed in this room.
+        The caller has already taken credentials and arguments out of *summary*."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            self._require_authority(room_id, room)
+            said = {"child": child, "tool": tool, "outcome": outcome, "summary": summary}
+            entry = self._append_log_entry(
+                room, kind=_TOOL_KIND, role="tool", agent=agent,
+                text=json.dumps(said, sort_keys=True, ensure_ascii=False))
+            row = _tool_row(entry)
+            room["history"].append(row)
+            self._trim(room)
+            self._save()
+            return dict(row)
 
     def history(self, room_id: str, limit: int = 50) -> list[dict]:
         with self._lock:
@@ -562,6 +631,8 @@ class RoomStore(JsonStore):
                             "epoch": entry["epoch"],
                         }
                     )
+                elif entry["kind"] == _TOOL_KIND:
+                    room["history"].append(_tool_row(entry))
                 elif entry["kind"] == "authority_claimed":
                     room["lineage"].append(
                         {
@@ -574,14 +645,7 @@ class RoomStore(JsonStore):
                             "ts": entry["ts"],
                         }
                     )
-            if len(room["history"]) > _HISTORY_CAP:
-                room["history"] = room["history"][-_HISTORY_CAP:]
-            if len(room["event_log"]) > _EVENT_LOG_CAP:
-                overflow = len(room["event_log"]) - _EVENT_LOG_CAP
-                dropped = room["event_log"][overflow - 1]
-                room["base_seq"] = int(dropped["seq"])
-                room["base_digest"] = str(dropped["digest"])
-                room["event_log"] = room["event_log"][overflow:]
+            self._trim(room)
 
             target_epoch = max(highest_seen_epoch, page_epoch or highest_seen_epoch)
             if target_epoch > current_epoch and room["authority_role"] == "owner":

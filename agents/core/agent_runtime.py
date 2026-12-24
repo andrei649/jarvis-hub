@@ -43,6 +43,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
+from . import room_tool_log
 from .action_origin import current_action_origin
 from .context_compressor import window_for
 from .iteration_budget import IterationBudget
@@ -2062,6 +2063,7 @@ class AgentToolRuntime:
     ) -> list[tuple[dict[str, Any], str]]:
         capped = capped or {}
         for call in calls:
+            room_tool_log.asked(call.arguments if isinstance(call.arguments, dict) else [call.raw_arguments])
             await self._emit(
                 event_sink,
                 self._event(call, agent_id, "tool_requested", "requested"),
@@ -2282,7 +2284,7 @@ class AgentToolRuntime:
             # no tool, so there is nothing for ToolRPC, approval or the kernel to judge.
             await self._emit(event_sink, self._event(call, agent_id, "tool_started", "running"))
             result, content = self._prepare_result(lookup(call, disclosure), call.name, spent)
-            await self._emit_result(event_sink, call, agent_id, result)
+            await self._emit_result(event_sink, call, agent_id, result, result)
             return result, content
 
         # G17: the owner's tool.before hooks see the call first. They can only add a
@@ -2424,7 +2426,7 @@ class AgentToolRuntime:
         if images and spent is not None:
             spent.setdefault("attachments", {})[call.id] = images
         result, content = self._prepare_result(raw_result, call.name, spent)
-        await self._emit_result(event_sink, call, agent_id, result)
+        await self._emit_result(event_sink, call, agent_id, result, raw_result)
         return result, content
 
     async def _heartbeat(
@@ -2459,7 +2461,7 @@ class AgentToolRuntime:
     ) -> tuple[dict[str, Any], str]:
         result = {"ok": False, "reason": reason, "tool": call.name, **(extra or {})}
         prepared, content = self._prepare_result(result, call.name, spent)
-        await self._emit_result(event_sink, call, agent_id, prepared)
+        await self._emit_result(event_sink, call, agent_id, prepared, result)
         return prepared, content
 
     def _result_budget(self, window_tokens: int = 0, effective_window: int = 0) -> Budget | None:
@@ -2595,7 +2597,10 @@ class AgentToolRuntime:
         call: ToolCall,
         agent_id: str,
         result: dict[str, Any],
+        whole: Any,
     ) -> None:
+        """*result* is what the model reads; *whole* is the same answer before it was cut to
+        size, because a room's masks (D18) cannot see half a key."""
         failed = _is_failed_result(result)
         status = "ok" if not failed else _bounded_identity(_failure_reason(result))
         await self._emit(
@@ -2607,6 +2612,7 @@ class AgentToolRuntime:
                 status,
             ),
         )
+        await room_tool_log.note(call.name, whole, agent=agent_id, status=status)
 
     @staticmethod
     def _event(call: ToolCall, agent_id: str, event: str, status: str) -> dict[str, Any]:

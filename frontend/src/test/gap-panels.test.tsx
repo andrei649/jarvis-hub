@@ -190,6 +190,32 @@ describe('RoomsPanel (H10.20) — saved room history is visible', () => {
   });
 });
 
+describe('RoomsPanel (D18) — the tool calls a turn completed', () => {
+  it('names the agent, its child, the tool and the outcome, and keeps the question in sight', async () => {
+    const call = (over: any) => ({ role: 'tool', agent: 'friday', child: '', tool: 'booking_lookup', outcome: 'ok', text: '{"seats": 14}', ...over });
+    mockFetch({
+      '/api/rooms/room-1/history': {
+        history: [
+          { role: 'user', text: 'are we booked?', ts: 1 },
+          ...Array.from({ length: 9 }, () => call({})),
+          call({ child: 'sub-7', outcome: 'not_found', text: 'no booking for [argument]' }),
+          { role: 'assistant', agent: 'friday', text: 'One of them is.', ts: 2 },
+        ],
+      },
+      '/api/rooms': { rooms: [{ id: 'room-1', name: 'trip', agents: ['friday'] }] },
+    });
+    render(<RoomsPanel />);
+    fireEvent.click(await screen.findByText('trip'));
+
+    expect(await screen.findByText('One of them is.')).toBeTruthy();
+    expect(screen.getByText('are we booked?')).toBeTruthy();
+    expect(screen.getAllByText('{"seats": 14}')).toHaveLength(9);
+    const childs = screen.getByText('no booking for [argument]');
+    expect(childs.textContent).toBe('friday › sub-7 · booking_lookup no booking for [argument]');
+    expect(screen.getByText('not_found')).toBeTruthy();
+  });
+});
+
 describe('CapabilitiesPanel (H17.3) — grants can be issued and checked', () => {
   it('POSTs capability issue requests, lists the issued grant, and checks a token/capability pair', async () => {
     const fn = mockFetch({
