@@ -8,6 +8,10 @@ is inert and behavior is byte-identical to before.
 All offline: env vars via monkeypatch, filesystem via tmp_path.
 """
 
+import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -87,6 +91,7 @@ def test_ensure_user_home_scaffolds_once(monkeypatch, tmp_path):
     for sub in ("memory", "skills", "souls"):
         assert (home_dir / sub).is_dir()
     assert "your data" in (home_dir / "README.md").read_text(encoding="utf-8").lower()
+    assert "holds only `memory/`" in (home_dir / "README.md").read_text(encoding="utf-8")
     assert (home_dir / ".env").read_text(encoding="utf-8") == "EXAMPLE_KEY=\n"
 
     # Idempotent + never overwrites: owner edits survive a re-run.
@@ -224,3 +229,102 @@ def test_heartbeat_user_home_overlay_wins(monkeypatch, tmp_path):
     sched = HeartbeatScheduler(agents_dir=str(agents_dir))
     sched.load_all()
     assert "documents step" in str(sched._heartbeat_configs["baz"])
+
+
+# ── from the packaged app to a source checkout (docs/PACKAGING.md) ──
+
+_PNG = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082"
+
+#: What the packaged app does: first run, one saved artifact, one provider choice, one backup
+#: with `nerva backup`'s own command, and that backup restored into an empty source data folder.
+_PACKAGED = """
+import sys
+sys.frozen, sys._MEIPASS = True, sys.argv[1]
+from agents.core import paths
+home = paths.ensure_user_home()
+assert home == paths.Path.home() / "Documents" / "Nerva"
+with (home / ".env").open("a", encoding="utf-8") as env:
+    env.write("\\nDEEPINFRA_API_KEY=" + sys.argv[2] + "\\n")
+for name in ("skills/mine/SKILL.md", "souls/jarvis/SOUL.local.md"):
+    (home / name).parent.mkdir(parents=True)
+    (home / name).write_text("# mine", encoding="utf-8")
+from agents.core.env_provenance import load_hub_env
+load_hub_env()
+from agents.core import backup, settings_db
+from agents.core.artifact_store import BinaryArtifactStore
+BinaryArtifactStore().put(bytes.fromhex(sys.argv[3]))
+settings_db.put_category("llm", {"compatible_provider": "deepinfra"})
+assert backup._main(["create"]) == 0
+assert backup._main(["restore", backup.list_backups()[0]["name"], sys.argv[4]]) == 0
+"""
+
+#: What a source checkout reads, loading its configuration as serve.py does.
+_SOURCE = """
+import json, sys
+from pathlib import Path
+from agents.core import env_provenance
+env_provenance.REPO_ENV_FILE = Path(sys.argv[1])      # never the .env of the checkout under test
+env_provenance.load_hub_env()
+from agents.core import paths, settings_db
+from agents.core.artifact_store import BinaryArtifactStore
+from agents.core.env_config import env_str
+store = BinaryArtifactStore()
+found = [store.read(row["id"]) for row in store.all()]
+print(json.dumps({
+    "frozen": paths.is_frozen(),
+    "artifacts": [[meta["id"], data.hex()] for meta, data in found],
+    "provider": settings_db.get_value("llm", "compatible_provider"),
+    "key": env_str("DEEPINFRA_API_KEY", ""),
+    "personal": [bool(root and (root / name).is_file()) for root, name in (
+        (paths.user_skills_dir(), "mine/SKILL.md"), (paths.user_souls_dir(), "jarvis/SOUL.local.md"))]}))
+"""
+
+
+def _process(code: str, *args, home: Path, **extra: str) -> str:
+    """A separate Python process with only the environment named here."""
+    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), JARVIS_KEY_DIR=str(home / "keys"), JARVIS_TESTING="1",
+               PYTHONPATH=str(repo_root), PYTHONUTF8="1", **extra)
+    done = subprocess.run([sys.executable, "-c", code, *map(str, args)], cwd=home, env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=120, check=False)
+    assert done.returncode == 0, done.stderr[-3000:]
+    return done.stdout
+
+
+def test_a_copied_packaged_profile_opens_from_source_and_a_normal_backup_leaves_three_things_out(tmp_path):
+    key, no_env = "synthetic-deepinfra-key", tmp_path / "absent.env"
+    restored = tmp_path / "source-data"
+    _process(_PACKAGED, repo_root, key, _PNG, restored, home=tmp_path)
+    packaged = tmp_path / "Documents" / "Nerva"
+
+    # The whole folder, copied as PACKAGING.md says; the original is gone when source opens the copy.
+    copy = tmp_path / "copy"
+    shutil.copytree(packaged, copy)
+    [saved] = (packaged / "memory" / "artifacts").iterdir()
+    shutil.rmtree(packaged)
+
+    def read(repo_env=no_env, **environ: str) -> dict:
+        return json.loads(_process(_SOURCE, repo_env, home=tmp_path, **environ).splitlines()[-1])
+
+    opened = read(JARVIS_USER_HOME=str(copy))
+    assert opened == {"frozen": False, "artifacts": [[saved.stem, _PNG]], "provider": "deepinfra",
+                      "key": key, "personal": [True, True]}
+
+    # The trap the page names: a .env already in the checkout wins over the moved one.
+    own = tmp_path / "checkout.env"
+    own.write_text("DEEPINFRA_API_KEY=of-the-checkout\n", encoding="utf-8")
+    assert read(own, JARVIS_USER_HOME=str(copy)) == {**opened, "key": "of-the-checkout"}
+
+    # A normal backup holds the memory folder only: no key, no skills, no personas.
+    from_backup = read(JARVIS_HOME=str(restored))
+    assert from_backup == {**opened, "key": "", "personal": [False, False]}
+    names = {path.name for path in restored.rglob("*")}
+    assert "settings.db" in names and not names & {".env", "SKILL.md", "SOUL.local.md"}
+
+
+def test_the_packaging_page_describes_the_move_to_source():
+    page = (repo_root / "docs" / "PACKAGING.md").read_text(encoding="utf-8")
+    move = " ".join(page.split("## Switching to a source checkout", 1)[1].split("\n## ", 1)[0].split())
+    for said in ("JARVIS_USER_HOME", "Stop Nerva", "copy the whole folder", "`.env`", "`skills/`", "`souls/`",
+                 "wins over"):
+        assert said in move, said

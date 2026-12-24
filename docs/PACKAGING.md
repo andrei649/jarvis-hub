@@ -16,7 +16,7 @@ data** (yours, survives upgrades/uninstalls):
 | Folder | Contents | Lifecycle |
 |---|---|---|
 | install dir (e.g. `%LOCALAPPDATA%\Programs\Nerva`) | the executable + bundled read-only content: HUD assets, `agents.yaml`, SOUL/HEARTBEAT *templates*, bundled skills | replaced wholesale on upgrade; delete = uninstall |
-| **`~/Documents/Nerva`** (the *user data home*) | `README.md` · `.env` (secrets/config) · `memory/` (every runtime store: settings.db, checkpoints, audit, autonomy, embeddings) · `skills/` (user-installed/generated) · `souls/<id>/SOUL.local.md` + `HEARTBEAT.local.md` (personal persona overlays) | created on first run; **never** touched by install/upgrade/uninstall; backup = copy the folder |
+| **`~/Documents/Nerva`** (the *user data home*) | `README.md` · `.env` (secrets/config) · `memory/` (every runtime store: settings.db, checkpoints, audit, autonomy, embeddings) · `skills/` (user-installed/generated) · `souls/<id>/SOUL.local.md` + `HEARTBEAT.local.md` (personal persona overlays) | created on first run; **never** touched by install/upgrade/uninstall; backup = copy the folder (a backup made by Nerva holds `memory/` only) |
 
 Resolution lives in `agents/core/paths.py`:
 
@@ -73,6 +73,41 @@ is committed), so no Node toolchain is needed at package time.
 - **Upgrade:** rebuild, re-run the installer — it replaces the app folder; `Documents/Nerva` is untouched.
 - **Uninstall:** delete the install folder (+ shortcut). Your data stays in `Documents/Nerva`.
 - **Full reset:** stop Nerva, delete `Documents/Nerva/memory`.
+
+## Switching to a source checkout
+
+A source checkout can read the data folder of the packaged app, so the move is a copy. Use a
+checkout of the same version or a newer one, because a newer Nerva may have changed the databases.
+
+1. Stop Nerva, then copy the whole folder (`~/Documents/Nerva`). Keep the original until the copy works.
+   On another computer also copy `~/.config/jarvis` (or `JARVIS_KEY_DIR`). It holds keys that Nerva keeps
+   apart from the data: without them older backups may not open and the audit log's seal may not verify.
+2. Install the checkout as in [`INSTALL.md`](INSTALL.md), without starting it: `./install.sh --no-start`,
+   or answer no when `INSTALL.bat` asks.
+3. Start it with `JARVIS_USER_HOME` set to the copy:
+
+   ```bash
+   JARVIS_USER_HOME="$HOME/nerva-copy" ./start.sh
+   ```
+   ```bat
+   set "JARVIS_USER_HOME=C:\nerva-copy"
+   START.bat
+   ```
+4. Compare a conversation, a saved file, the model provider and one of your skills with the original.
+
+Two things on the source side win over the copy. A `.env` in the checkout wins over the copied one,
+variable by variable, so move the values you need and remove the rest. `JARVIS_HOME` or
+`JARVIS_MEMORY_DIR` in the environment replaces the copied `memory/`.
+
+**A backup made by Nerva is not enough for this move.** `nerva backup create` and the Backup panel save
+`memory/` only: conversations, saved files and settings, the choice of provider included. They leave out:
+
+- `.env`, with the provider keys. The restored Nerva names the provider but has no key for it.
+- `skills/`, the skills you installed or Nerva wrote.
+- `souls/`, your versions of the personas.
+
+If a backup is all you have, restore it into a new empty folder ([how](backup-rehearsal.md#rehearse-offline)),
+start the checkout with `JARVIS_HOME` set to that folder, and enter the keys again.
 
 ## Recovering a lost admin token
 

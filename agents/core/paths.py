@@ -68,8 +68,9 @@ upgraded at any time without losing anything.
 | `souls/<agent>/SOUL.local.md` | Your personalized agent personas (and `HEARTBEAT.local.md` schedules). These override the shipped templates. |
 | `souls/IDENTITY.local.md` | Your version of the behaviour contract every agent follows (reply length, no filler, honesty). Overrides the shipped one for all agents. |
 
-**Backup:** copy this whole folder. **Full reset:** stop Nerva and delete
-`memory/`. **Uninstall:** delete the app install directory; this folder is
+**Backup:** stop Nerva and copy this whole folder. The backup made inside Nerva
+holds only `memory/`: not `.env`, `skills/` or `souls/`. **Full reset:** stop
+Nerva and delete `memory/`. **Uninstall:** delete the app install directory; this folder is
 yours and is never touched by an uninstall.
 """
 
