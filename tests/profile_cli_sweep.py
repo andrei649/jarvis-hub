@@ -393,7 +393,8 @@ class Sweep:
         asked: list[str] = []
 
         def no_hub(request, timeout=None):
-            asked.append(request.full_url)
+            if request.full_url.partition("?")[0].rpartition("/")[2] != "healthz":      # is a hub there? asks it for nothing
+                asked.append(request.full_url)
             raise urllib.error.URLError("no hub")
 
         (self.work / "x").write_text("{}", encoding="utf-8")
