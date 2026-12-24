@@ -250,10 +250,11 @@ for name in ("skills/mine/SKILL.md", "souls/jarvis/SOUL.local.md"):
     (home / name).write_text("# mine", encoding="utf-8")
 from agents.core.env_provenance import load_hub_env
 load_hub_env()
-from agents.core import backup, settings_db
+from agents.core import backup, integration_keys, settings_db
 from agents.core.artifact_store import BinaryArtifactStore
 BinaryArtifactStore().put(bytes.fromhex(sys.argv[3]))
 settings_db.put_category("llm", {"compatible_provider": "deepinfra"})
+integration_keys.set_key("EXA_API_KEY", "typed-in-the-panel")
 assert backup._main(["create"]) == 0
 assert backup._main(["restore", backup.list_backups()[0]["name"], sys.argv[4]]) == 0
 """
@@ -265,16 +266,17 @@ from pathlib import Path
 from agents.core import env_provenance
 env_provenance.REPO_ENV_FILE = Path(sys.argv[1])      # never the .env of the checkout under test
 env_provenance.load_hub_env()
-from agents.core import paths, settings_db
+from agents.core import integration_keys, paths, settings_db
 from agents.core.artifact_store import BinaryArtifactStore
 from agents.core.env_config import env_str
+integration_keys.apply_stored()      # as the hub does at its start
 store = BinaryArtifactStore()
 found = [store.read(row["id"]) for row in store.all()]
 print(json.dumps({
     "frozen": paths.is_frozen(),
     "artifacts": [[meta["id"], data.hex()] for meta, data in found],
     "provider": settings_db.get_value("llm", "compatible_provider"),
-    "key": env_str("DEEPINFRA_API_KEY", ""),
+    "key": env_str("DEEPINFRA_API_KEY", ""), "panel_key": env_str("EXA_API_KEY", ""),
     "personal": [bool(root and (root / name).is_file()) for root, name in (
         (paths.user_skills_dir(), "mine/SKILL.md"), (paths.user_souls_dir(), "jarvis/SOUL.local.md"))]}))
 """
@@ -308,14 +310,16 @@ def test_a_copied_packaged_profile_opens_from_source_and_a_normal_backup_leaves_
 
     opened = read(JARVIS_USER_HOME=str(copy))
     assert opened == {"frozen": False, "artifacts": [[saved.stem, _PNG]], "provider": "deepinfra",
-                      "key": key, "personal": [True, True]}
+                      "key": key, "panel_key": "typed-in-the-panel", "personal": [True, True]}
 
     # The trap the page names: a .env already in the checkout wins over the moved one.
     own = tmp_path / "checkout.env"
-    own.write_text("DEEPINFRA_API_KEY=of-the-checkout\n", encoding="utf-8")
-    assert read(own, JARVIS_USER_HOME=str(copy)) == {**opened, "key": "of-the-checkout"}
+    for value in ("of-the-checkout", ""):          # an empty line, as in a copied .env.example, wins too
+        own.write_text(f"DEEPINFRA_API_KEY={value}\n", encoding="utf-8")
+        assert read(own, JARVIS_USER_HOME=str(copy)) == {**opened, "key": value}
 
-    # A normal backup holds the memory folder only: no key, no skills, no personas.
+    # A normal backup holds the memory folder only: no key from .env, no skills, no personas.
+    # A key saved in the Integrations panel lives in that folder, so it comes along.
     from_backup = read(JARVIS_HOME=str(restored))
     assert from_backup == {**opened, "key": "", "personal": [False, False]}
     names = {path.name for path in restored.rglob("*")}
@@ -326,5 +330,6 @@ def test_the_packaging_page_describes_the_move_to_source():
     page = (repo_root / "docs" / "PACKAGING.md").read_text(encoding="utf-8")
     move = " ".join(page.split("## Switching to a source checkout", 1)[1].split("\n## ", 1)[0].split())
     for said in ("JARVIS_USER_HOME", "Stop Nerva", "copy the whole folder", "`.env`", "`skills/`", "`souls/`",
-                 "wins over"):
+                 "wins over", "even when its line is empty", "`memory-profiles/`",
+                 "keys you saved in the Integrations panel", "`JARVIS_SECRET_KEY`"):
         assert said in move, said

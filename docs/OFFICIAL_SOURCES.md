@@ -57,5 +57,5 @@ No other support address is official. Never send keys or passwords to someone wh
 ## Report a security problem
 
 Do not open a public issue. Use the private form:
-<https://github.com/andrei649/jarvis-hub/security/advisories/new>. [`SECURITY.md`](../SECURITY.md) says what
-to include and when to expect an answer.
+<https://github.com/andrei649/jarvis-hub/security/advisories/new>, or email the maintainer at the address on
+the GitHub profile. [`SECURITY.md`](../SECURITY.md) says what to include and when to expect an answer.

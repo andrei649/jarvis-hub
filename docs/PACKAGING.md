@@ -96,18 +96,22 @@ checkout of the same version or a newer one, because a newer Nerva may have chan
 4. Compare a conversation, a saved file, the model provider and one of your skills with the original.
 
 Two things on the source side win over the copy. A `.env` in the checkout wins over the copied one,
-variable by variable, so move the values you need and remove the rest. `JARVIS_HOME` or
+variable by variable and even when its line is empty, as most lines of `.env.example` are, so move the
+values you need and remove the rest. `JARVIS_HOME` or
 `JARVIS_MEMORY_DIR` in the environment replaces the copied `memory/`.
 
 **A backup made by Nerva is not enough for this move.** `nerva backup create` and the Backup panel save
 `memory/` only: conversations, saved files and settings, the choice of provider included. They leave out:
 
-- `.env`, with the provider keys. The restored Nerva names the provider but has no key for it.
+- `.env`, with the provider keys you wrote there. The restored Nerva names the provider but has no key for
+  it. The keys you saved in the Integrations panel are in `memory/` and come along. If your `.env` sets
+  `JARVIS_SECRET_KEY`, they open only with that same value.
 - `skills/`, the skills you installed or Nerva wrote.
 - `souls/`, your versions of the personas.
+- `memory-profiles/`, your other profiles, when you made any. Each one has its own backups.
 
 If a backup is all you have, restore it into a new empty folder ([how](backup-rehearsal.md#rehearse-offline)),
-start the checkout with `JARVIS_HOME` set to that folder, and enter the keys again.
+start the checkout with `JARVIS_HOME` set to that folder, and enter the missing keys again.
 
 ## Recovering a lost admin token
 

@@ -61,6 +61,7 @@ def test_one_page_names_the_official_download_verify_support_and_security_places
     assert "SHA256SUMS" in sections["Verify a download"]
     assert f"<{REPOSITORY_URL}/issues>" in sections["Get help"]
     assert f"<{REPOSITORY_URL}/security/advisories/new>" in sections["Report a security problem"]
+    assert "address on the GitHub profile" in " ".join(sections["Report a security problem"].split())   # as SECURITY.md
     # No second home slips in: every web address on the page is in the one repository.
     raw = f"https://raw.githubusercontent.com/{REPOSITORY}/"
     for url in re.findall(r"https?://[^\s<>`)]+", page):
