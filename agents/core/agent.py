@@ -9,6 +9,7 @@ import os
 import time
 import unicodedata
 from functools import lru_cache
+from pathlib import Path
 from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
@@ -1819,17 +1820,34 @@ class Agent:
         if not checklist:
             return None
 
-        results = []
+        results, logged = [], []
         for item in checklist:
             try:
                 result = await self._execute_heartbeat_item(item, orchestrator)
                 results.append(f"[OK] {item}: {result}")
             except Exception as e:
                 results.append(f"[FAIL] {item}: {e}")
+            logged.append(f"[OK] {item}: not logged, it can hold private data"
+                          if self._optional_check(item) and results[-1].startswith("[OK]") else results[-1])
 
         summary = f"{self.name} heartbeat: " + "; ".join(results)
-        logger.info(summary)
+        logger.info("%s heartbeat: %s", self.name, "; ".join(logged))
         return summary
+
+    #: The checks an optional skill answers, by the words of the item: the skill's folder, the
+    #: command to run, and whether it asks a service outside this computer and the home network.
+    _OPTIONAL_CHECKS = (
+        (("calendar", "agenda"), "calendar", "today", True),
+        (("health",), "health", "summary", False),
+        (("email", "inbox", "triage"), "email_triage", "triage", True),
+    )
+
+    @classmethod
+    def _optional_check(cls, item: str) -> Optional[tuple[str, str, bool]]:
+        words = item.lower()
+        if any(word in words for word in ("brief", "morning", "weather", "news")):
+            return None                 # the shipped brief and weather skills answer these
+        return next((check[1:] for check in cls._OPTIONAL_CHECKS if any(word in words for word in check[0])), None)
 
     async def _execute_heartbeat_item(self, item: str, orchestrator=None) -> str:
         """Execute a single heartbeat checklist item, routing to the right skill."""
@@ -1844,14 +1862,16 @@ class Agent:
         if "news" in item_lower:
             return await self._run_skill(orchestrator, "brief", "")
 
-        if "calendar" in item_lower or "agenda" in item_lower:
-            return await self._run_skill(orchestrator, "calendar", "today")
+        check = self._optional_check(item)
+        if check:
+            # Read at each run, as in _strict_local_contributors.
+            from .llm.hybrid_router import LOCAL_ONLY_AGENTS
 
-        if "health" in item_lower:
-            return await self._run_skill(orchestrator, "health", "summary")
-
-        if "email" in item_lower or "inbox" in item_lower or "triage" in item_lower:
-            return await self._run_skill(orchestrator, "email_triage", "triage")
+            skill_name, command, leaves = check
+            if leaves and self.id in LOCAL_ONLY_AGENTS:
+                return (f"not run: {self.name} works only on this computer and this check asks Google; "
+                        "put it on another agent's list")
+            return await self._run_skill(orchestrator, skill_name, command=command)
 
         if "system" in item_lower or "status" in item_lower:
             return await self._run_skill(orchestrator, "system_status", "")
@@ -1861,15 +1881,27 @@ class Agent:
 
         return f"checklist item executed: {item}"
 
-    async def _run_skill(self, orchestrator, skill_name: str, args: str = "") -> str:
-        """Execute a skill via the orchestrator's skill loader."""
+    @staticmethod
+    def _optional_skill(skills, folder: str):
+        """An installed optional skill by its folder: the registry holds it under the title of
+        its SKILL.md ("Email Triage"), which the owner's copy may word differently."""
+        found = skills.get_skill(folder)
+        registered = getattr(skills, "skills", None)
+        if found or not isinstance(registered, dict):
+            return found
+        return next((skill for skill in registered.values() if Path(skill.path).name == folder), None)
+
+    async def _run_skill(self, orchestrator, skill_name: str, args: str = "", *, command: str = "") -> str:
+        """Execute a skill via the orchestrator's skill loader: the *command* of an optional
+        skill, or the one a shipped skill names after itself."""
         if not orchestrator:
             return f"skill {skill_name} not available (no orchestrator)"
 
         try:
-            skill = orchestrator.skills.get_skill(skill_name)
+            skill = (self._optional_skill(orchestrator.skills, skill_name) if command
+                     else orchestrator.skills.get_skill(skill_name))
             if skill:
-                return await skill.execute(skill_name, args, {})
+                return await skill.execute(command or skill_name, args, {})
             return f"skill {skill_name} not found"
         except Exception as e:
             logger.error(f"Heartbeat skill {skill_name} failed: {e}")

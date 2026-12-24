@@ -481,7 +481,7 @@ To undo: press **disconnect** beside Gmail, which ends both services and asks Go
 
 Record: date, revision, Testing or Production, and yes or no for each answer. No mail text, tokens or client secret.
 
-Unblocks: the Google row and the mail and calendar answers in chat. The checks that Nerva runs by itself and the optional calendar skill still wait for an agent.
+Unblocks: the Google row and the mail and calendar answers in chat. The optional calendar and email triage skills use the same sign-in, and so do the calendar and inbox lines of an agent's heartbeat once those skills are installed and approved (an older installed copy of the calendar skill has to be updated first). The other checks that Nerva runs by itself still wait for an agent.
 
 **These wait for a repository fix, or for a step that waits for one.**
 

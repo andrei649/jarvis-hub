@@ -5,7 +5,9 @@ Converted from the HTTP-router stub to the loader pattern (optional-skills/calen
 
 import importlib.util
 import sys
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -30,9 +32,11 @@ def skill():
 class _FakeCal:
     access_token = "tok"
 
-    async def get_today_events(self):
-        return [{"start": "10:00", "summary": "Standup"},
-                {"start": "14:00", "summary": "Review"}]
+    # In the shape the real plugin answers with ("ts" and "title").
+    async def list_events(self, max_results=10, days_ahead=1):
+        today = datetime.now(ZoneInfo("Europe/Bucharest")).date().isoformat()
+        return [{"ts": f"{today}T10:00:00+02:00", "title": "Standup"},
+                {"ts": f"{today}", "title": "Review"}]
 
     # Mirror the real GoogleCalendarPlugin.create_event signature (summary/start_dt/
     # end_dt) so the skill's call contract is actually exercised (CodeQL #248).
@@ -57,7 +61,7 @@ async def test_missing_token_graceful(skill, monkeypatch):
         access_token = ""
     monkeypatch.setattr(skill, "_plugin", _NoTok())
     msg = await skill.today()
-    assert "credentials" in msg.lower()
+    assert "nu e conectat" in msg and "Integrations" in msg
 
 
 async def test_add_event_bad_input(skill, monkeypatch):
@@ -68,7 +72,7 @@ async def test_add_event_bad_input(skill, monkeypatch):
 async def test_today_empty(skill, monkeypatch):
     class _Empty:
         access_token = "tok"
-        async def get_today_events(self):
+        async def list_events(self, max_results=10, days_ahead=1):
             return []
     monkeypatch.setattr(skill, "_plugin", _Empty())
     assert "Nimic" in await skill.today()

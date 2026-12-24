@@ -561,7 +561,8 @@ class HeartbeatScheduler:
         try:
             result = await orchestrator.run_heartbeat(agent_id)
             if result:
-                logger.info(f"Heartbeat {agent_id}: {result[:100]}")
+                # What it read can be the owner's mail or calendar: the agent logs what may be logged.
+                logger.info("Heartbeat %s: finished (%d characters)", agent_id, len(result))
         except Exception as e:
             logger.error(f"Heartbeat failed for {agent_id}: {e}")
             return {"_scheduler_status": "failed"}
