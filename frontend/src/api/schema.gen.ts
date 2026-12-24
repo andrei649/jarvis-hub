@@ -8952,6 +8952,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kanban/tasks/{task_id}/diagnostic-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Press Diagnostic Action
+         * @description Do what one button of a warning says, if the card is still as the owner saw it.
+         */
+        post: operations["press_diagnostic_action_api_kanban_tasks__task_id__diagnostic_action_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kanban/tasks/{task_id}/specify": {
         parameters: {
             query?: never;
@@ -24438,6 +24458,21 @@ export interface components {
             room: string;
             /** Supports */
             supports?: string[];
+        };
+        /** DiagnosticActionBody */
+        DiagnosticActionBody: {
+            /** Diagnostic */
+            diagnostic: string;
+            /** Action */
+            action: string;
+            /** State */
+            state: string;
+            /** Profile */
+            profile?: string | null;
+            /** Text */
+            text?: string | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** DigestRunBody */
         DigestRunBody: {
@@ -43495,6 +43530,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ReassignBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    press_diagnostic_action_api_kanban_tasks__task_id__diagnostic_action_post: {
+        parameters: {
+            query?: {
+                board?: string | null;
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticActionBody"];
             };
         };
         responses: {

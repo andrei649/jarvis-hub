@@ -1618,7 +1618,13 @@ async def _press_dispatch(slug: str, task_id: str) -> str:
         raise _error(409, "The board is being looked after right now. Try again in a moment.")
     mine = next((row for row in answer["queued"] if row["task_id"] == task_id), None)
     if mine is None:
-        raise _error(409, "This card was not asked for: there was no free place, or it was started too recently.")
+        def why():
+            with _conn(slug) as (_slug, conn):
+                task = kb.get_task(conn, task_id)
+                return task and diagnostic_actions.Board(conn, get_orch(), slug).not_proposed(task)
+
+        raise _error(409, "This card was not asked for. "
+                          + (await asyncio.to_thread(why) or "Refresh it and look again."))
     others = len(answer["queued"]) - 1
     return (f"It waits for your approval: item {mine['queue_id']} in the approval queue."
             + (f" So do {others} more of this board." if others else ""))

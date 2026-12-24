@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import shlex
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Iterable
 
 from . import dispatch_store
@@ -30,6 +31,16 @@ THRESHOLDS = {
 _QUIET = ("heartbeat", "commented")
 #: Commands that are a tab of the card's page.
 _TABS = {"runs": "runs", "show": "activity"}
+#: Why a card is not started again yet (``check_respawn_guard``), and what to do about it.
+_HELD = {
+    "infrastructure_cooldown": "This computer could not start its worker a moment ago. Try again in a few minutes.",
+    "rate_limit_cooldown": "The model's provider refused its last attempt for now. Try again in a few minutes.",
+    "blocker_auth": ("Its last attempt was refused over a limit or a sign-in. Put that right, then block and "
+                     "unblock the card, or give it to another agent."),
+    "recent_success": "An attempt finished it less than an hour ago. To run it again now, block and unblock it.",
+    "active_pr": ("A comment of the last day links a pull request, so its work is not started a second time. "
+                  "Give the card to the agent that goes on with it."),
+}
 _RUN = frozenset({"reclaim", "reassign", "unblock", "to_todo", "correct"})
 MAX_TEXT = 64_000
 
@@ -78,6 +89,7 @@ class Board:
         coordinator = getattr(orch, "_autonomy", None)
         self.controller = coordinator.kanban_dispatcher() if coordinator is not None else None
         self._preview: dict | None = None
+        self._taken: Counter | None = None
 
     def agents(self) -> list[str]:
         return sorted(name for name in getattr(self.orch, "agents", None) or {} if isinstance(name, str) and name)
@@ -106,15 +118,37 @@ class Board:
         if waiting is not None:
             return waiting
         reason = next((row["reason"] for row in preview["skipped"] if row["id"] == task.id), None)
+        if reason in {None, "agent_cap_reached", "capacity_limit"}:
+            return self.no_place(task.assignee) or (
+                None if reason is None else
+                "Other ready cards of this board come first, and there is no place for all of them now.")
         return {
-            None: None,
             BOARD_PAUSED: "This board is paused.",
             "unassigned": "Nobody has this card. Give it to an agent first.",
             "unknown_profile": f"There is no agent named {task.assignee}. Give the card to another one.",
             "claimed": "A worker already has this card.",
-            "agent_cap_reached": f"There is no free place for {task.assignee} now: it works on as many cards as its limit allows.",
-            "capacity_limit": "There is no free place for another card now.",
+            **_HELD,
         }.get(reason, "This card cannot be started now.")
+
+    def no_place(self, agent: str) -> str | None:
+        """Which limit is used up, counted like the dispatch does: what runs, and what is asked for on
+        every board that is not paused."""
+        if self._taken is None:
+            asked = [q for q in self.orch.autonomy_queue.active_kind_tasks(self.controller.KIND)
+                     if q.status == "running" or not self.controller.held(q)]
+            here = {q.payload.get("task_id") for q in asked if q.payload.get("board") == self.board}
+            self._taken = Counter(q.agent for q in asked)
+            self._taken.update(t.assignee for t in kb.list_tasks(self.conn, status="running") if t.id not in here)
+        most, each = self._preview["max_workers"], self._preview["max_workers_per_agent"]
+        if not each:
+            return ("There is no place for any card: llm.kanban_max_workers or llm.kanban_max_workers_per_agent "
+                    "is 0.")
+        for who, limit, taken, key in ((agent, each, self._taken[agent], "llm.kanban_max_workers_per_agent"),
+                                       ("Nerva", most, self._taken.total(), "llm.kanban_max_workers")):
+            if taken >= limit:
+                return (f"There is no free place now: {who} takes {limit} at a time ({key}), and {taken} already "
+                        "run or wait for your approval or their turn.")
+        return None
 
     def proposal(self, task_id: str) -> str | None:
         """What the approval queue already holds for this card."""

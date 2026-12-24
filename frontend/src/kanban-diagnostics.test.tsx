@@ -99,6 +99,12 @@ describe('the buttons of a warning', () => {
     expect(screen.getByText(/can be released in 30 minutes/)).toBeTruthy();
   });
 
+  it('takes no longer reason for the worker than the hub does, so that it never refuses another press', async () => {
+    open();
+    await button('Let it try again');
+    expect((screen.getByLabelText('Worker action reason') as HTMLInputElement).maxLength).toBe(500);
+  });
+
   it('opens the part of the card that a button names, without a write', async () => {
     open();
     fireEvent.click(await button('Answer with a comment'));

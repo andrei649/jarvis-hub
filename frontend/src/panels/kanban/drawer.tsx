@@ -614,7 +614,7 @@ function TaskDetails({
         </Section>
         <Section title={k.ui.taskMetadata}><div>{k.metaCreatedBy}: {task.created_by || 'unknown'}</div><div>{k.metaCreated}: {ago(task.created_at)}</div>{task.worker_pid && <div>{k.metaWorkerPid}: {task.worker_pid}</div>}</Section>
         <Section title={k.ui.workerControls}>
-          <input aria-label="Worker action reason" value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder={k.ui.reasonOptional} />
+          <input aria-label="Worker action reason" maxLength={500} value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder={k.ui.reasonOptional} />
           <div className="kb-inline-actions">
             {activeRun && <button type="button" disabled={busy} onClick={recover}>{k.ui.recoverInterruptedRun}</button>}
             <button type="button" disabled={busy} onClick={() => submitReassign(reassignTarget)}>{reassignTarget === (task.assignee || '') ? k.ui.reassign : reassignTarget ? `Retry assigning to ${reassignTarget}` : 'Retry unassigning'}</button>

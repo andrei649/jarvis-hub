@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from agents.core import settings_db
+from agents.core.autonomy.queue import TaskStatus
 from agents.core.kanban import dashboard_api
 from agents.core.kanban.context import KanbanContext, kanban_scope
 from agents.core.kanban.upstream import kanban_db as kb
@@ -459,3 +460,64 @@ async def test_attempts_that_crashed_on_an_imported_board_have_their_buttons_too
     assert {(a["does"], a.get("tab")) for a in trouble["actions"]} == {("open", "runs"), ("run", None)}
     assert (await page.press(tid, trouble, "reassign", profile="reviewer")).status_code == 200
     assert page.card(tid)["assignee"] == "reviewer"
+
+
+async def test_a_start_that_has_to_wait_names_what_it_waits_for(page):
+    """One agent takes one card at a time, on all boards together, and a card may wait for its own reasons."""
+    first, second = create(page.controller, title="first"), create(page.controller, title="second")
+    for tid in (first, second):
+        page.age(tid, 7200)
+
+    async def start(tid):
+        return offered((await page.troubles(tid))["stranded_in_ready"])["cli_hint"]
+
+    assert (await start(first))["enabled"]
+    waits = (await start(second))["disabled_reason"]
+    assert "come first" in waits and "works on" not in waits, "nobody is at work here"
+    assert (await page.press(first, (await page.troubles(first))["stranded_in_ready"], "cli_hint")).status_code == 200
+    waits = (await start(second))["disabled_reason"]
+    assert "jarvis" in waits and "approval" in waits and "come first" not in waits
+
+    with kanban_scope(KanbanContext(page.controller.home, "owner", can_mutate=True)):
+        kb.create_board("attic")
+    far = page.write(lambda conn: kb.create_task(conn, title="far", assignee="jarvis"), board="attic")
+    page.age(far, 7200, board="attic")
+    elsewhere = offered((await page.troubles(far, "attic"))["stranded_in_ready"])["cli_hint"]
+    assert elsewhere["enabled"] is False and "jarvis" in elsewhere["disabled_reason"], "the place is taken on the other board"
+
+
+async def test_a_card_held_for_its_own_reason_says_so_and_lets_the_next_one_start(page):
+    held, following = create(page.controller, title="held"), create(page.controller, title="next")
+    page.write(lambda conn: kb.add_comment(conn, held, "owner", "see https://github.com/acme/app/pull/7"))
+    for tid in (held, following):
+        page.age(tid, 7200)
+    page.rows("UPDATE task_comments SET created_at = created_at - 60 WHERE task_id = ? RETURNING id", held)
+    trouble = (await page.troubles(held))["stranded_in_ready"]
+    action = offered(trouble)["cli_hint"]
+    assert action["enabled"] is False and "pull request" in action["disabled_reason"], action
+    pressed = await page.press(following, (await page.troubles(following))["stranded_in_ready"], "cli_hint")
+    assert pressed.status_code == 200, "the held card does not take its place"
+    page.queue.transition(page.queue.list()[0].id, TaskStatus.REJECTED, decided_by="owner", decision="reject")
+    # The way out that the reason names works.
+    assert (await page.press(held, trouble, "reassign", profile="reviewer")).status_code == 200
+    assert held in {row["task_id"] for row in await page.propose()}
+
+
+async def test_a_start_that_was_not_asked_for_after_all_says_why(page, monkeypatch):
+    tid = create(page.controller, title="waits")
+    page.age(tid, 7200)
+    trouble = (await page.troubles(tid))["stranded_in_ready"]
+    other = create(page.controller, title="urgent", priority=9)
+    refused = await page.press(tid, trouble, "cli_hint")
+    assert refused.status_code == 409 and "come first" in refused.json()["detail"], refused.text
+    page.rows("UPDATE tasks SET status = 'blocked' WHERE id = ? RETURNING id", other)
+    assert offered((await page.troubles(tid))["stranded_in_ready"])["cli_hint"]["enabled"]
+    real = page.controller.request
+
+    async def overtaken(*args, **options):                      # the other card gets the place in between
+        page.rows("UPDATE tasks SET status = 'ready' WHERE id = ? RETURNING id", other)
+        return await real(*args, **options)
+
+    monkeypatch.setattr(page.controller, "request", overtaken)
+    refused = await page.press(tid, trouble, "cli_hint")
+    assert refused.status_code == 409 and "jarvis takes 1 at a time" in refused.json()["detail"], refused.text

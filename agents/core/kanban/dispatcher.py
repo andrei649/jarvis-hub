@@ -247,6 +247,10 @@ def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
         if task.claim_lock is not None:
             skipped.append({**entry, "reason": "claimed"})
             continue
+        guard = kbd.check_respawn_guard(conn, task.id, lane=task.status)
+        if guard is not None:                         # as in the dispatch: it takes no place
+            skipped.append({**entry, "reason": guard})
+            continue
         if counts[task.assignee] >= agent_cap:
             skipped.append({**entry, "reason": "agent_cap_reached"})
             continue

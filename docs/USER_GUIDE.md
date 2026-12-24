@@ -613,7 +613,7 @@ diagnostics** above the board lists all of them. Each warning has its buttons, t
   to another agent.
 - *It is ready and nobody started it*: ask to start the ready cards of the board. You still approve each start. If it
   cannot be asked for, the button is off and says why: the board is paused, dispatch is off, there is no free
-  place or no agent of that name, or the start already waits for your approval.
+  place or no agent of that name, other cards come first, or the start already waits for your approval.
 - *It waits for a review and holds up the cards after it*: say what was done and complete it, or unlink the two
   cards. *It runs before a card it depends on is done*: unlink them.
 - *Its summary names a card that does not exist*: correct the summary.
