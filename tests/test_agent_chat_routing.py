@@ -58,7 +58,7 @@ def test_chat_routing_projects_live_policy_and_cloud_only_floor(monkeypatch):
     }
     assert all(set(row) == {
         "id", "name", "tier", "role", "status", "enabled", "has_heartbeat", "model", "chat_routing",
-        "readiness",
+        "readiness", "path", "description", "skill_count", "picture",
     } for row in rows)
 
 

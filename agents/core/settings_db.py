@@ -1721,6 +1721,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("memory", "provider_consent"): "where the owner's texts may be sent: it moves only by a settings write",
     ("channels", "directory"): "where Nerva's own messages go: it moves only by a settings write",
     ("llm", "default_model"): _MODEL_CHOICE,
+    ("llm", "howard_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
     ("llm", "auxiliary_routes"): _MODEL_CHOICE,
     ("llm", "local_fallbacks"): _MODEL_CHOICE,

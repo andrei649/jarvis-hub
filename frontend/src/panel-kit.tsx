@@ -16,6 +16,7 @@
    counts as a real caller exactly like an inline one. */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiGet, apiPost } from './api/client';
+import { repeats } from './api/repeats';
 
 /** One GET, reloadable. An answer is shown unless a newer one already is: a slow
     answer to an earlier read never overwrites a newer one (H153 review: a stale "on"),
@@ -221,37 +222,6 @@ export function refusalReason(err: any, fallback = ''): string {
   }
   if (fallback) return fallback;
   return err && err.status ? String(err.status) : 'error';
-}
-
-/** *secret* as it stands and as a refusal could carry it: JSON-escaped, URL-encoded, hex, and
-    base64 at each of the three places it can start inside a longer encoded text. */
-function writtenAs(secret: string): string[] {
-  const json = JSON.stringify(secret).slice(1, -1);
-  const out = [secret, json, json.replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))];
-  try { out.push(encodeURIComponent(secret)); } catch { /* half a character: it has no URL form */ }
-  const bytes = Array.from(new TextEncoder().encode(secret));
-  const encoded = [bytes.map((b) => b.toString(16).padStart(2, '0')).join('')];
-  const raw = bytes.map((b) => String.fromCharCode(b)).join('');
-  for (const pad of [0, 1, 2]) encoded.push(btoa('\0'.repeat(pad) + raw).slice(pad && pad + 1).replace(/=+$/, ''));
-  // An encoding of one or two characters would match any sentence.
-  return [...out, ...encoded.filter((e) => e.length >= 4)];
-}
-
-/** True when *text* repeats a piece of *secret*: six characters in a row, or all of a shorter
-    one, in any letter case and in any form `writtenAs` lists. A copy in another form (reversed,
-    hashed) is not recognised; the hub's secret route answers with fixed texts and sends none. */
-function repeats(text: string, secret: string): boolean {
-  if (!secret) return false;
-  const said = text.toLowerCase();
-  const plain = said.replace(/-/g, '+').replace(/_/g, '/');      // base64 in its URL alphabet
-  return writtenAs(secret).some((form) => {
-    const shape = form.toLowerCase();
-    const n = Math.min(6, shape.length);
-    for (let i = 0; i + n <= said.length; i++) {
-      if (shape.includes(said.slice(i, i + n)) || shape.includes(plain.slice(i, i + n))) return true;
-    }
-    return false;
-  });
 }
 
 /** The sentence a form shows when its request did not go through: what was not done, the hub's

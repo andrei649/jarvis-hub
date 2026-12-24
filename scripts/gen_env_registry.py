@@ -1066,9 +1066,9 @@ def _applies(name: str, area, live: dict[str, str]) -> dict:
     """What *name* applies to, as the registry stores it: the area's words, with the restart
     measured from the variables Nerva's own editor applies to a running hub and the place
     from the ones the hub reads before it opens a file."""
-    from agents.core import env_provenance
+    from agents.core import env_alias, env_provenance
 
-    canonical = "JARVIS_" + name[len("NERVA_"):] if name.startswith("NERVA_") else name
+    canonical = env_alias.canonical(name)
     effect, set_in = area.effect, area.set_in
     if set_in == "env" and canonical in env_provenance.SPLIT_NOTES:
         set_in = "process" if env_provenance.SPLIT_NOTES[canonical] == env_provenance._BY_THE_STARTER else "split"

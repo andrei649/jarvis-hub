@@ -76,7 +76,7 @@ SILENT = {
         /memory/stats /api/cognition /api/cognition/stream /api/cognition/ensemble /api/cognition/honesty
         /api/cognition/learning /api/cognition/memory /api/cognition/personality /api/cognition/status""",
     "what is installed, offered or switched on, and names of things everybody uses": """/agents /api/agents
-        /api/agents/{agent_id}/soul /api/agent-templates /api/ambient/monitors /api/autonomy/escalation/targets
+        /api/agents/{agent_id}/soul /api/agents/{agent_id}/picture /api/agent-templates /api/ambient/monitors /api/autonomy/escalation/targets
         /api/browser/status /api/capabilities /api/context-refs /api/desktop/allowlist /api/integrations/social
         /api/integrations/writeback /api/llm/roles /api/local-docs /api/mcp/server /api/media /api/media/devices
         /api/media/session /api/nodes /api/satellites /api/oauth/status /api/oauth/auth-url /api/oauth/callback

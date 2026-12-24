@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A refused change that repeats the key or password it was sent no longer leaves that text in the console's list of failed changes. The list still names the change and its status.
 - A guide for writing skills ([docs/SKILL_AUTHORING.md](docs/SKILL_AUTHORING.md), also in the app) whose every example is run by a test. Before a skill package is installed, the page says what it may do or needs, and what an update asks for that the installed version did not; a ZIP is read before it can be installed. A skill with code of its own that nobody approved now waits in Pending Skills instead of being left out without a word.
 - A scheduled job no longer takes what a web page told it yesterday as your instruction today: its own earlier result is as trusted as the run that wrote it. A digest keeps its daily search, in the words of your instruction.
 - A daily reminder is sent once in the night the clock goes back, and once in the night it goes forward. A schedule for every hour follows real time.

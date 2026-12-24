@@ -838,7 +838,7 @@ async def test_facts_imported_on_the_command_line_are_queued_and_reach_no_store(
     waiting = nerva_import.PendingMemoryStore(graph_hub.tmp / "imports" / "imports.db")
     assert waiting.enqueue(fact) and [row["status"] for row in waiting.list()] == [nerva_import.PENDING]
     readers = [file.relative_to(repo_root).as_posix() for file in (repo_root / "agents").rglob("*.py")
-               if "PendingMemoryStore(" in file.read_text(encoding="utf-8")]
+               if re.search(r"^[^#\n]*PendingMemoryStore\b", file.read_text(encoding="utf-8"), re.M)]
     assert sorted(readers) == ["agents/cli/import_cmd.py", "agents/core/learning/imported_memory.py"]
     (record,) = _pending(graph_hub)
     assert record["reason"] == "imported_memory" and record["status"] == "pending"

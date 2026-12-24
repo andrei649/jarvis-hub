@@ -136,7 +136,7 @@ def test_the_hub_installs_these_lists_and_they_cover_what_the_console_sends():
         if ".test." not in path.name and "gen" not in path.name:
             text = path.read_text(encoding="utf-8")
             sent |= {name.lower() for name in re.findall(r"['\"](X-[A-Za-z-]+)['\"]", text)}
-            read |= {name.lower() for name in re.findall(r"headers\.get\(['\"]([A-Za-z-]+)['\"]\)", text)}
+            read |= {name.lower() for name in re.findall(r"headers(?:\?)?\.get(?:\?\.)?\(['\"]([A-Za-z-]+)['\"]\)", text)}
     sent -= read        # the hub's own answer headers, in whichever file they are named again
     assert {"x-admin-token", "x-user-token", "x-nerva-turn-id"} <= sent, "the scan works"
     assert sent <= {name.lower() for name in CORS_HEADERS}, sent - {name.lower() for name in CORS_HEADERS}

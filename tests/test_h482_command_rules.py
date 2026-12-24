@@ -18,7 +18,7 @@ import urllib.parse
 import pytest
 from fastapi.testclient import TestClient
 
-from agents.core import settings_db
+from agents.core import checkpoint, settings_db
 from agents.core.action_origin import bind_action_origin, reset_action_origin
 from agents.core.approval_outcomes import (
     bind_approval_turn,
@@ -162,6 +162,7 @@ def booted(tmp_path_factory):
         }.items():
             patch.setenv(name, value)
         patch.setattr(settings_db, "DB_PATH", home / "settings.db")
+        patch.setattr(checkpoint, "CHECKPOINT_DIR", home / "checkpoints")     # else shared by a whole test run
         settings_db.init_db(force=True)
         settings_db.put_category("llm", {"tool_loop_enabled": True})
         settings_db.put_category("memory", {"session_titles": False})

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from agents.core import session_checkouts, settings_db
+from agents.core import checkpoint, session_checkouts, settings_db
 from agents.core.checkpoint import CheckpointManager
 from agents.core.memory import session_index
 from tests.test_h066_chat_edit_permission import Model
@@ -104,6 +104,7 @@ def hub(tmp_path_factory):
         }.items():
             patch.setenv(name, value)
         patch.setattr(settings_db, "DB_PATH", home / "settings.db")
+        patch.setattr(checkpoint, "CHECKPOINT_DIR", home / "checkpoints")     # else shared by a whole test run
         settings_db.init_db(force=True)
         settings_db.put_category("llm", {"tool_loop_enabled": True, "project_dir": str(root / "app")})
         settings_db.put_category("autonomy", {"subagent_worktrees": True})

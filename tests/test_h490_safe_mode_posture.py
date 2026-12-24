@@ -194,7 +194,7 @@ _NUMBERS_NOT_FORCED = {
     # the shipped default is already the loosest value (0 = no cap)
     "llm.daily_cost_cap_usd",
     # sizes, routing thresholds and timeouts of a model call
-    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.hybrid_local_max",
+    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.min_context_tokens", "llm.hybrid_local_max",
     "llm.hybrid_flash_max", "agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds",
     # how long a reply goes on after its page is gone: the page's own Stop still ends it
     "channels.web_detached_seconds",

@@ -74,6 +74,8 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 async def rig(hub, monkeypatch):  # noqa: F811
     """The hub with a local Ollama, Howard, and a cloud key that must not matter."""
+    for name in ("JARVIS_DEEP_MODEL", "JARVIS_ROLE_DEEP_MODEL"):    # a deep model would answer for Frigga
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("JARVIS_LM_STUDIO_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("JARVIS_OLLAMA_URL", "")
     server = Ollama("qwen3:8b", "gemma3:12b", "phi4:14b")

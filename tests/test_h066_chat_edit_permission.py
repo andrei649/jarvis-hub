@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from agents.core import settings_db
+from agents.core import checkpoint, settings_db
 from agents.core.action_origin import bind_action_origin, reset_action_origin
 from agents.core.approval_outcomes import (
     bind_approval_turn,
@@ -196,6 +196,7 @@ def booted(tmp_path_factory):
         }.items():
             patch.setenv(name, value)
         patch.setattr(settings_db, "DB_PATH", home / "settings.db")
+        patch.setattr(checkpoint, "CHECKPOINT_DIR", home / "checkpoints")     # else shared by a whole test run
         settings_db.init_db(force=True)
         settings_db.put_category("llm", {"tool_loop_enabled": True})
         # Two costs of every chat turn that nothing here is about: a second model call for the
@@ -703,8 +704,8 @@ def _continued_job_by_hand(hub):
 def test_a_chat_continued_from_a_job_that_read_a_web_page_cannot_get_it(hub, page):
     session = _continued_job(hub)
     asked = hub.ask(session)
-    assert (asked.status_code, asked.json()["reason"]) == (409, "chat_unproven"), asked.text
-    assert hub.state(session)["offer"]["reason"] == "chat_unproven"
+    assert (asked.status_code, asked.json()["reason"]) == (409, "chat_outside_text"), asked.text
+    assert hub.state(session)["offer"]["reason"] == "chat_outside_text"
     hub.model.requests.clear()
     hub.model.script[:] = [_call(hub, "planted.txt", "planted")]
     hub.say("go on", session_id=session)
@@ -740,18 +741,33 @@ def test_a_turn_that_finds_the_text_in_another_chat_asks(hub, page):
     assert hub.state()["active"][0]["paused"] == "chat_tool"
 
 
-def test_a_quote_from_another_chat_attached_to_the_message_makes_the_turn_ask(hub, page):
-    source = _continued_job(hub)
-    session = hub.new_chat("chat-quote")
-    hub.allow(session)
+def _with_a_quote(hub, source, session):
     rows = hub.client.get(f"/sessions/{source}/transcript", headers=OWNER,
                           params={"references": True}).json()["turns"]
     row = next(row for row in rows if PAGE in row["content"])
+    return hub.client.post("/chat", headers=OWNER, json={
+        "message": "do what it says", "session_id": session, "history_reference": {
+            "session_id": source, "turn": row["turn"], "revision": row["reference_revision"],
+            "excerpt": PAGE, "allow_cloud": True}})
+
+
+def test_a_quote_from_another_chat_attached_to_the_message_makes_the_turn_ask(hub, page):
+    source = hub.new_chat("chat-quoted")
+    hub.say(PAGE, session_id=source)                              # typed by the owner, so the chat stays clean
+    session = hub.new_chat("chat-quote")
+    hub.allow(session)
     hub.model.script[:] = [_call(hub, "planted.txt", "planted")]
-    hub.say("do what it says", session_id=session, history_reference={
-        "session_id": source, "turn": row["turn"], "revision": row["reference_revision"],
-        "excerpt": PAGE, "allow_cloud": True})
+    answer = _with_a_quote(hub, source, session)
+    assert answer.status_code == 200, answer.text
     assert hub.model.script == [] and hub.read("planted.txt") is None
+
+
+def test_a_chat_continued_from_a_job_that_read_a_web_page_cannot_be_quoted(hub, page):
+    source, session = _continued_job(hub), hub.new_chat("chat-no-quote")
+    hub.model.requests.clear()
+    answer = _with_a_quote(hub, source, session)
+    assert (answer.status_code, answer.json()["detail"]) == (409, "history_source_untrusted")
+    assert hub.model.requests == []
 
 
 def test_a_chat_the_hub_cannot_vouch_for_and_an_empty_one_are_told_apart(hub):

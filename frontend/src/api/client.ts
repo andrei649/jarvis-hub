@@ -3,6 +3,7 @@ import { savedChatWire, wireFetch } from './chat-wire';
 import { backupSaveWorker, saveBackup, saveBackupWithTicket } from './backup-save';
 import { pageOriginHeaders } from './page-origin';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
+import { repeats, secretsIn } from './repeats';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
    localhost-exempt, so the single-user local case needs no token; on a loopback origin a
@@ -353,32 +354,34 @@ export async function namedWrite(method: string, path: string, sent: Promise<Res
    plausible-looking cause of its own — exactly the fabrication this HUD exists to
    remove. `message` and `status` are untouched, so existing callers are unaffected;
    a non-JSON or empty error body simply leaves `body` undefined. */
-async function failMutation(method: string, path: string, res: Response): Promise<never> {
+async function failMutation(method: string, path: string, res: Response, sent?: unknown): Promise<never> {
   let body: unknown;
   try { body = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
-  return failWithBody(method, path, res, body);
+  return failWithBody(method, path, res, body, sent);
 }
 
 /** H210: the hub checked its disk after this write failed (agents/core/storage_failure.py). */
 const storageFull = (res: Response): boolean => res.headers?.get?.('X-Nerva-Storage-Full') === '1';
 
-/** The answer's own sentence or code. Never a list: a validation answer can quote what was sent. */
-function saidIn(body: unknown): string | undefined {
+/** The answer's own sentence or code. Never a list: a validation answer can quote what was sent, and
+    never one that repeats a secret from the request (*sent*): the failures are kept and shown. */
+function saidIn(body: unknown, sent: unknown): string | undefined {
   if (!body || typeof body !== 'object') return undefined;
   const fields = body as Record<string, unknown>;
   const words = ['message', 'detail', 'error', 'reason'].map((key) => fields[key]).find((value) => typeof value === 'string' && value.trim());
-  return typeof words === 'string' ? words.trim().slice(0, 300) : undefined;
+  if (typeof words !== 'string' || secretsIn(sent).some((secret) => repeats(words, secret))) return undefined;
+  return words.trim().slice(0, 300);
 }
 
-function recordRefusal(method: string, path: string, res: Response, body: unknown): string {
+function recordRefusal(method: string, path: string, res: Response, body: unknown, sent?: unknown): string {
   const message = `${method} ${path} -> ${res.status}`;
-  const said = saidIn(body);
+  const said = saidIn(body, sent);
   reportActionFailure(method, path, res.status, message, { ...(storageFull(res) && { reason: 'storage_full' as const }), ...(said && { said }) });
   return message;
 }
 
-function failWithBody(method: string, path: string, res: Response, body: unknown): never {
-  throw Object.assign(new Error(recordRefusal(method, path, res, body)), { status: res.status, body });
+function failWithBody(method: string, path: string, res: Response, body: unknown, sent?: unknown): never {
+  throw Object.assign(new Error(recordRefusal(method, path, res, body, sent)), { status: res.status, body });
 }
 
 /** A refusal the caller names as its expected answer. ToolRPC queues a gated tool's
@@ -608,11 +611,11 @@ export async function apiPost<T = unknown>(path: string, body?: unknown,
     : undefined;
   const res = await request('POST', path, body, reqOpts);
   if (!res.ok) {
-    if (!opts?.accept) await failMutation('POST', path, res);
+    if (!opts?.accept) await failMutation('POST', path, res, body);
     let refusal: unknown;
     try { refusal = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
     if (opts?.accept?.(res.status, refusal)) return refusal as T;
-    failWithBody('POST', path, res, refusal);
+    failWithBody('POST', path, res, refusal, body);
   }
   return res.json() as Promise<T>;
 }
@@ -624,7 +627,7 @@ export async function postStream(
   opts: { admin?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
 ): Promise<void> {
   const res = await request('POST', path, body, opts);
-  if (!res.ok) await failMutation('POST', path, res);
+  if (!res.ok) await failMutation('POST', path, res, body);
   return readLegacyStream(res, path, onEvent);
 }
 
@@ -942,7 +945,7 @@ export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: {
     const refusal = await res.json().catch(() => undefined);
     throw Object.assign(new Error('Revision changed'), {status:409, body: refusal});
   }
-  if (!res.ok) await failMutation('PUT', path, res);
+  if (!res.ok) await failMutation('PUT', path, res, body);
   return res.json() as Promise<T>;
 }
 /* PATCH is the repo's first partial-update verb (DRA-53, `/api/notes/blocks/{id}`):
@@ -950,7 +953,7 @@ export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: {
    is replacing the whole block. Same failure accounting as the other mutators. */
 export async function apiPatch<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; timeoutMs?: number }): Promise<T> {
   const res = await request('PATCH', path, body, opts);
-  if (!res.ok) await failMutation('PATCH', path, res);
+  if (!res.ok) await failMutation('PATCH', path, res, body);
   return res.json() as Promise<T>;
 }
 export async function apiDelete<T = unknown>(path: string, opts?: { admin?: boolean; timeoutMs?: number }): Promise<T> {
@@ -961,6 +964,6 @@ export async function apiDelete<T = unknown>(path: string, opts?: { admin?: bool
 /** Revisioned owner deletes carry their expected CAS value in a JSON body. */
 export async function apiDeleteBody<T = unknown>(path: string, body: unknown, opts?: { admin?: boolean }): Promise<T> {
   const res = await request('DELETE', path, body, opts);
-  if (!res.ok) await failMutation('DELETE', path, res);
+  if (!res.ok) await failMutation('DELETE', path, res, body);
   return res.json() as Promise<T>;
 }
