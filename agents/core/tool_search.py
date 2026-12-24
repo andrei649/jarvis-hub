@@ -54,10 +54,12 @@ ranking needs ``snowballstemmer``):
 * ranking is deterministic: BM25 over name, server, description and argument names with
   a light suffix stemmer, gated on the query's rarest known term and (from four answerable
   terms) on matching half of them, as Hermes does; an exact name first, ties broken by
-  name, and a literal substring fallback when no term is known. Two guards keep a large,
-  tersely described catalog searchable (H585): function words ("the", "of", "my") still
-  rank but are never the gate and never count toward the half, and the gate yields when
-  a tool without the rarest term matches more of the query than every tool with it;
+  name, and a literal substring fallback when no term is known. Three guards keep a large,
+  tersely described catalog searchable (H585): small words ("the", "of", "my", "in") only
+  break ties between tools whose name uses them ("turn on" / "turn off"), the gate yields
+  when a tool without the rarest term matches more of the query than every tool with it,
+  and the few verbs tool names swap for each other (add/create, remove/delete, show/list)
+  find one another;
 * the expensive work (cleaning, tokenizing) is cached per row content, and schemas are
   cleaned only when ``tool_describe`` asks, so a turn over hundreds of tools stays cheap.
 """
@@ -307,12 +309,14 @@ _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ers", "er", "ies", "es", "ed", "s")
 _BM25_K1 = 1.2
 _BM25_B = 0.75
-#: Words that hold a request together without naming what a tool does. In a catalog an
-#: API-derived server describes tersely ("Purge zone."), "the" or "of" can be the rarest
-#: word the catalog knows, so they never pick the answer (H585); they still rank.
-#: Particles (in, on, off, up, down, out) are not here: they name what a tool does
-#: (turn_on / turn_off, sign_in / sign_out, volume_up).
-_FUNCTION_WORDS = frozenset((
+#: Small words: they hold a request together, and only now and then name what a tool does
+#: (turn_on / turn_off, sign_in / sign_out, get_me). In a catalog an API-derived server
+#: describes tersely ("Purge zone."), "the" or "in" can be the rarest word the catalog
+#: knows, so they never pick the answer (H585). One ranks only where a tool's name joins it
+#: to another word of the request: "off" in "turn off the light", not "in" in "list the
+#: records in my zone".
+_SMALL_WORDS = frozenset((
+    "in", "on", "off", "up", "down", "out",
     "a", "an", "the", "i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your",
     "yours", "it", "its", "they", "them", "their", "theirs", "he", "him", "his", "she",
     "her", "hers", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be",
@@ -327,8 +331,13 @@ _FUNCTION_WORDS = frozenset((
 def _stem(token: str) -> str:
     for suffix in _SUFFIXES:
         if token.endswith(suffix) and len(token) - len(suffix) >= 3:
-            stem = token[: -len(suffix)]
-            return stem + "y" if suffix == "ies" else stem
+            token = token[: -len(suffix)] + ("i" if suffix == "ies" else "")
+            break
+    # One spelling for a word and its plural: zone/zones, query/queries, movie/movies.
+    if len(token) > 3 and token.endswith("e"):
+        return token[:-1]
+    if len(token) > 3 and token.endswith("y"):
+        return token[:-1] + "i"
     return token
 
 
@@ -341,14 +350,31 @@ def tokenize(text: str) -> list[str]:
     return [_stem(token) for token in _words(text)]
 
 
+#: Verbs one tool author writes where another writes a different one. A request's verb also
+#: finds the others of its group, at half the weight of the word itself.
+_VERB_GROUPS = tuple(frozenset(_stem(word) for word in group.split()) for group in (
+    "create add make insert",
+    "delete remove erase",
+    "list show get view read fetch",
+    "update edit change modify set",
+    "search find lookup",
+    "send post",
+))
+_OTHER_VERB_WEIGHT = 0.5
+
+
+def _alternatives(term: str) -> frozenset[str]:
+    """The verbs that may stand for *term* in a tool's name or description."""
+    return frozenset().union(*(group for group in _VERB_GROUPS if term in group)) - {term}
+
+
 def _query_terms(text: str) -> tuple[list[str], list[str]]:
-    """``(terms, content)``: every distinct stemmed term of a query, which BM25 ranks with,
-    and the ones that are not function words, which decide what a match must contain. A
-    query of function words only is all content."""
+    """``(content, small)``: the distinct stemmed terms of a query that say what is wanted,
+    and its small words. A query of small words only is all content."""
     words = _words(text)
-    terms = list(dict.fromkeys(_stem(word) for word in words))
-    content = list(dict.fromkeys(_stem(word) for word in words if word not in _FUNCTION_WORDS))
-    return terms, content or terms
+    small = list(dict.fromkeys(_stem(word) for word in words if word in _SMALL_WORDS))
+    content = list(dict.fromkeys(_stem(word) for word in words if word not in _SMALL_WORDS))
+    return (content, small) if content else (small, [])
 
 
 BUILT_IN = "built-in"
@@ -370,6 +396,7 @@ class CatalogEntry:
     gated: bool
     source: str
     tokens: tuple[str, ...] = field(repr=False)
+    name_tokens: frozenset[str] = field(repr=False)
     raw_schema: Any = field(default=None, repr=False)
     _schema: dict[str, Any] | None = field(default=None, repr=False)
 
@@ -414,6 +441,7 @@ def _entry(row: Mapping[str, Any]) -> CatalogEntry:
     entry = CatalogEntry(
         name=name, description=description, short=short_description(description),
         gated=bool(row.get("gated")), source=source_of(name), tokens=tuple(tokenize(text)),
+        name_tokens=frozenset(tokenize(name)),
         raw_schema=schema,
     )
     with _CACHE_LOCK:
@@ -454,14 +482,14 @@ class ToolCatalog:
 
     def _bm25(self, query: list[str], entry: CatalogEntry) -> float:
         counts = Counter(entry.tokens)
-        score = 0.0
-        for term in query:
+        norm = 1.0 - _BM25_B + _BM25_B * (len(entry.tokens) / (self._avg_len or 1.0))
+
+        def weight(term: str) -> float:
             freq = counts.get(term, 0)
-            if not freq:
-                continue
-            norm = 1.0 - _BM25_B + _BM25_B * (len(entry.tokens) / (self._avg_len or 1.0))
-            score += self._idf(term) * freq * (_BM25_K1 + 1.0) / (freq + _BM25_K1 * norm)
-        return score
+            return self._idf(term) * freq * (_BM25_K1 + 1.0) / (freq + _BM25_K1 * norm) if freq else 0.0
+
+        return sum(weight(term) or _OTHER_VERB_WEIGHT * max(map(weight, _alternatives(term)), default=0.0)
+                   for term in query)
 
     def search(self, query: str, limit: int = DEFAULT_SEARCH_LIMIT) -> list[CatalogEntry]:
         """Top ``limit`` entries for ``query``: an exact name first, then BM25 among the
@@ -469,24 +497,30 @@ class ToolCatalog:
         ties by name; a literal substring match on name or description when no term is
         known.
 
-        Function words rank but are not known terms: they never gate and never count
-        toward enough. The rarest-term gate is dropped only when some tool without that
-        term covers strictly more known terms than every tool with it: so "priority",
-        which only an unrelated tool carries, does not hide the DNS tools from "create a
-        DNS record with priority 10". On a tie the gate still filters, so a rare word an
-        unrelated tool shares can still hide the intended tool: in "list the records in my
-        zone", "in" gates on a list_channels tool that covers as many known terms (list,
-        in) as list_zone does (list, zone), and only the tools carrying "in" are returned."""
+        Small words are not known terms: they never gate and never count toward enough,
+        and count at all only for a tool whose name joins one to a known term. A verb is
+        known, and carried, through the other verbs of its group too. The rarest-term gate
+        is dropped only when some tool without that term covers strictly more known terms
+        than every tool with it, and what covers more then comes first: so "priority", which
+        only an unrelated tool carries, does not hide the DNS tools from "create a DNS
+        record with priority 10". On a tie the gate still filters, so a rare word an
+        unrelated tool shares can still hide the intended tool.
+
+        A third-party tool that covers less than one of Nerva's own is left out: its text
+        would fence the whole answer as untrusted for a request it serves worse."""
         text = (query or "")[:MAX_QUERY_CHARS].strip()
         limit = max(1, min(MAX_SEARCH_LIMIT, int(limit)))
         if not text or not self.entries:
             return []
         exact = self._by_name.get(text)
-        terms, content = _query_terms(text)
-        known = [term for term in content if self._doc_freq.get(term, 0) > 0]
+        content, small = _query_terms(text)
+        spellings = {term: {term} | _alternatives(term) for term in content}
+        spread = {term: self._doc_freq.get(term, 0) or sum(self._doc_freq.get(other, 0) for other in spelled)
+                  for term, spelled in spellings.items()}
+        known = [term for term in content if spread[term] > 0]
         found: list[CatalogEntry] = []
         if known:
-            gate = min(known, key=lambda term: (self._doc_freq[term], term))
+            gate = min(known, key=lambda term: (spread[term], term))
             required = (1 if len(known) < MIN_ANSWERABLE_TERMS_FOR_COVERAGE
                         else math.ceil(len(known) * MIN_QUERY_TERM_COVERAGE))
             matched = []
@@ -494,15 +528,23 @@ class ToolCatalog:
                 if entry is exact:
                     continue
                 tokens = set(entry.tokens)
-                covered = sum(term in tokens for term in known)
+                covered = sum(not tokens.isdisjoint(spellings[term]) for term in known)
                 if covered >= required:
-                    matched.append((covered, gate in tokens, entry))
+                    if not entry.name_tokens.isdisjoint(known):
+                        covered += sum(word in entry.name_tokens for word in small)
+                    matched.append((covered, not tokens.isdisjoint(spellings[gate]), entry))
+            own = max((covered for covered, _gated, entry in matched if entry.source == BUILT_IN), default=0)
+            matched = [item for item in matched if item[2].source == BUILT_IN or item[0] >= own]
             best = max((covered for covered, _gated, _entry in matched), default=0)
             if any(gated and covered == best for covered, gated, _entry in matched):
-                matched = [item for item in matched if item[1]]
-            scored = [(self._bm25(terms, entry), entry.name, entry) for _covered, _gated, entry in matched]
-            scored.sort(key=lambda item: (-round(item[0], 9), item[1]))
-            found = [entry for _score, _name, entry in scored]
+                matched = [(0, True, entry) for _covered, gated, entry in matched if gated]
+            named = {word for word in small if any(
+                word in entry.name_tokens and not entry.name_tokens.isdisjoint(known) for entry in self.entries)}
+            terms = known + [word for word in small if word in named]
+            scored = [(-covered, -round(self._bm25(terms, entry), 9), entry.name, entry)
+                      for covered, _gated, entry in matched]
+            scored.sort(key=lambda item: item[:3])
+            found = [entry for *_rank, entry in scored]
         else:
             needle = text.lower()
             found = [
