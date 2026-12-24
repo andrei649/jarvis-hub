@@ -50,6 +50,14 @@ from . import webhook_review as _review
 from . import writeback_connectors as _wbc
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.dry_run import preview_task
+from .connector_failures import (
+    OTHER,
+    SCOPE_MISSING,
+    SIGN_IN_EXPIRED,
+    connector_io,
+    describe,
+    log_failure,
+)
 from .env_config import env_flag
 from .security.secret_broker import SecretBroker
 
@@ -419,7 +427,8 @@ class HttpWriteBackClient:
         kwargs: dict = {"headers": spec.get("headers"), "json": spec.get("json")}
         if spec.get("params"):
             kwargs["params"] = spec["params"]   # Trello: credentials as query params
-        resp = await http.request(spec["method"], spec["url"], **kwargs)
+        with connector_io():          # the address can hold a key and ids: not in the log
+            resp = await http.request(spec["method"], spec["url"], **kwargs)
         resp.raise_for_status()
         out: dict = {"status": "ok", "http_status": getattr(resp, "status_code", None)}
         try:
@@ -427,6 +436,8 @@ class HttpWriteBackClient:
         except Exception:
             # non-JSON response body → omit it from the result
             pass
+        if target == "linear":
+            _wbc.check_graphql_answer(out.get("response"))   # a refusal arrives as HTTP 200
         return out
 
 
@@ -697,10 +708,8 @@ class WriteBackBroker:
             self._client = HttpWriteBackClient()
         try:
             result = await self._client.write(target, action, fields, credentials)
-        except Exception:
-            logger.warning("write-back execute failed", exc_info=True)
-            return {"status": "failed", "reason": "client_error",
-                    "target": target, "action": action}
+        except Exception as exc:  # noqa: BLE001 - every fault becomes a class (D24)
+            return self._failed(exc, target, action, account_id)
         self._record("writeback.execute", f"{target}.{action}", target=target)
         out = {"status": "ok", "target": target, "action": action, "writeback": result}
         if account_id is not None:
@@ -717,6 +726,26 @@ class WriteBackBroker:
         return lift_degraded(out, result)
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    def _failed(self, exc: Exception, target: str, action: str, account_id: Optional[str]) -> dict:
+        """D24: which of the fixed classes stopped an approved write, for which account and what
+        to do now. The exception itself is neither logged nor returned: it can hold the address
+        (Trello's key is in it) and the owner's text."""
+        names = ([_credential_name(target, account_id=account_id)] if target in _CREDENTIAL
+                 else list(_wbc.credential_names(target, account_id=account_id).values()))
+        renew = (f"Make a new key there with the permission it needs, store it as {' and '.join(names)} "
+                 "under Trust, Secrets in the desktop app, then ask for the write again.")
+        failure = describe(exc, service=target, account=account_id or "default", renew=renew)
+        log_failure(logger, failure)
+        if failure.failure_class == OTHER:
+            logger.warning("write-back stopped (type=%s)", type(exc).__name__)
+        reason = "client_error" if failure.failure_class == OTHER else failure.failure_class
+        self._record("writeback.failed", reason, target=target)
+        out = {"status": "failed", "reason": reason, "target": target, "action": action,
+               "failure": failure.public()}
+        if failure.failure_class in (SIGN_IN_EXPIRED, SCOPE_MISSING):
+            out["needs"] = [f"secret:{name}" for name in names]
+        return out
 
     def _resolve_credentials(self, payload: dict, target: str = "", *,
                              account_id: Optional[str] = None) -> dict:

@@ -48,6 +48,17 @@ def _no_token() -> str:
     return "Google Calendar nu e conectat — lipsește GOOGLE_CALENDAR_TOKEN (credentials)."
 
 
+def _why(failure: dict | None) -> str:
+    """De ce nu a răspuns calendarul: autentificare expirată, permisiune, refuz sau pană."""
+    if not failure:
+        return "Google Calendar nu răspunde acum."
+    try:
+        from agents.core.connector_failures import in_romanian
+    except ImportError:
+        from core.connector_failures import in_romanian
+    return in_romanian(failure)
+
+
 async def today(args: str = "", context: dict = None) -> str:
     plugin = _get_plugin()
     if not getattr(plugin, "access_token", ""):
@@ -55,10 +66,12 @@ async def today(args: str = "", context: dict = None) -> str:
     try:
         events = await plugin.get_today_events()
     except Exception as e:
-        logger.warning(f"Calendar list failed: {e}")
+        logger.warning("Calendar list failed (type=%s)", type(e).__name__)
         return "Google Calendar nu răspunde acum."
-    if not events or (len(events) == 1 and "error" in events[0]):
+    if not events:
         return "Nimic în agenda de azi."
+    if len(events) == 1 and "error" in events[0]:
+        return _why(events[0].get("failure"))
     lines = []
     for ev in events[:10]:
         when = ev.get("start", ev.get("when", ""))
@@ -79,8 +92,9 @@ async def add_event(args: str, context: dict = None) -> str:
     try:
         result = await plugin.create_event(summary=title, start_dt=start, end_dt=end)
     except Exception as e:
-        logger.warning(f"Calendar create failed: {e}")
-        return "Nu am putut crea evenimentul — Calendar indisponibil."
+        failure = e.public() if hasattr(e, "public") else None
+        logger.warning("Calendar create failed (type=%s)", type(e).__name__)
+        return "Nu am putut crea evenimentul. " + _why(failure)
     if result:
         eid = result.get("id", result.get("event_id", "?")) if isinstance(result, dict) else "?"
         return f"Eveniment creat: „{title}” ({start} – {end}). [{eid}]"
@@ -211,8 +225,8 @@ async def free(args: str = "", context: dict = None) -> str:
         busy = await busy_intervals(win_start, win_end, tz, provider=provider)
         slots = free_slots(win_start, win_end, tz, busy=busy)
     except Exception as e:
-        logger.warning(f"Calendar availability failed: {e}")
-        return "Google Calendar nu răspunde acum."
+        logger.warning("Calendar availability failed (type=%s)", type(e).__name__)
+        return _why(getattr(e, "failure", None))
 
     if not slots:
         label = "azi" if offset == 0 else "atunci"

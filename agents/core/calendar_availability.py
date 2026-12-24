@@ -285,6 +285,14 @@ async def am_i_free(
     return len(busy) == 0
 
 
+class CalendarUnread(RuntimeError):
+    """The calendar did not answer; ``failure`` says why when the plugin knows it."""
+
+    def __init__(self, failure: object = None) -> None:
+        super().__init__("the calendar could not be read")
+        self.failure = failure if isinstance(failure, dict) else None
+
+
 def google_calendar_provider(plugin) -> EventsProvider:
     """Wrap the real :class:`GoogleCalendarPlugin` as an events provider.
 
@@ -301,6 +309,9 @@ def google_calendar_provider(plugin) -> EventsProvider:
         ref = datetime.now(end.tzinfo) if end.tzinfo else datetime.now()
         span_days = max(1, (end.date() - ref.date()).days + 1)
         raw = await plugin.list_events(max_results=250, days_ahead=span_days)
+        if len(raw) == 1 and isinstance(raw[0], dict) and raw[0].get("error"):
+            # The calendar could not be read: that is not a free day (D24).
+            raise CalendarUnread(raw[0].get("failure"))
         events: list[RawEvent] = []
         for ev in raw:
             if not isinstance(ev, dict) or ev.get("error"):

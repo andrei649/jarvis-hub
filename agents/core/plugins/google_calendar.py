@@ -10,16 +10,18 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-import httpx
-
+from ..connector_failures import ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
 from .oauth import (
     NotAuthenticated,
+    check_google_answer,
     clear_not_authenticated,
     google_grants,
     load_token,
     log_not_authenticated,
     refresh_google_token,
+    report_google_failure,
+    require_google_permission,
 )
 from ..resilience import resilient_call
 
@@ -53,10 +55,14 @@ class GoogleCalendarPlugin:
     async def _request(self, method: str, path: str, **kwargs):
         await self._ensure_token()
         if not self.access_token:
+            require_google_permission("google_calendar", "calendar", load_token("google"))
             raise NotAuthenticated(
                 "Google Calendar not authenticated — connect your Google account in Settings"
             )
-        return await self._do_request(method, path, **kwargs)
+        with connector_io():
+            resp = await self._do_request(method, path, **kwargs)
+        clear_failures("google_calendar")
+        return resp
 
     @resilient_call(
         max_retries=2,
@@ -67,6 +73,7 @@ class GoogleCalendarPlugin:
         circuit_breaker_threshold=3,
         metrics_agent_id="calendar",
         metrics_backend="google-api",
+        final=(ConnectorRefused,),
     )
     async def _do_request(self, method: str, path: str, **kwargs):
         url = f"{self.api_base}{path}"
@@ -75,12 +82,12 @@ class GoogleCalendarPlugin:
         for attempt in range(2):
             resp = await self.client.request(method, url, headers=headers, **kwargs)
             if resp.status_code == 401 and attempt == 0:
-                new_token = await refresh_google_token()
+                new_token = await refresh_google_token(asked_by="google_calendar")
                 if new_token:
                     self.access_token = new_token
                     headers.update(self._headers())
                     continue
-            resp.raise_for_status()
+            check_google_answer(resp, "google_calendar", method)
             return resp
         return resp
 
@@ -143,15 +150,9 @@ class GoogleCalendarPlugin:
             # account is not a fault and must not be logged as one every pass.
             log_not_authenticated(logger, "Google Calendar", e)
             return [{"error": f"Calendar error: {e}"}]
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                logger.error("Google Calendar auth expired — need re-auth")
-                return [{"error": "Calendar auth expired — please re-authenticate"}]
-            logger.error(f"Calendar list error: {e}")
-            return [{"error": f"Calendar error: {e.response.status_code}"}]
-        except Exception as e:
-            logger.error(f"Calendar list error: {e}")
-            return [{"error": f"Calendar error: {e}"}]
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            failure = report_google_failure(logger, e, "google_calendar")
+            return [{"error": str(failure), "failure": failure.public()}]
 
     async def create_event(
         self,
@@ -161,7 +162,8 @@ class GoogleCalendarPlugin:
         description: str = "",
         location: str = "",
         timezone_str: str = "Europe/Bucharest",
-    ) -> Optional[dict]:
+    ) -> dict:
+        """The new event's id and link; raises :class:`ConnectorFailure` when it was not made."""
         try:
             body = {
                 "summary": summary,
@@ -178,11 +180,12 @@ class GoogleCalendarPlugin:
                 json=body,
             )
             ev = resp.json()
-            logger.info(f"Event created: {summary} at {start_dt}")
+            logger.info("Google Calendar: event created")
             return {"id": ev.get("id"), "htmlLink": ev.get("htmlLink")}
-        except Exception as e:
-            logger.error(f"Calendar create error: {e}")
-            return None
+        except NotAuthenticated:
+            raise
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            raise report_google_failure(logger, e, "google_calendar", writes=True) from None
 
     async def update_event(
         self,
@@ -204,20 +207,22 @@ class GoogleCalendarPlugin:
                 "PATCH", f"/calendars/{self.calendar_id}/events/{event_id}",
                 json=body,
             )
-            logger.info(f"Event updated: {event_id}")
+            logger.info("Google Calendar: event updated")
             return True
-        except Exception as e:
-            logger.error(f"Calendar update error: {e}")
-            return False
+        except NotAuthenticated:
+            raise
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            raise report_google_failure(logger, e, "google_calendar", writes=True) from None
 
     async def delete_event(self, event_id: str) -> bool:
         try:
             await self._request("DELETE", f"/calendars/{self.calendar_id}/events/{event_id}")
-            logger.info(f"Event deleted: {event_id}")
+            logger.info("Google Calendar: event deleted")
             return True
-        except Exception as e:
-            logger.error(f"Calendar delete error: {e}")
-            return False
+        except NotAuthenticated:
+            raise
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            raise report_google_failure(logger, e, "google_calendar", writes=True) from None
 
     async def get_today_events(self) -> list[dict]:
         return await self.list_events(days_ahead=1)

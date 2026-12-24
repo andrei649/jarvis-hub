@@ -19,6 +19,18 @@ from cryptography.fernet import Fernet
 from agents.core.http_client import PluginHTTPClient
 from agents.core.paths import data_path
 
+from ..connector_failures import (
+    LABELS,
+    OTHER,
+    SCOPE_MISSING,
+    TEMPORARY_FAULT,
+    ConnectorFailure,
+    ConnectorRefused,
+    describe,
+    log_failure,
+    next_step,
+)
+
 logger = logging.getLogger("jarvis.oauth")
 
 _pending_verifiers: dict[str, str] = {}
@@ -323,7 +335,7 @@ async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
         data = resp.json()
         save_token("google", data)
         return data
-    logger.error(f"Google token exchange failed: {resp.text}")
+    logger.error("Google sign-in exchange failed (HTTP %s)", getattr(resp, "status_code", "?"))
     return None
 
 
@@ -346,14 +358,60 @@ async def exchange_spotify_code(code: str, state: str = "") -> Optional[dict]:
         data = resp.json()
         save_token("spotify", data)
         return data
-    logger.error(f"Spotify token exchange failed: {resp.text}")
+    logger.error("Spotify sign-in exchange failed (HTTP %s)", getattr(resp, "status_code", "?"))
     return None
 
 
-async def refresh_google_token() -> Optional[str]:
+#: The variable whose value a Google service uses instead of the stored sign-in.
+_GOOGLE_ENV = {"gmail": "GMAIL_ACCESS_TOKEN", "google_calendar": "GOOGLE_CALENDAR_TOKEN"}
+
+
+def _google_renewal(service: str) -> str:
+    label = LABELS[service]
+    variable = _GOOGLE_ENV[service]
+    first = f"Remove {variable} from .env and restart the hub. Then in" if os.environ.get(variable) else "In"
+    return (f"{first} Connect, Integrations, Accounts you sign in to, connect {label} again "
+            "and leave every box ticked.")
+
+
+def google_failure(failure_class: str, service: str, *, status: Optional[int] = None) -> ConnectorFailure:
+    """A failure of one Google service, for the one Google account that is connected."""
+    kind = ConnectorFailure if failure_class == TEMPORARY_FAULT else ConnectorRefused
+    return kind(failure_class, service=service, account="google", status=status,
+                next_step=next_step(failure_class, service, _google_renewal(service)))
+
+
+def check_google_answer(resp, service: str, method: str) -> None:
+    """Raise what the refusal in *resp* means; :class:`ConnectorRefused` when trying again is useless."""
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise describe(exc, service=service, account="google", renew=_google_renewal(service),
+                       writes=method != "GET") from None
+
+
+def report_google_failure(log: logging.Logger, exc: Exception, service: str, *,
+                          writes: bool = False) -> ConnectorFailure:
+    """*exc* as a failure of *service*, logged by class. A polled read says a lasting one once."""
+    failure = describe(exc, service=service, account="google", renew=_google_renewal(service), writes=writes)
+    log_failure(log, failure, once=not writes)
+    if failure.failure_class == OTHER and exc is not failure:
+        log.debug("%s request stopped (type=%s)", service, type(exc).__name__)
+    return failure
+
+
+def require_google_permission(service: str, permission: str, data: Optional[dict]) -> None:
+    """A stored sign-in without the permission for *service* is not a missing sign-in."""
+    if data and data.get("access_token") and not google_grants(data, permission):
+        raise google_failure(SCOPE_MISSING, service)
+
+
+async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
+    """A new access token, or None when Google does not renew the sign-in. With *asked_by* (a
+    service) a Google that is down raises a temporary failure of that service instead."""
     token_data = load_token("google")
     if not token_data or "refresh_token" not in token_data:
-        logger.warning("No Google refresh token available")
+        logger.log(logging.DEBUG if asked_by else logging.WARNING, "Google sign-in cannot be refreshed")
         return None
     resp = await PluginHTTPClient.for_plugin("google-calendar").post(
         "https://oauth2.googleapis.com/token",
@@ -373,7 +431,13 @@ async def refresh_google_token() -> Optional[str]:
         merged = {**token_data, **data}
         save_token("google", merged)
         return data.get("access_token", "")
-    logger.error(f"Google token refresh failed: {resp.text}")
+    status = getattr(resp, "status_code", None)
+    # A polled plugin asks every minute and reports the outcome itself, once.
+    logger.log(logging.DEBUG if asked_by else logging.WARNING,
+               "Google sign-in refresh failed (HTTP %s)", status or "?")
+    if asked_by and isinstance(status, int) and (status == 429 or status >= 500):
+        # Google's sign-in service is down: the stored sign-in may well be good (D24).
+        raise google_failure(TEMPORARY_FAULT, asked_by, status=status)
     return None
 
 
@@ -400,5 +464,5 @@ async def refresh_spotify_token() -> Optional[str]:
         merged = {**token_data, **data}
         save_token("spotify", merged)
         return data.get("access_token", "")
-    logger.error(f"Spotify token refresh failed: {resp.text}")
+    logger.error("Spotify sign-in refresh failed (HTTP %s)", getattr(resp, "status_code", "?"))
     return None

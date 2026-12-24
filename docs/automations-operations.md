@@ -609,8 +609,11 @@ If no draft appears, check in this order:
 5. **An approved draft that is not on GitHub.** The task counts as done, and its result
    carries the reason. `credential_not_configured`: there is no `github_token`.
    `invalid_fields`: the text could not be posted as approved. Nothing was sent to GitHub in
-   these two cases. `client_error`: GitHub refused the review or did not answer, so look at
-   the pull request before you post it yourself.
+   these two cases. `sign_in_expired`: GitHub no longer accepts the token. `scope_missing`:
+   the token lacks a permission. `action_denied`: GitHub does not allow this account to
+   review there. `temporary_fault`: GitHub was busy or could not be reached. `client_error`:
+   anything else. `failure.next_step` in the result says what to do. When it says that the
+   write may have been carried out, look at the pull request before you post it yourself.
 
 ## When nobody is there to approve
 
