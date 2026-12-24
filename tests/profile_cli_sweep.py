@@ -26,12 +26,14 @@ from unittest import mock
 
 from agents.cli import nerva
 from agents.cli.client import HubClient
+from agents.core.observability.egress_monitor import EGRESS_MONITOR
 
 #: ``w`` writes to a profile and says which one before it does. ``r`` works here and changes no
-#: profile. ``h`` asks the hub. Two marks are for work that cannot be done in a test. ``!`` would
+#: profile. ``h`` asks the hub. Three marks are for work that cannot be done in a test. ``!`` would
 #: write, so it names the profile before it is refused; ``-`` would not, and says after ``#`` why.
+#: ``f`` fails here, with the reason after ``#``, and still writes: it names the profile first too.
 #: Order counts: a line may need what an earlier one made. ``@backup`` is the newest backup, ``@sha``
-#: the digest of the file ``transcript.json``, and ``@said:KEY`` that value in the last JSON printed.
+#: the digest of the file ``transcript.json``, and ``@said:KEY`` that value in the last text printed.
 #: ``@base`` and ``@studio`` are folders. After ``<`` stands what is typed, a line between two bars.
 HERE = """
 r profile list
@@ -47,7 +49,7 @@ w profile export studio --to out
 - profile import out/house.nerva-profile.zip again --digest sha256:@sha  # the same
 - profile start house --port 9 --safe-mode --check  # starts a hub of the profile it is given
 r secrets bitwarden status
-w secrets bitwarden setup --project-id p --region self-hosted --server-url https://vault.example --binary-path bin/bws
+w secrets bitwarden setup --project-id p --region self-hosted --server-url https://vault.example --binary-path bin/bws --hub-keys
 w secrets bitwarden token --token-stdin --no-verify
 - secrets bitwarden sync --fresh  # the helper is a program; what it answers stays in memory
 w secrets bitwarden disable
@@ -56,9 +58,32 @@ r secrets onepassword status
 w secrets onepassword setup --account a --binary-path bin/bws
 w secrets onepassword token --token-stdin --no-verify
 - secrets onepassword sync --fresh  # the same
-w secrets onepassword set SOME_NAME op://vault/item/field
+w secrets onepassword set SOME_NAME op://vault/item/field --expires 30d
+w secrets onepassword revoke SOME_NAME
 w secrets onepassword remove SOME_NAME
 w secrets onepassword disable
+r secrets vault status
+w secrets vault setup --address http://127.0.0.1:9 --namespace team --lease-seconds 60
+w secrets vault token --token-stdin
+w secrets vault set SOME_NAME secret/some#field --expires 30d
+f secrets vault sync  # no vault answers; the request is recorded in the egress ledger
+f secrets list --check  # the same
+r secrets list
+w secrets vault revoke SOME_NAME
+w secrets vault remove SOME_NAME
+w secrets vault disable
+r secrets command status
+r secrets command adapters
+w secrets command setup --adapter pass --program-path @base/work/bin/pass --lease-seconds 60
+r secrets command check-extension adapter.json --program-path @base/work/bin/acme-keys
+w secrets command approve-extension adapter.json --program-path @base/work/bin/acme-keys --digest @said:digest
+w secrets command token --adapter acme-keys --token-stdin
+w secrets command set SOME_NAME --adapter acme-keys --param entry=some --expires 30d
+- secrets command sync  # the password manager is a program; what it answers stays in memory
+w secrets command revoke SOME_NAME
+w secrets command remove SOME_NAME
+w secrets command remove-extension acme-keys
+w secrets command disable
 h provider custom create --key k --name n --base-url http://127.0.0.1:9 --model m --auth-type none --data-policy local --header "A: b"
 h provider custom configure k --revision 1 --header "A: b"
 h mcp install x --input A=b
@@ -204,6 +229,8 @@ _CHAT = ('{"type":"user","sessionId":"s","timestamp":"2026-10-01T00:00:00Z",'
          '"message":{"role":"user","content":"hi"}}\n')
 _SNAPSHOT = {"format": "nerva-skills-snapshot", "version": 1, "taps": [],
              "skills": [{"kind": "optional", "slug": "minutes", "content_sha256": "a" * 64}]}
+_ADAPTER = {"version": 1, "id": "acme-keys", "label": "Acme password manager", "program": "acme-keys",
+            "argv": ["read", "{entry}"], "params": {"entry": []}, "token_env": "ACME_KEYS_SESSION"}
 _EXTENSION = {"manifest_version": 1, "api_version": 1, "id": "boats", "version": "1.0.0",
               "capabilities": ["tools", "commands"], "tools": ["summarize"], "commands": ["boats"], "events": [],
               "requires": {"extensions": {}, "python": {}}}
@@ -292,17 +319,23 @@ def folder(root: Path, known: dict) -> dict[str, str]:
     return held
 
 
+#: Files a command may be told to use as its helper. None of them is started.
+_PROGRAMS = ("bin/bws", "bin/pass", "bin/acme-keys")
+
+
 def work_folder(base: Path) -> Path:
     """The folder the commands run in, with the files that :data:`HERE` names."""
     work = base / "work"
     for name, text in {
-        "x": "{}", "bin/bws": "#!/bin/sh\n", "out/.keep": "", "old/.hermes/config.yaml": _OLD, "skin.yaml": _SKIN,
+        "x": "{}", **dict.fromkeys(_PROGRAMS, "#!/bin/sh\n"), "out/.keep": "", "old/.hermes/config.yaml": _OLD, "skin.yaml": _SKIN,
         "skill/SKILL.md": "# Minutes\n> Writes minutes.\n", "snapshot.json": json.dumps(_SNAPSHOT), "transcript.json": "{}",
         "chat.jsonl": _CHAT, "extension.json": json.dumps(_EXTENSION),
+        "adapter.json": json.dumps(_ADAPTER),
     }.items():
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text(text, encoding="utf-8")
-    (work / "bin" / "bws").chmod(0o755)
+    for program in _PROGRAMS:
+        (work / program).chmod(0o755)
     (work / "picture.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
     return work
 
@@ -356,6 +389,7 @@ class Sweep:
                 code: object = nerva.main(words, context=context)
             except Exception as exc:                # a crash is not this test's question
                 code = f"{type(exc).__name__}: {exc}"
+        EGRESS_MONITOR.flush(10)                    # a command's own process does this when it ends
         self.held = after = self.folders()
         changed = [name for name in before if before[name] != after[name]]
         for name in changed:
@@ -375,7 +409,7 @@ class Sweep:
             found = sorted((self.roots["studio"] / "backups").glob("*"), key=lambda path: path.stat().st_mtime_ns)
             return found[-1].name
         if word.startswith("@said:"):
-            return re.search(rf'"{word[6:]}": "([^"]*)"', said)[1]
+            return re.search(rf'^\W*{word[6:]}"?: "?([^"\s]*)', said, re.MULTILINE)[1]
         for name, value in {"@base": self.base, "@studio": self.roots["studio"],
                             "@sha": hashlib.sha256(b"{}").hexdigest()}.items():
             word = word.replace(name, str(value))
@@ -392,6 +426,7 @@ class Sweep:
             said = done.out or said
             idle = not done.changed and not done.asked
             if not {"w": bool(done.changed) and done.code == 0, "r": idle and done.code in _WORKED, "h": done.asked,
+                    "f": bool(done.changed) and done.code != 0 and done.named == "studio" and bool(why),
                     "!": idle and done.named == "studio", "-": idle and done.code != 0 and bool(why)}[mark]:
                 self.problems.append(f"{mark} nerva {shlex.join(words)}: exit {done.code}, hub asked {done.asked}, "
                                      f"named {done.named!r}, changed {done.changed}: {done.err[-200:]}")

@@ -9941,6 +9941,15 @@ def _imports_here(ns: argparse.Namespace) -> bool:
     return ns.operation == "apply"
 
 
+def _edits_secrets(ns: argparse.Namespace) -> bool:
+    if ns.provider == "list":                # it has no action
+        return ns.check                      # a request to a vault is recorded in the profile's egress ledger
+    if ns.action == "sync":
+        return ns.provider in ("vault", "openbao")            # the same; the other sources are programs
+    return ns.action in ("setup", "token", "disable", "set", "remove", "revoke", "install",
+                         "approve-extension", "remove-extension")
+
+
 #: H203 — the commands that write to a profile's own folder in this process, and when they do.
 #: An edit through a hub needs no row: ``HubClient`` announces those itself. ``profile`` takes
 #: the name of the profile it changes; ``pets`` and ``backup restore`` write here only when no
@@ -9948,7 +9957,7 @@ def _imports_here(ns: argparse.Namespace) -> bool:
 #: command and compares the folders, so one that is missing here fails there.
 _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "config": _edits_config,
-    "secrets": lambda ns: ns.action in ("setup", "token", "disable", "set", "remove", "install"),
+    "secrets": _edits_secrets,
     "skin": lambda ns: ns.operation in ("use", "set", "reset"),
     "import": _imports_here,
     "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
