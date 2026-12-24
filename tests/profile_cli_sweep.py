@@ -96,6 +96,7 @@ r secrets move
 ! secrets move OPENROUTER_API_KEY
 r secrets move --all
 h agents config jarvis --surface web --model inherit
+h browser attach --cdp http://127.0.0.1:9
 h provider custom create --key k --name n --base-url http://127.0.0.1:9 --model m --auth-type none --data-policy local --header "A: b"
 h model --try acme some-model
 h provider custom configure k --revision 1 --header "A: b"

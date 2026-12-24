@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import importlib.util
 import json
 import logging
 import re
@@ -61,6 +62,11 @@ RECORDING_FPS = 10
 RECORDING_SIZE = {'width': 800, 'height': 450}
 RECORDING_POLL_SECONDS = 0.5
 RECORDING_STOP_SECONDS = 15.0
+
+
+def playwright_installed() -> bool:
+    """Whether the optional Python package is there; it is not loaded."""
+    return importlib.util.find_spec("playwright") is not None
 
 
 class PlaywrightDriverError(RuntimeError):

@@ -1151,6 +1151,15 @@ class AutonomyCoordinator:
             except Exception:
                 return False
 
+        def _browser_emergency_stopped():
+            from .estop import is_engaged
+
+            kill = getattr(self._orch, 'kill_switch', None)
+            try:
+                return is_engaged() or (kill is not None and bool(kill.is_halted('global')))
+            except Exception:
+                return True
+
         browser_tool = BrowserRuntime(
             queue=getattr(self._orch, 'autonomy_queue', None),
             approved_task=_APPROVED_TASK.get,
@@ -1162,6 +1171,8 @@ class AutonomyCoordinator:
             control_current=_browser_control_current,
             revalidator=getattr(getattr(self._orch, 'autonomy', None),
                                 'kernel_dispatch_current', None),
+            attached_browsers=lambda: getattr(self._orch, 'browser_broker', None),
+            emergency_stopped=_browser_emergency_stopped,
         )
         if local_browser_ready(kernel=action_kernel, queue=browser_tool.queue,
                                fixture_origin=_browser_fixture_origin):

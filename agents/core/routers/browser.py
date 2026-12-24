@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core import browser_recording
+from agents.core import browser_attached, browser_recording
 from agents.core.routers._deps import owner_web_principal, user_guard
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.security.browser_session import same_origin
@@ -199,6 +199,9 @@ async def browser_task_status(task_id: int):
         reason = outcome.get('reason')
         if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
             result['reason'] = reason
+            detail = outcome.get('detail')
+            if reason in browser_attached.DETAILS and type(detail) is str:      # the hub's own words
+                result['detail'] = detail[:600]
         recording = _project_recording(outcome.get('recording'))
         if recording is not None:
             result['recording'] = recording

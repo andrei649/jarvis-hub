@@ -31,7 +31,7 @@ PROFILE_HEADER = "X-Nerva-Profile"
 #: Requests that send a body but change no setting of a profile: talk, work, and the two
 #: things one installation shares. Everything else that is not a GET is announced with its
 #: profile first (H203), so a new command is announced until it is listed here.
-NOT_SETTINGS = ("/chat/", "/sessions/", "/api/vlm/composer/describe", "/api/channels/send", "/api/kanban/",
+NOT_SETTINGS = ("/chat/", "/sessions/", "/api/vlm/composer/describe", "/api/channels/send", "/api/kanban/", "/api/browser/broker/",
                 "/api/security/dependencies/audit", "/api/ops/estop/", "/api/admin/ops/update/")
 #: The emergency stop typed as a turn: it stops every profile, so it is tied to none.
 _STOP_TURN = re.compile(r"/(?:nerva\s+)?(?:pause|stop|estop)(?!\S)", re.IGNORECASE)

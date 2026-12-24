@@ -351,6 +351,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_processes(verbs)
     from .usage_cmd import register_parser as configure_usage
     configure_usage(verbs)
+    from .browser_cmd import register_parser as configure_browser
+    configure_browser(verbs)
     from .pets import register_parser as configure_pets
     configure_pets(verbs)
     from .skins import register_parser as configure_skins
@@ -11129,6 +11131,12 @@ def cmd_usage(ns: argparse.Namespace, ctx: Context) -> int:
     return run_usage(ns, ctx)
 
 
+def cmd_browser(ns: argparse.Namespace, ctx: Context) -> int:
+    from .browser_cmd import run as run_browser
+
+    return run_browser(ns, ctx)
+
+
 def cmd_pets(ns: argparse.Namespace, ctx: Context) -> int:
     from .pets import run as run_pets
 
@@ -11177,6 +11185,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "hooks": cmd_hooks,
     "processes": cmd_processes,
     "usage": cmd_usage,
+    "browser": cmd_browser,
     "memory": cmd_memory,
     "agents": cmd_agents,
     # argparse names the verb as typed, so each alias dispatches too.
@@ -11236,6 +11245,7 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "config": _edits_config,
     "secrets": _edits_secrets,
     "skin": lambda ns: ns.operation in ("use", "set", "reset"),
+    "browser": lambda ns: ns.action == "attach" and not ns.folder and not ns.cdp,     # its profile folder
     "import": _imports_here,
     "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
     "backup": lambda ns: ns.action in ("create", "cancel"),

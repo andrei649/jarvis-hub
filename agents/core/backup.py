@@ -151,8 +151,10 @@ def is_job_lock(parts: tuple[str, ...]) -> bool:
 # its absence) is put back after the extract; trust changes only through its own
 # ``hub.update_trust`` card. A restore into a new, empty directory keeps the archive's copy.
 _LIVE_STATE_DIRS = ("update",)
-#: H162 review M2: never written by any restore or drill (the archives and the restore trace).
-_NEVER_RESTORED = ("backups",)
+#: H162 review M2: never written by any restore or drill (the archives and the restore trace),
+#: nor archived. So are the profiles of ``nerva browser attach`` (H246): they hold the sign-ins of
+#: the owner's browser, which may be open, and are the browser's to write.
+_NEVER_RESTORED = ("backups", "browser_profiles")
 #: H162 review M1: the credential store (security/: tokens, the secret store, the
 #: credential-shares ledger) and the owner's hooks stay live on an in-place restore unless
 #: the owner asked on the restore card to replace them (``replace_credentials``).
@@ -1365,7 +1367,8 @@ def verify_backup(archive: str, key: Optional[str] = None, *, names: Optional[se
         if excluded:
             # H162 review M2: no archive Nerva makes holds backups/ (create_backup leaves its
             # own output out); one that does would rewrite the restore trace and the archives.
-            report["problem"] = (f"the archive holds {len(excluded)} file(s) under backups/, "
+            where = " and ".join(sorted({f"{parts[0]}/" for parts in excluded}))
+            report["problem"] = (f"the archive holds {len(excluded)} file(s) under {where}, "
                                  "which no Nerva backup contains; it is not restorable")
         if report["problem"]:
             report["ok"] = False

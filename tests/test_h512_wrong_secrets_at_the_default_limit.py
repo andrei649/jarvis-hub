@@ -269,6 +269,7 @@ def _broker(kind):
             "download": ("get", f"{artifact}/download", {}, "x-artifact-ticket"),
             "heartbeat": ("post", f"/controller/{sid}/heartbeat", {}, "x-controller-token"),
             "poll": ("post", f"/controller/{sid}/poll", {"json": {}}, "x-controller-token"),
+            "start": ("post", f"/controller/{sid}/commands/c1/start", {"json": {}}, "x-controller-token"),
             "result": ("post", f"/controller/{sid}/commands/c1/result", {"json": {}}, "x-controller-token"),
             "detach": ("post", f"/controller/{sid}/detach", {}, "x-controller-token"),
         }[kind]
@@ -516,6 +517,7 @@ DOORS = {
         _peer_grant("/api/room-peers/peer/renew", {"v": 1}), "service", "invalid", "room_peer"),
     "browser controller, heartbeat": (_broker("heartbeat"), "service", "invalid", "browser_broker"),
     "browser controller, poll": (_broker("poll"), "service", "invalid", "browser_broker"),
+    "browser controller, start": (_broker("start"), "service", "invalid", "browser_broker"),
     "browser controller, result": (_broker("result"), "service", "invalid", "browser_broker"),
     "browser controller, detach": (_broker("detach"), "service", "invalid", "browser_broker"),
     "browser artifact, upload": (_broker("upload"), "service", "invalid", "browser_broker"),

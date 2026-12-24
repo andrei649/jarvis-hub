@@ -664,6 +664,7 @@ MACHINE_FACING: dict[str, str] = {
     "/api/sync/peer/mailbox": "H040: hub-to-hub ciphertext-only E2E manifest mailbox",
     "/api/browser/broker/controller/{session_id}/heartbeat": "H086: remote browser controller lease heartbeat (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/poll": "H086: remote browser controller command pickup (X-Controller-Token)",
+    "/api/browser/broker/controller/{session_id}/commands/{command_id}/start": "H246: an attached browser asks before it carries a step out (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/commands/{command_id}/result": "H086: remote browser controller step completion report (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/detach": "H086: remote browser controller clean detach (X-Controller-Token)",
     "/api/browser/broker/artifacts/{artifact_id}/upload": "H086: remote browser one-shot HTTPS artifact upload (X-Artifact-Ticket)",

@@ -526,6 +526,9 @@ may retain one fresh profile within one-owner/agent, four-global, 60-second idle
 and ten-minute absolute bounds. Native process/profile/journal cleanup is verified;
 uncertainty retains its owner and makes readiness false.
 
+A plan may instead run in a browser the owner attached (`nerva browser attach`, H246), which needs the
+same prerequisites; see "Use a browser you are signed in to" in `docs/PLAYWRIGHT_OPERATOR.md`.
+
 **Status:** user-guarded `GET /api/browser/status` returns read-only availability,
 without browser launch or DNS lookup. Missing prerequisites or pending cleanup
 return `available:false`. Admin-only session/task projections and close controls

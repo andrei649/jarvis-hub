@@ -333,6 +333,12 @@ async def after_boot(orch) -> None:
                 lambda *sent: loop.call_soon_threadsafe(mirror, *sent))   # a copy starts on the loop
         except Exception:   # the owner's restart notice does not depend on it
             logger.warning("interrupted channel replies not recovered", exc_info=True)
+        try:
+            from .browser_attached import settle_interrupted
+
+            await asyncio.to_thread(settle_interrupted, queue)
+        except Exception:   # nor on this
+            logger.warning("interrupted browser plans not settled", exc_info=True)
         from .restart_notice import notify_completed_restart
 
         await notify_completed_restart(orch, boot_id=BOOT_ID)

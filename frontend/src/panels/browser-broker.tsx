@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPost } from '../api/client';
 import { defineStrings, pick } from '../frame/strings';
 import { Card } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { AttachedBrowsers, type AttachedBrowser } from './attached-browsers';
 
 type BrokerSession = {
   session_id: string;
@@ -19,6 +20,9 @@ type BrokerSession = {
   takeover_started_at?: number | null;
   takeover_expires_at?: number | null;
   handback_note?: string;
+  detached?: boolean;
+  runs_plans?: boolean;
+  plan?: AttachedBrowser['plan'];
 };
 
 type BrokerArtifact = {
@@ -132,9 +136,8 @@ export function BrowserBrokerPanel() {
     apiGet('/api/browser/broker')
       .then((res: any) => {
         setSnap(res);
-        if (!selectedSession && res?.sessions?.length) {
-          setSelectedSession(res.sessions[0].session_id);
-        }
+        const first = (res?.sessions || []).find((item: BrokerSession) => !item.runs_plans);
+        if (!selectedSession && first) setSelectedSession(first.session_id);
       })
       .catch(() => setSnap(null));
   };
@@ -143,7 +146,17 @@ export function BrowserBrokerPanel() {
     refresh();
   }, []);
 
-  const sessions = snap?.sessions || [];
+  const everything = snap?.sessions || [];
+  const attached = everything.filter((item) => item.runs_plans && !item.detached);
+  // An attached browser takes its steps from approved plans; the tools below are for the others.
+  const sessions = everything.filter((item) => !item.runs_plans);
+  const watching = attached.length > 0;
+  useEffect(() => {
+    if (!watching) return undefined;
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [watching]);
+
   const artifacts = snap?.artifacts || [];
   const commands = snap?.recent_commands || [];
   const activeSession = sessions.find((item) => item.session_id === selectedSession) || null;
@@ -282,9 +295,10 @@ export function BrowserBrokerPanel() {
   return (
     <Card
       title={s.cardTitle}
-      sub={sessions.length}
+      sub={everything.length}
       onReload={refresh}
     >
+      <AttachedBrowsers browsers={attached} lang={currentLang()} reload={refresh} />
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 8 }}>
         principal: <code>{snap?.principal_id || 'owner'}</code> · sessions: {sessions.length} · artifacts: {artifacts.length}
       </div>

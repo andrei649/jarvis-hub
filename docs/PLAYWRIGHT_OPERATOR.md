@@ -131,6 +131,87 @@ it. The routes are owner-only: `GET /api/browser/recordings`, and `GET` and `DEL
   when the browser closes. If the hub is killed in mid-run, a part of it can stay there.
 - A data-folder backup made while a video exists holds a copy, which deleting the video does not remove.
 
+## Use a browser you are signed in to
+
+A plan normally runs in a fresh browser without any of your accounts. You can lend it a browser of your own
+instead: you sign in there once, by hand, and an approved plan does its steps in it.
+
+```
+nerva browser attach --name work
+```
+
+This starts your Chrome or Chromium in a window, with a profile of its own that stays in the data folder
+(`browser_profiles/profile-work`), and lends it to approved plans until you press Ctrl-C or close the window.
+Sign in to the sites you need in that window. The next time you attach `work`, sites that remember you still
+do. The folder holds those sign-ins: whoever can read it has them. It is not part of a backup, and a restore
+leaves it alone. "Forget me" deletes it with the rest of the data folder.
+
+| Option | What it does |
+|---|---|
+| `--name NAME` | What the browser is called on the approval card; lower-case letters, digits, `-` and `_` (default `browser`). Each name has its own profile. |
+| `--profile FOLDER` | Keeps the profile in this folder. Chrome does not allow its own default profile folder for this. |
+| `--cdp http://127.0.0.1:9222` | Connects to a Chrome you started yourself with a debugging port. Only a port of this computer is accepted. Nerva opens a tab of its own there and leaves the browser open at the end. Any program on the computer can use such a port, so close that Chrome when you are done. |
+| `--headless` | No window. You cannot sign in or take over in one. |
+
+Some sites do not let you sign in to a browser that a program started. Start Chrome yourself and use `--cdp`
+for those.
+
+**What it needs.** The hub needs the same as for its own browser runs (see "Local runtime prerequisites"):
+`NERVA_PLAYWRIGHT_HOST=1`, `NERVA_UNIFIED_ACTION_API=1`, the Action Kernel, mediation in `enforce`,
+`NERVA_BROWSER_ALLOWED_DOMAINS`, and `requirements-browser.txt` with Chrome on the hub's computer.
+`NERVA_PLAYWRIGHT_HEADLESS` and `NERVA_BROWSER_ALLOW_PRIVATE_URLS` change nothing here. The computer you run
+`attach` on needs the owner token, `requirements-browser.txt` and Chrome. It may be another one than the
+hub's: then `NERVA_HUB_URL` must be an https address.
+
+**What a plan does.** While a browser is attached, the agent may name it (`"browser": "work"`). The card says
+which browser it is and that it is signed in to your accounts. The approval is for these steps in this browser
+as it is attached now: when it is gone, or was attached anew since, the plan is refused and needs a new card.
+The page stays between plans, so a plan need not begin with `navigate`. There is no session (`mode`) and no
+video in an attached browser, and one plan at a time.
+
+The sites are the ones of `NERVA_BROWSER_ALLOWED_DOMAINS`, with the website policy and the address check. They
+are checked right before each step and again on the address the browser reports after it. When a click or a
+redirect left them, nothing of that page goes to the agent, and the plan ends and names the site. The browser
+itself is not fenced in as a fresh one is: the page that a click opens is loaded, and so is what an allowed page
+loads from elsewhere. An element inside a frame of another page is refused. Addresses reach the agent without
+what follows `?` or `#`. What pages say is untrusted text, as in a fresh browser. The launched browser refuses
+downloads, yours in its window too; one you started keeps its own rule.
+
+**Take it over.** `nerva browser take-over work`, or **Take over work** on Console → Build → Browser Broker.
+Nothing is done in the browser while you have it, and the plan waits. A step that is just being carried out may
+still finish within a few seconds. Sign in, answer the captcha, then hand it back, with a note for the agent if
+you like. A click, a field or a `wait` that still looked for its element goes on looking after that. A plan
+waits for as long as you took the browser for (10 minutes; `--minutes` up to 60), and 20 minutes in all. Then
+it ends; it does not go on in a browser you have not handed back. Other approved tasks wait behind it
+meanwhile.
+
+```
+nerva browser list                                  # what runs or waits in each
+nerva browser take-over work --minutes 15
+nerva browser hand-back work --note "signed in"
+nerva browser stop work                             # ends the plan; the browser stays attached
+nerva browser detach work
+```
+
+**What ends a plan.** Each reason is in the result, and nothing is sent after it:
+
+| Reason | What happened |
+|---|---|
+| `browser_plan_stopped`, `browser_emergency_stop` | You stopped it, or the emergency stop did. |
+| `browser_approval_invalid` | The approval no longer holds, for example because Approval mode is off. |
+| `attached_browser_detached`, `attached_browser_lease_expired` | The browser was detached, or its program gave no sign for 30 seconds. |
+| `attached_browser_unavailable`, `attached_browser_changed`, `attached_browser_busy` | No such browser, attached anew since the card, or another plan has it. |
+| `attached_browser_site_refused` | The page is not on an allowed site; `site` names it. |
+| `attached_browser_step_failed`, `attached_browser_no_answer`, `browser_timeout` | The step did not work, got no answer, or the plan took more than two minutes without your time. |
+| `browser_handback_expired` | You did not hand the browser back in time. |
+| `attached_browser_interrupted` | The hub ended while the plan ran. |
+
+When a step was already with the browser, it may have been carried out, and the result says so. An answer that
+comes late, twice, or from an earlier attachment is refused.
+
+After a restart of the hub no plan goes on by itself. The program attaches the browser again by itself; ask for
+the plan again. The key of an attachment is known only to the hub and the program, and no list or log shows it.
+
 ## Network and cleanup
 
 All DNS answers must pass public policy. The same declared authority pins and
@@ -158,8 +239,8 @@ no native acceptance. These 35 cases are not a claim of 35 distinct launches.
 Canonical integration additionally found an idle-journal assertion race; its settled
 cleanup regression and subsequent runtime result are recorded separately.
 
-Vision/dialog tools, CDP/browser_exec, other engines, LAN sidecar,
-owner-profile consent and snapshot spill remain accepted follow-ups.
+Vision/dialog tools, browser_exec, other engines, LAN sidecar
+and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate
 acceptance. Low-level driver methods do not make those tools callable.
 
