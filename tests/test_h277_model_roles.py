@@ -309,10 +309,16 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
     guard = (REPO / "agents/core/boot_guards.py").read_text(encoding="utf-8")
     assert re.findall(r"JARVIS_ROLE_VIDEO\w*", guard) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
     assert not re.search(r"resolve\(\s*[\"']video[\"']", guard)
+    # H030: the setup note tells the owner which of these to set. It reads only the consent
+    # switch, and takes every route from the policy.
+    note = (REPO / "agents/core/tool_setup.py").read_text(encoding="utf-8")
+    assert re.findall(r"env_\w+\(\s*[\"'](JARVIS_ROLE_VIDEO\w*)", note) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
+    assert not re.search(r"resolve\(\s*[\"']video[\"']", note) and "environ" not in note
     assert sorted(offenders) == [
         "agents/core/boot_guards.py",
         "agents/core/llm/video_policy.py", "agents/core/llm/video_retry.py",
         "agents/core/llm/video_routes.py",
+        "agents/core/tool_setup.py",
     ]
 
 

@@ -571,6 +571,12 @@ MACHINE_FACING: dict[str, str] = {
         "trainers/scripts; JSONL for a fine-tune, not a HUD view",
     # /api/status/slots left this list with HUD Phase B: the Work overview's "Running now" reads the
     # slot holders (frontend/src/signals/hooks.ts useSlots), as `nerva status` does.
+    "/api/skills/imported/update":
+        "H024: `nerva skills update NAME` (agents/cli/skill_sources.py) moves an installed skill to "
+        "a newer commit of its source, after the terminal showed what changes",
+    "/api/skills/updates":
+        "H024: `nerva skills opt-out|opt-in NAME` (agents/cli/skill_sources.py) keeps one skill as it "
+        "is, or lets it be updated again",
     "/api/skills/bundles/reload":
         "H026: `nerva skills bundles reload` (agents/cli/nerva.py) re-reads hand-edited bundle "
         "files and reports the changes; the HUD's GET /api/skills/bundles already re-scans a "
