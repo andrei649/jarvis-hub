@@ -20,6 +20,7 @@ from agents.core.office_export import (
 )
 from agents.core.routers._deps import _web, admin_guard, user_guard
 
+from agents.core.session_access import kept_apart, may_see
 from agents.core.web_helpers import nocache_json, error_json, read_bounded_body
 from agents.core.app_state import get_orch
 from agents.core.workspace import extract
@@ -70,6 +71,11 @@ def _get_canvas():
         from agents.core.canvas import CanvasStore
         _canvas_store = CanvasStore()
     return _canvas_store
+
+
+def _theirs(el_id: str) -> bool:
+    """Whether the caller may touch this element (H435): a guest only what a guest put there."""
+    return not kept_apart() or may_see(_get_canvas().get(el_id))
 
 
 class CanvasPostBody(BaseModel):
@@ -346,7 +352,7 @@ async def canvas_blender_export(request: Request):
 
 @router.get("/api/canvas", dependencies=[Depends(user_guard)])
 async def canvas_list(agent: Optional[str] = None):
-    return nocache_json({"elements": _get_canvas().list(agent)})
+    return nocache_json({"elements": [el for el in _get_canvas().list(agent) if may_see(el)]})
 
 
 @router.get("/api/canvas/pointers", dependencies=[Depends(user_guard)])
@@ -354,7 +360,7 @@ async def canvas_pointers():
     """H309 — only the live tips and tours, with the hub's clock: what the HUD's pointer
     overlay polls, instead of the whole canvas every few seconds."""
     now = time.time()
-    return nocache_json({"elements": _get_canvas().pointers(now), "now": now})
+    return nocache_json({"elements": [el for el in _get_canvas().pointers(now) if may_see(el)], "now": now})
 
 
 @router.post("/api/canvas/post", dependencies=[Depends(user_guard)])
@@ -373,16 +379,19 @@ async def canvas_post(body: CanvasPostBody, request: Request):
 
 @router.post("/api/canvas/{el_id}/pin", dependencies=[Depends(user_guard)])
 async def canvas_pin(el_id: str, pinned: bool = True):
-    el = _get_canvas().pin(el_id, pinned)
+    el = _get_canvas().pin(el_id, pinned) if _theirs(el_id) else None
     return nocache_json(el or {"error": "not found"}, status_code=200 if el else 404)
 
 
 @router.delete("/api/canvas/{el_id}", dependencies=[Depends(user_guard)])
 async def canvas_remove(el_id: str):
-    ok = _get_canvas().remove(el_id)
+    ok = _theirs(el_id) and _get_canvas().remove(el_id)
     return nocache_json({"removed": ok}, status_code=200 if ok else 404)
 
 
 @router.post("/api/canvas/clear", dependencies=[Depends(user_guard)])
 async def canvas_clear(agent: Optional[str] = None, keep_pinned: bool = True):
+    if kept_apart():
+        theirs = [el for el in _get_canvas().list(agent) if may_see(el) and not (keep_pinned and el.get("pinned"))]
+        return nocache_json({"removed": sum(_get_canvas().remove(el["id"]) for el in theirs)})
     return nocache_json({"removed": _get_canvas().clear(agent, keep_pinned=keep_pinned)})

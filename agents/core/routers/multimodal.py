@@ -582,9 +582,15 @@ def media_catalog(
     metadata, not all filtered matches or an exact ingestion snapshot.
     """
     from agents.core.media_library import gallery_page
+    from agents.core.session_access import HOUSE_GUEST, kept_apart
+
     generated, attached = env_flag("JARVIS_MEDIA_CATALOG"), env_flag("JARVIS_BINARY_ARTIFACTS")
+    # H435: a generated item carries the words it was asked for with and no author, so guests
+    # see only the attachments guests uploaded.
+    guest = kept_apart()
     try:
-        result = gallery_page(generated=generated, attached=attached, q=q or '', kind=kind or '', limit=limit, cursor=cursor)
+        result = gallery_page(generated=generated and not guest, attached=attached, q=q or '', kind=kind or '',
+                              limit=limit, cursor=cursor, agent=HOUSE_GUEST if guest else None)
     except ValueError:
         return nocache_json({'error': 'Invalid gallery request; refresh the catalog.'}, status_code=400)
     return nocache_json({"enabled": generated or attached, **result})

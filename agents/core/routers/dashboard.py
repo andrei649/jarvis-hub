@@ -35,6 +35,7 @@ from agents.core import settings_db
 from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
 from agents.core.routers._deps import admin_guard, presented_capability, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -181,6 +182,7 @@ async def get_tasks(
         # keeps admin-only. Titles/decisions/status only — never payload/result.
         d.pop("payload", None)
         d.pop("result", None)
+        d = without_words(d, "title", "label", "mediation_scope", "reason")     # H435: what was asked, and why it was decided so
         # Ensure owner, state, label, and project are present for React component compatibility (e.g. NetworkBrain)
         d["owner"] = d.get("owner") or d.get("agent_id") or d.get("agent") or "jarvis"
         d["state"] = d.get("state") or d.get("status") or "done"
@@ -262,6 +264,9 @@ async def dashboard_today(days: int = Query(1, ge=1, le=30), limit: int = Query(
 
     from agents.core.memory.timeline import build_unified_digest
     body = build_unified_digest(queue, memory_entries, days=days, limit=limit, kind=kind, learned=learned)
+    # H435: an action's title repeats what the owner asked for; what was learned is shared.
+    body["items"] = [without_words(item, "title") if item["kind"] == "action" or item.get("source") == "task"
+                     else item for item in body["items"]]
     if drift:
         body["drift"] = drift
     return nocache_json(body)

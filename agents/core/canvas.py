@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
+from .session_access import signature
 
 DEFAULT_PATH = data_path("canvas.json")
 
@@ -194,6 +195,7 @@ class CanvasStore(JsonStore):
             "payload": clean,
             "pinned": bool(pinned),
             "created_at": time.time(),
+            **signature(),                         # H435: a guest sees what guests put here
         }
         with self._lock:
             self._elements.append(el)

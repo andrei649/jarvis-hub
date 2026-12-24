@@ -849,13 +849,16 @@ async def test_the_sessions_command_shows_the_owner_each_title():
 @pytest.mark.parametrize("principal", [{"channel": "widget"}, {"channel": "telegram", "sender": "guest"},
                                        {"channel": "web"}])
 async def test_the_sessions_command_shows_no_title_to_anyone_else(principal, user_tier_allowed):
-    """A title is the opening words of the owner's conversation: a widget visitor or a
-    paired guest sees the ids and times /sessions always showed, never the words."""
+    """A title is the opening words of the owner's conversation: nobody else sees the words.
+    H435: a widget visitor or a paired guest is not told of the owner's conversations at all."""
     from agents.core.commands import Principal, build_default_registry
 
     orch = SimpleNamespace(checkpoints=SimpleNamespace(get_sessions=lambda limit=20, **_: _COMMAND_ROWS))
     out = await build_default_registry().dispatch("/sessions", orch=orch, principal=Principal(**principal))
-    assert out.reply.splitlines()[1:] == ["s-1  2026-09-26", "s-2  2026-09-25"]
+    if principal["channel"] == "web":
+        assert out.reply.splitlines()[1:] == ["s-1  2026-09-26", "s-2  2026-09-25"]
+    else:
+        assert out.reply == "No sessions recorded."
 
 
 def test_the_owner_switch_is_a_memory_toggle_on_by_default():

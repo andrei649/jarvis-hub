@@ -16,6 +16,7 @@ from typing import Optional
 
 from agents.core.paths import data_path
 from agents.core.persistence.shared_file import one_writer, use_wal
+from agents.core.session_access import PUBLIC_ROWS_SQL
 
 logger = logging.getLogger("jarvis.checkpoint")
 
@@ -251,6 +252,8 @@ class CheckpointManager:
         initialize_fragments(self._conn)
         from .own_messages import initialize as initialize_own_messages
         initialize_own_messages(self._conn)
+        from .session_access import initialize as initialize_access
+        initialize_access(self._conn)
         from .session_titles import initialize_title_index
         initialize_title_index(self._conn)
         # list_sessions() orders by started_at and the table grows one row per
@@ -264,8 +267,12 @@ class CheckpointManager:
         if not self._conn:
             return False
         try:
+            # H435: the conversation the hub is on, never the one of the turn that happened to
+            # trigger the save: a restart would put the owner's HUD on a visitor's.
+            sid = getattr(orchestrator, "_session_id_default", None)
+            sid = sid if isinstance(sid, str) and sid else orchestrator.session_id
             state = {
-                "session_id": orchestrator.session_id,
+                "session_id": sid,
                 "agent_ids": list(orchestrator.agents.keys()),
                 "channel_ids": list(orchestrator.channels.keys()),
                 "llm_backend": orchestrator.llm_router.name,
@@ -274,7 +281,7 @@ class CheckpointManager:
             with self._lock:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO checkpoints (agent_id, session_id, state, data, created_at) VALUES (?, ?, ?, ?, ?)",
-                    ("orchestrator", orchestrator.session_id, "running",
+                    ("orchestrator", sid, "running",
                      json.dumps(state, ensure_ascii=False), state["timestamp"]),
                 )
                 self._conn.commit()
@@ -873,6 +880,17 @@ class CheckpointManager:
             "kept_at": at or datetime.now(timezone.utc).isoformat(),
         })
 
+    def reopen_idle(self, session_id: str) -> bool | None:
+        """H435 — somebody writes again in a conversation that was archived for lying idle: it
+        is back in its list. One the owner archived by hand stays where the owner put it."""
+        if not self._conn:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM sessions WHERE id=? AND json_valid(metadata) "
+                "AND json_extract(metadata, '$.archived_reason')='auto_idle'", (session_id,)).fetchone()
+        return self.unarchive(session_id) if row else False
+
     def set_session_project(self, session_id: str, project_id: str | None) -> bool | None:
         """Attach a conversation lineage to a local project/board id, or detach with None."""
         if project_id is not None and (
@@ -910,7 +928,8 @@ class CheckpointManager:
             with self._lock:
                 row = self._conn.execute(
                     f"SELECT COUNT(*) FROM sessions WHERE {self._ARCHIVED_SQL} IS NULL"  # nosec B608 - fixed SQL fragments
-                    f" AND {self._ACTIVITY_SQL} >= ? AND {self._LISTED_SQL}", (since,)).fetchone()
+                    f" AND {self._ACTIVITY_SQL} >= ? AND {self._LISTED_SQL} AND NOT {PUBLIC_ROWS_SQL}",
+                    (since,)).fetchone()
             return int(row[0])
         except Exception as e:
             logger.warning(f"Failed to count active sessions: {e}")
@@ -1085,6 +1104,7 @@ class CheckpointManager:
                        ("session_history_rewinds", "rewind", "session_id", False),
                        ("session_imports", "import", "session_id", False),
                        ("session_heartbeats", "heartbeat", "session_id", False),
+                       ("session_speakers", "speakers", "session_id", True),
                        ("sessions", "session", "id", False))
 
     def session_rows_for_backup(self, session_id: str) -> dict:
@@ -1418,26 +1438,38 @@ class CheckpointManager:
         except Exception as e:
             logger.warning(f"Failed to note the channel of a session: {e}")
 
-    def _sessions_sql(self, *, archived: bool | None, native_only: bool, hide_continuations: bool) -> str:
+    def _sessions_sql(self, *, archived: bool | None, native_only: bool, hide_continuations: bool,
+                      guest_only: bool = False, visitors: bool = False) -> str:
         """The list statement for one view: fixed clauses joined, one ``?`` (the limit)."""
         clauses = []
         if hide_continuations:
-            clauses.extend((self._LISTED_SQL, self._HISTORY_SQL))
+            clauses.extend((self._LISTED_SQL, self._HISTORY_SQL, self._door_sql(visitors)))
         if archived is True:
             clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL")
         elif archived is False:
             clauses.append(f"{self._ARCHIVED_SQL} IS NULL")
         if native_only:
             clauses.append("id NOT IN (SELECT session_id FROM session_imports)")
+        if guest_only:
+            from .session_access import GUEST_ROWS_SQL
+            clauses.append(GUEST_ROWS_SQL)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return f"SELECT * FROM sessions{where} ORDER BY started_at DESC LIMIT ?"  # nosec B608 - fixed SQL fragments
 
+    @staticmethod
+    def _door_sql(visitors: bool) -> str:
+        """H435 — the public doors' conversations, or everything but them: any number of
+        strangers can start one, so they never share a list, or its limit, with the owner's."""
+        return PUBLIC_ROWS_SQL if visitors else f"NOT {PUBLIC_ROWS_SQL}"
+
     def get_sessions(self, limit: int = 20, *, archived: bool | None = None,
-                     native_only: bool = False, hide_continuations: bool = False) -> list[dict]:
+                     native_only: bool = False, hide_continuations: bool = False,
+                     guest_only: bool = False, visitors: bool = False) -> list[dict]:
         """The newest sessions; ``archived`` True lists only archived ones, False only
         the others, None (the default, for existing callers) all of them. ``native_only``
         drops rows with a foreign-lineage receipt before the limit, so a window of
-        newer imported/derived rows never empties a guest's list.
+        newer imported/derived rows never empties a guest's list. ``guest_only`` (H435)
+        keeps only the conversations a person on the user token may read, before the limit.
 
         H440: ``hide_continuations`` is the pickers' view — one row per place a
         conversation can be picked up. A session that was continued and not used since is
@@ -1447,25 +1479,30 @@ class CheckpointManager:
         after its newest continuation was made: its later turns are in no continuation,
         so it stays a row of its own (``continued_sessions`` tells which rows those are).
         No session is unreachable: a hidden one always has a listed descendant that
-        carries everything it held."""
+        carries everything it held. That view leaves the public doors' conversations out;
+        ``visitors`` lists those instead (H435)."""
         if not self._conn:
             return []
         try:
             with self._lock:
                 cursor = self._conn.execute(self._sessions_sql(
-                    archived=archived, native_only=native_only, hide_continuations=hide_continuations), (limit,))
+                    archived=archived, native_only=native_only, hide_continuations=hide_continuations,
+                    guest_only=guest_only, visitors=visitors), (limit,))
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchall()
+            # H435: a session whose speaker could not be recorded is the owner's until proven otherwise
+            held = self.__dict__.get("_unrecorded_speakers", ()) if guest_only else ()
             # ``title_key`` is the store's own lookup column, never part of a row's shape
-            return [{name: value for name, value in zip(columns, row) if name != "title_key"} for row in rows]
+            return [{name: value for name, value in zip(columns, row) if name != "title_key"} for row in rows
+                    if row[0] not in held]
         except Exception as e:
             logger.warning(f"Failed to get sessions: {e}")
         return []
 
     def get_sessions_page(self, limit: int = 20, *, archived: bool = False,
                           before: tuple[str | None, str] | None = None,
-                          project_id: str | None = None,
-                          telegram: str | None = None) -> tuple[list[dict], bool]:
+                          project_id: str | None = None, telegram: str | None = None,
+                          visitors: bool = False) -> tuple[list[dict], bool]:
         """Return one bounded, deterministic page of listed sessions for owner UI.
 
         This deliberately leaves ``get_sessions`` and its callers unchanged. The
@@ -1493,7 +1530,7 @@ class CheckpointManager:
             if len(session_id) > 128 or not session_id or len(started_at or "") > 128:
                 raise ValueError("invalid session page boundary")
 
-        clauses = [self._LISTED_SQL, self._HISTORY_SQL]
+        clauses = [self._LISTED_SQL, self._HISTORY_SQL, self._door_sql(visitors)]
         clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL" if archived
                        else f"{self._ARCHIVED_SQL} IS NULL")
         params: list[object] = []

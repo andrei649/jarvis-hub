@@ -42,7 +42,9 @@ def context(tmp_path, monkeypatch):
     cp.create_session_record(native)
     memory = MemoryManager(graph_backend="memory")
     memory.set_checkpoint_manager(cp)
-    orch = SimpleNamespace(checkpoints=cp, memory=memory, session_id=native)
+    # The household view (H435's ``shared``): what is private here is the foreign history alone.
+    orch = SimpleNamespace(checkpoints=cp, memory=memory, session_id=native,
+                           get_setting=lambda key, default=None: "shared" if key == "memory.guest_conversations" else default)
     monkeypatch.setattr(web, "orch", orch)
     # ASGI requests exercise the real app without its lifespan boot replacing the
     # synthetic orchestrator or launching background channels.

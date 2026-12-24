@@ -1807,11 +1807,11 @@ class AutonomyCoordinator:
             return getattr(agents.get(agent_id), "tools", None)
 
         def _on_shared_session() -> bool:
-            # H315 review — a turn with no session of its own runs on the HUD's shared
-            # session; what a session-scoped tool keeps there is the owner's. A double
-            # without the probe counts as shared (fail closed).
+            # H315 review — what a session-scoped tool keeps on the HUD's shared session is the
+            # owner's (no probe: fail closed). H435: a public door's caller keeps nothing either.
+            from .session_access import public_session
             probe = getattr(self._orch, "on_shared_session", None)
-            return True if not callable(probe) else bool(probe())
+            return not callable(probe) or bool(probe()) or public_session(getattr(self._orch, "session_id", None))
 
         # K1 — the model may write one script that orchestrates many tool calls. Off
         # unless `llm.execute_code` is on, and registered last on purpose: the tool

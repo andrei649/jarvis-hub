@@ -258,11 +258,12 @@ def _page_cursor(value, filters):
         raise ValueError('invalid_gallery_cursor') from exc
 
 
-def gallery_page(root=None, *, generated=False, attached=False, q='', kind='', limit=200, cursor=None):
+def gallery_page(root=None, *, generated=False, attached=False, q='', kind='', limit=200, cursor=None, agent=None):
     """Scan <=200 candidates, preserving continuation through zero-match pages.
 
     The upper key excludes newer appends, not later backdated insertions. Metadata
     loads remain bounded by existing stores; only candidate headers are opened.
+    *agent* leaves only the attachments that one uploaded.
     """
     import base64
     import json
@@ -278,7 +279,8 @@ def gallery_page(root=None, *, generated=False, attached=False, q='', kind='', l
     records, invalid = catalog_snapshot(root) if generated else ({}, 0)
     candidates = [dict(row, source='generated') for row in records.values()]
     if attached:
-        candidates.extend(dict(row, source='attachment') for row in BinaryArtifactStore(root).all())
+        candidates.extend(dict(row, source='attachment') for row in BinaryArtifactStore(root).all()
+                          if agent is None or row['agent'] == agent)
     candidates.sort(key=_gallery_key, reverse=True)
     total = len(candidates)
     if upper is None and candidates:

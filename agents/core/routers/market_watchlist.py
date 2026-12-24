@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, nocache_json
 
 router = APIRouter(tags=["market"])
@@ -32,7 +33,7 @@ async def market_watchlist_saved():
     """The curated, persisted watchlist + stats (symbols/bands the owner saved once)."""
     from agents.core.market.watchlist_store import WatchlistStore
     s = WatchlistStore()
-    return nocache_json({"watches": s.list(), "stats": s.stats()})
+    return nocache_json({"watches": without_words(s.list(), "note"), "stats": s.stats()})
 
 
 @router.post("/api/market/watchlist/saved", dependencies=[Depends(user_guard)])

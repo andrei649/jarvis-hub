@@ -51,6 +51,16 @@ export function resumeTarget(s: any): string {
   return typeof s?.resume_id === 'string' && s.resume_id ? s.resume_id : sid;
 }
 
+const SPEAKER_NAMES: Record<string, string> = { house_guest: 'user token', guest: 'guest', system: 'automatic', unknown: 'unidentified' };
+
+/** H435: who is recorded in a conversation besides the owner, as `guest via widget`; empty when nobody is.
+    `unidentified` is the hub's own microphone: whoever is in the room can speak into it. */
+export function spokenBy(speakers: unknown): string {
+  return (Array.isArray(speakers) ? speakers : [])
+    .filter(row => typeof row?.surface === 'string' && typeof SPEAKER_NAMES[row?.speaker] === 'string')
+    .map(row => `${SPEAKER_NAMES[row.speaker]} via ${row.surface}`).join(', ');
+}
+
 /** "[3 tool calls: a, b]" — the count of calls, then the distinct names. */
 export function toolLine(entry: any): string {
   const n = Number(entry?.tool_calls) || 0;
@@ -135,18 +145,20 @@ const readStatusKey = 'hud.sessions.read-state';
 type TelegramFilter = '' | 'only' | 'hide';
 
 function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false,
-  telegram: TelegramFilter = ''): string {
+  telegram: TelegramFilter = '', visitors = false): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (projectId) params.set('project_id', projectId);
   if (activity) params.set('activity', 'true');
   if (readState) params.set('read_state', 'true');
   if (telegram) params.set('telegram', telegram);
+  if (visitors) params.set('visitors', 'true');
   return `/sessions/page?${params.toString()}`;
 }
 
-function legacySessionPath(archived: boolean): string {
-  return archived ? '/sessions?archived=true' : '/sessions';
+function legacySessionPath(archived: boolean, visitors: boolean): string {
+  const query = [archived && 'archived=true', visitors && 'visitors=true'].filter(Boolean).join('&');
+  return query ? `/sessions?${query}` : '/sessions';
 }
 
 const SOURCES = ['native', 'hermes', 'claude', 'codex', 'nerva', 'unknown'];
@@ -245,6 +257,8 @@ export function partDeleted(err: any): string {
 
 export function SessionsPanel() {
   const [archived, setArchived] = useState(false);
+  /** H435: website visitors', webhooks' and other people's MCP conversations, apart from the owner's. */
+  const [visitors, setVisitors] = useState(false);
   const [projectFilter, setProjectFilter] = useState('');
   const [telegramFilter, setTelegramFilter] = useState<TelegramFilter>('');
   const [projects, setProjects] = useState<{id: string; title: string}[] | null>(null);
@@ -323,7 +337,7 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     setReadStatusUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus, telegramFilter), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus, telegramFilter, visitors), { admin: true });
       if (!current()) return;
       if (telegramFilter && Array.isArray((result as any)?.sessions) && !('telegram' in (result as any)))
         throw new Error('This hub cannot filter Telegram chats. Update it, or choose All channels.');
@@ -348,7 +362,7 @@ export function SessionsPanel() {
         return;
       }
       try {
-        const legacy: any = await apiGet(legacySessionPath(archived));
+        const legacy: any = await apiGet(legacySessionPath(archived, visitors));
         if (!current()) return;
         if (!Array.isArray(legacy?.sessions)) throw new Error('The hub returned an invalid session list');
         setList(uniqueSessions(legacy.sessions));
@@ -362,7 +376,7 @@ export function SessionsPanel() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, projectFilter, telegramFilter, showActivity, showReadStatus, clearPreview]);
+  }, [archived, visitors, projectFilter, telegramFilter, showActivity, showReadStatus, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
@@ -438,7 +452,7 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady, telegramFilter), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady, telegramFilter, visitors), { admin: true });
       if (!current()) return;
       const missingRead = readStatusReady && Array.isArray(result?.sessions) && result.sessions.length > 0
         && result.sessions.every((row: any) => row && typeof row === 'object' && !('read_state' in row));
@@ -459,7 +473,7 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, telegramFilter, activityReady, readStatusReady, loading, nextCursor]);
+  }, [archived, visitors, projectFilter, telegramFilter, activityReady, readStatusReady, loading, nextCursor]);
 
   const openPreview = async (sid: string, from?: number) => {
     const generation = ++previewGeneration.current;
@@ -674,8 +688,8 @@ export function SessionsPanel() {
       .finally(() => { if (current()) setBusy(''); });
   };
   const confirmingMore = Number(list.find((s: any) => (s?.session_id || s?.id) === confirming)?.continuations) || 0;
-  const flip = (next: boolean, nextProject = projectFilter, nextTelegram = telegramFilter) => {
-    if (next === archived && nextProject === projectFilter && nextTelegram === telegramFilter) return;
+  const flip = (next: boolean, nextProject = projectFilter, nextTelegram = telegramFilter, nextVisitors = visitors) => {
+    if (next === archived && nextProject === projectFilter && nextTelegram === telegramFilter && nextVisitors === visitors) return;
     clearPreview();
     ++scopeGeneration.current;
     ++mutationGeneration.current;
@@ -693,6 +707,7 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     seenCursors.current.clear();
     setArchived(next);
+    setVisitors(nextVisitors);
     setProjectFilter(nextProject);
     setTelegramFilter(nextTelegram);
     setQuery('');
@@ -728,7 +743,7 @@ export function SessionsPanel() {
     }
   };
   const afterRestore = (result: { archived: boolean }) => {
-    if (result.archived !== archived || projectFilter || telegramFilter) flip(result.archived, '', '');
+    if (result.archived !== archived || projectFilter || telegramFilter || visitors) flip(result.archived, '', '', false);
     else {
       clearPreview();
       setQuery(''); setAgentFilter('all'); setDateFilter('all');
@@ -737,10 +752,16 @@ export function SessionsPanel() {
     }
   };
   return <Card title={archived ? 'ARCHIVED CHATS' : 'SESSIONS'} live={asLive(!loading && !listError)} sub={list.length} onReload={() => reload(showReadStatus)}>
-    <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-      <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
-      <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
+    <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+      <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6 }}>
+        <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
+        <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
+      </div>
+      <button className="tool-btn" aria-pressed={visitors} onClick={() => flip(archived, projectFilter, telegramFilter, !visitors)}>visitors</button>
     </div>
+    {visitors && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
+      Conversations of website visitors, webhooks and MCP clients that are not yours. Each is put away after 7 idle days, under archived.
+    </div>}
     <SessionRestore onImported={afterRestore} />
     {!paginationUnavailable && <SessionPrune chosen={chosen} disabled={!!busy || loading} onOpen={setPruning}
       onChanged={() => { clearPreview(); setTicked(new Set()); reload(); }} />}
@@ -898,6 +919,8 @@ export function SessionsPanel() {
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: s.read_state === 'unread' ? 'var(--amber)' : 'var(--ink-2)' }}>
           <span aria-hidden="true">● </span>{s.read_state}
         </span>}
+        {spokenBy(s?.speakers) && <span data-testid="speakers-badge" title="who has spoken in this conversation besides the owner; 'unidentified' is a speaker the hub cannot place, such as its microphone"
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>{spokenBy(s.speakers)}</span>}
         {activityReady && <>
           <span data-testid="session-source" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.source}</span>
           <span data-testid="session-tool-count" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>

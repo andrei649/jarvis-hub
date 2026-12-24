@@ -24,10 +24,11 @@ the operator's planners are all written by someone else.
   the model can act on. A refused call changes nothing.
 
 Whose plan it is (the H315 review). A turn that binds no session of its own runs on the
-shared default session, the HUD's, and so do a widget visitor, a webhook, a job and a
-subagent. The plan kept there is the owner's: a turn on it that is not the owner's is
+shared default session, the HUD's, and so do a job and a subagent. The plan kept there is the owner's: a turn on it that is not the owner's is
 refused ``todo_shared_session`` and is never read the plan, and the tool is not offered
-to it (``tool_profiles.SESSION_SCOPED_TOOLS``). A turn on a session of its own (a chat of
+to it (``tool_profiles.SESSION_SCOPED_TOOLS``). A widget visitor or a webhook, each on a
+conversation of its own since H435, is refused the same way: there can be any number of
+them, and the store of plans is bounded. Any other turn on a session of its own (a chat of
 its own, an explicit session) keeps its own plan, whoever it is.
 
 Where its text came from. Each item records the posture of the turn that wrote its text
@@ -92,8 +93,7 @@ _BLANK = frozenset("ᅟᅠㅤﾠ⠀")
 _ARG_FIELDS = frozenset({"todos", "merge"})
 _ITEM_FIELDS = frozenset({"id", "content", "status", "parent"})
 SHARED_SESSION_DETAIL = (
-    "this turn runs on the owner's shared conversation, where only the owner's own turns "
-    "keep a list: plan in your reply instead"
+    "only the owner's own turns keep a list in this conversation: plan in your reply instead"
 )
 
 INPUT_SCHEMA: dict[str, Any] = {

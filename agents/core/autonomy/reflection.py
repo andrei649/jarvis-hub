@@ -242,6 +242,10 @@ class DailyReflector:
         manager = getattr(self._memory, "_checkpoint_mgr", None)
         if manager is not None and status(manager, session_id).tainted:
             return ""
+        # H435: what only a guest or a visitor said is not the owner's to learn from.
+        from agents.core.session_access import strangers_only
+        if manager is not None and await asyncio.to_thread(strangers_only, manager, session_id):
+            return ""
         turns = await self._memory.get_history(session_id, last_n=60)
         if not turns:
             return ""

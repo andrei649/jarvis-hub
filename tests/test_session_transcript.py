@@ -30,6 +30,14 @@ def host(tmp_path, monkeypatch):
     cp.close()
 
 
+def household(monkeypatch, orch):
+    """H435's ``shared`` choice: the user token also reads the owner's conversations."""
+    from agents import web
+
+    monkeypatch.setattr(web, "orch", orch)      # the hub whose settings the guard reads
+    orch.get_setting = lambda key, default=None: "shared" if key == "memory.guest_conversations" else default
+
+
 async def seed(orch, sid="chosen", text="chosen text"):
     orch.checkpoints.create_session_record(sid)
     await orch.memory.new_session(sid)
@@ -43,6 +51,7 @@ async def test_board_receipt_only_in_owner_resume_projection(host, monkeypatch):
     from agents.core import context_refs
 
     orch, _ = host
+    household(monkeypatch, orch)
     orch.checkpoints.create_session_record("chosen")
     await orch.memory.new_session("chosen")
     expansion = context_refs.attach_editor_content(None, "Question", [{"name": "Board", "text": "reviewed"}])
@@ -204,6 +213,7 @@ async def test_history_reference_owner_cloud_command_and_stale_refusals_before_m
     from agents import web
 
     orch, _ = host
+    household(monkeypatch, orch)
     await seed(orch)
     await seed(orch, "destination", "current question")
     orch.session_id = "destination"

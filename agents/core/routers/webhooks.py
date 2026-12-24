@@ -901,6 +901,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # From here every way out notes the delivery's outcome on the hook, so the detail
     # pane never shows an earlier success for a call that delivered nothing.
     channel = store.destination(live)
+    from agents.core.session_access import outside_session, outside_turn
 
     # TASK-3: wrap external webhook payload text with taint provenance at ingress.
     tainted_text = TaintedStr(text, source=f"webhook:{hook_id}")
@@ -922,7 +923,9 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
 
     if hook["target_type"] == "agent":
         try:
-            reply = await orch.handle_input(tainted_text, channel="webhook", agent_override=hook["target"])
+            # H435: the sender is not the owner, so each hook has a conversation of its own.
+            reply = await outside_turn(orch, tainted_text, channel="webhook", who=str(hook_id),
+                                       agent_override=hook["target"])
         except Exception as exc:
             # The turn did not finish: say so on the hook, and let the sender's retry run it.
             _record(store, hook_id, channel, False, f"the turn failed: {type(exc).__name__}")
@@ -961,7 +964,9 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # downgrades an inbound parent, so this binding is what the kernel sees.
     origin_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        result = await engine.run(pipeline, initial_input=tainted_text)
+        # H435: … and runs on the hook's own conversation, never on the one the owner has open.
+        async with outside_session(orch, channel="webhook", who=str(hook_id)):
+            result = await engine.run(pipeline, initial_input=tainted_text)
     except Exception as exc:
         _record(store, hook_id, channel, False, f"the workflow run failed: {type(exc).__name__}")
         return error_json(exc, 200, "workflow run failed", extra={"ok": False, "target": hook["target"]})

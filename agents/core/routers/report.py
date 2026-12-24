@@ -32,6 +32,7 @@ from agents.core.day_report import (
 )
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import user_guard
+from agents.core.session_access import INTENT_WORDS, without_words
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["report"])
@@ -113,7 +114,7 @@ async def report_today(format: str = Query("json", pattern="^(json|html)$")):
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    report = await asyncio.to_thread(_build, orch)
+    report = without_words(await asyncio.to_thread(_build, orch), "title")     # H435: what the owner asked for
     if format == "html":
         return HTMLResponse(render_report_html(report), headers=_NO_STORE)
     return nocache_json(report)
@@ -160,7 +161,7 @@ async def report_receipt(audit_id: str):
         return err
     out = await asyncio.to_thread(build_receipt, log, audit_id)
     if out["ok"]:
-        return nocache_json(out["receipt"])
+        return nocache_json(without_words(out["receipt"], *INTENT_WORDS))
     reason = out["reason"]
     status = 400 if reason == "bad_audit_id" else 404 if reason == "not_found" else 503
     return nocache_json({"error": reason}, status_code=status)

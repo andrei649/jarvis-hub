@@ -225,9 +225,14 @@ async def http_owner_guard(checkpoints, sid: str | None, request: Request) -> Or
         origin = await asyncio.to_thread(status, checkpoints, sid)
     except ForeignHistoryRefused as exc:
         raise HTTPException(status_code=exc.status, detail=exc.reason) from exc
-    if origin.tainted:
-        from agents import web
+    from agents import web
 
+    if origin.tainted:
         if not web._web_principal(request).admin:
+            raise HTTPException(status_code=403, detail="owner required")
+    elif web._separated_guest(request):
+        # H435: a person on the user token reads their own side's conversations, not the owner's.
+        from .session_access import guest_may_read
+        if not await asyncio.to_thread(guest_may_read, checkpoints, sid):
             raise HTTPException(status_code=403, detail="owner required")
     return origin

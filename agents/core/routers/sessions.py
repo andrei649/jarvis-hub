@@ -202,8 +202,11 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
 
 
 def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool,
-                            project_id: str | None = None, telegram: str | None = None) -> str:
+                            project_id: str | None = None, telegram: str | None = None,
+                            visitors: bool = False) -> str:
     payload = {"v": 1, "archived": archived, "started_at": started_at, "id": session_id}
+    if visitors:
+        payload["visitors"] = True
     if project_id is not None:
         payload["project_id"] = project_id
     if telegram is not None:
@@ -213,7 +216,7 @@ def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: b
 
 
 def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None,
-                            telegram: str | None = None) -> tuple[str | None, str]:
+                            telegram: str | None = None, visitors: bool = False) -> tuple[str | None, str]:
     from agents.core.validation import is_valid_session_id
 
     if (not isinstance(token, str) or not 1 <= len(token) <= _CURSOR_MAX_CHARS
@@ -231,8 +234,10 @@ def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None =
         fields.add("project_id")
     if telegram is not None:
         fields.add("telegram")
+    if visitors:
+        fields.add("visitors")
     if (not isinstance(value, dict) or set(value) != fields or value.get("project_id") != project_id
-            or value.get("telegram") != telegram
+            or value.get("telegram") != telegram or (visitors and value["visitors"] is not True)
             or type(value["v"]) is not int or value["v"] != 1
             or type(value["archived"]) is not bool or value["archived"] is not archived
             or (value["started_at"] is not None
@@ -251,6 +256,7 @@ async def get_sessions_page(
     activity: bool = False,
     read_state: bool = False,
     telegram: Literal["only", "hide"] | None = None,
+    visitors: bool = False,
 ):
     """Owner-only keyset page over the full saved-session list.
 
@@ -265,6 +271,9 @@ async def get_sessions_page(
     the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
     (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
     together with the project and archive filters, and is echoed in the response.
+
+    H435: website visitors', webhooks' and other people's MCP conversations are listed only
+    with ``visitors=true``, and nothing else is then: there can be any number of them.
     """
     from ..session_document import PROJECT_ID_RE
 
@@ -274,12 +283,14 @@ async def get_sessions_page(
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        before = _decode_sessions_cursor(cursor, archived, project_id, telegram) if cursor is not None else None
+        before = (_decode_sessions_cursor(cursor, archived, project_id, telegram, visitors)
+                  if cursor is not None else None)
     except HTTPException:
         return JSONResponse({"error": "invalid_cursor"}, status_code=400, headers=_NO_STORE)
     try:
         rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before,
-                                                           project_id=project_id, telegram=telegram)
+                                                           project_id=project_id, telegram=telegram,
+                                                           **({"visitors": True} if visitors else {}))
     except Exception:
         _log.exception("Failed to read a session page")
         return JSONResponse({"error": "session_page_unavailable"}, status_code=503, headers=_NO_STORE)
@@ -295,9 +306,14 @@ async def get_sessions_page(
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
                  **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
                 for sid, row in zip(ids, rows, strict=True)]
-    if activity or read_state:
-        import asyncio
+    import asyncio
 
+    from ..session_access import speakers
+    spoken = await asyncio.to_thread(speakers, orch.checkpoints, ids)
+    for row in enriched:
+        if spoken.get(row["id"]):
+            row["speakers"] = spoken[row["id"]]     # H435: which surface, and whose words
+    if activity or read_state:
         from ..session_continuation import saved_activity
 
         for row in enriched:
@@ -307,7 +323,8 @@ async def get_sessions_page(
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id, telegram)
+        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id,
+                                              telegram, visitors)
     return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
                          **({"project_id": project_id} if project_id is not None else {}),
                          **({"telegram": telegram} if telegram is not None else {})}, headers=_NO_STORE)
@@ -411,8 +428,9 @@ async def restore_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])
-async def get_sessions(req: Request, archived: bool = False):
+async def get_sessions(req: Request, archived: bool = False, visitors: bool = False):
     """The newest sessions; H218: archived ones only with ``?archived=true``, never mixed in.
+    H435: website visitors' and webhooks' conversations only for the owner, with ``?visitors=true``.
     H262: each row carries its ``pinned_at``."""
     orch = get_orch()
     if not orch:
@@ -429,8 +447,10 @@ async def get_sessions(req: Request, archived: bool = False):
     # so those turns are in no continuation): it is a row again, under its own title,
     # marked ``earlier_part``. Archive, unarchive, pin and (with ``lineage=true``) delete
     # act on the whole conversation.
+    # H435: a guest kept apart from the owner is listed their own side's conversations only.
+    apart = {"guest_only": True} if web._separated_guest(req) else {"visitors": True} if visitors and admin else {}
     sessions = orch.checkpoints.get_sessions(limit=20, archived=archived, native_only=not admin,
-                                             hide_continuations=True)
+                                             hide_continuations=True, **apart)
     if not admin:
         import asyncio
         sessions = [row for row in sessions if not (await asyncio.to_thread(
@@ -443,8 +463,16 @@ async def get_sessions(req: Request, archived: bool = False):
     continued = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued(ids) if callable(continued) else set()
     holders = _live_holders(orch)
+    spoken = {}
+    if admin:
+        import asyncio
+
+        from ..session_access import speakers
+        spoken = await asyncio.to_thread(speakers, orch.checkpoints, ids)
     return {"sessions": [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                          **_lineage_fields(sid, others, continued), "holder": holders.get(sid)} for sid, row in zip(ids, sessions, strict=True)]}
+                          **({"speakers": spoken[sid]} if spoken.get(sid) else {}),
+                          **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
+                         for sid, row in zip(ids, sessions, strict=True)]}
 
 
 def _live_holders(orch) -> dict[str, dict]:
@@ -880,6 +908,10 @@ async def get_recent_plans(req: Request):
         from agents.core.foreign_history import status
         plans = [plan for plan in plans if not (await asyncio.to_thread(
             status, orch.checkpoints, plan.get("session_id", ""))).tainted]
+        if web._separated_guest(req):
+            from agents.core.session_access import guest_may_read
+            plans = [plan for plan in plans if await asyncio.to_thread(
+                guest_may_read, orch.checkpoints, plan.get("session_id", ""))]
     return JSONResponse({"plans": plans}, headers=_NO_STORE)
 
 
@@ -1115,7 +1147,8 @@ async def resume_session(req: Request):
             return JSONResponse({"error": "not initialized"}, status_code=503)
         try:
             sid = await asyncio.to_thread(resolve_title, orch.checkpoints, title,
-                                          native_only=not web._web_principal(req).admin)
+                                          native_only=not web._web_principal(req).admin,
+                                          guest_only=web._separated_guest(req))
         except SessionSelectionError as exc:
             return JSONResponse({"error": exc.reason, **({"candidates": exc.candidates} if exc.candidates else {})},
                                 status_code=exc.status)

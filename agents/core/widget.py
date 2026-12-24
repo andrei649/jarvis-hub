@@ -10,8 +10,10 @@ widget without ever holding an admin credential.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
+import re
 import secrets
 from pathlib import Path
 from string import Template
@@ -81,12 +83,26 @@ class WidgetStore(JsonStore):
             return [dict(c) for c in self._widgets.values()]
 
 
+_CONVERSATION = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+def visitor_id(token: str, conversation: object) -> str:
+    """The name of one visitor's conversation: bound to the site's widget, so an id seen on
+    one site opens nothing on another, and hashed, so what is stored cannot be replayed."""
+    if not isinstance(conversation, str) or not _CONVERSATION.fullmatch(conversation):
+        conversation = secrets.token_urlsafe(24)
+    return hashlib.sha256(f"{token}\0{conversation}".encode()).hexdigest()
+
+
 # Self-contained widget snippet. $-placeholders are filled by render_snippet;
 # JS braces are doubled where needed via the Template ($$ would escape, but this
 # template uses no literal $ so plain braces are fine).
 _SNIPPET = Template("""(function(){
   var T=$token, BASE=$base, TITLE=$title, COLOR=$color,
       POS=$position, GREET=$greeting;
+  // This page view's conversation: random, kept in memory only, so no visitor is tracked.
+  var CONV=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(24)),
+      function(b){return ("0"+b.toString(16)).slice(-2);}).join("");
   var side = POS.indexOf("left")>=0 ? "left" : "right";
   var btn=document.createElement("div");
   btn.textContent="💬";
@@ -116,7 +132,7 @@ _SNIPPET = Template("""(function(){
     if(e.key!=="Enter") return; var inp=panel.querySelector("#jv-in");
     var msg=inp.value.trim(); if(!msg) return; inp.value=""; add("you",msg);
     fetch(BASE+"/api/widget/"+T+"/message",{method:"POST",
-      headers:{"Content-Type":"application/json"},body:JSON.stringify({message:msg})})
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({message:msg,conversation:CONV})})
       .then(function(r){return r.json();})
       .then(function(d){add("bot",d.reply||d.error||"(no reply)");})
       .catch(function(){add("bot","(connection error)");});

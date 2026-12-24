@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from agents.core.pets import PetError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["pets"])
@@ -250,7 +251,7 @@ async def pets_hatch_status(job_id: str):
     if err is not None:
         return err
     try:
-        return nocache_json(store.generation_status(job_id))
+        return nocache_json(without_words(store.generation_status(job_id)))      # H435: the prompt is its writer's
     except PetError as exc:
         return _pet_err(exc)
 

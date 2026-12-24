@@ -15,7 +15,8 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import refused_to_guests, user_guard
+from agents.core.session_access import kept_apart
 from agents.core.turn_runtime import not_answered
 from agents.core.web_helpers import nocache_json
 
@@ -32,6 +33,12 @@ def _get_dataset_store():
     return _dataset_store
 
 
+def _owners_only():
+    """H435: the refusal for a guest. A dataset's cases are turns of the owner's that were
+    promoted from the review queue, and a run puts them before the model again."""
+    return refused_to_guests("Eval datasets hold the owner's messages.")
+
+
 class DatasetRunBody(BaseModel):
     name: str = Field(..., max_length=128)
     version: Optional[int] = None
@@ -40,24 +47,27 @@ class DatasetRunBody(BaseModel):
 @router.get("/api/eval/datasets", dependencies=[Depends(user_guard)])
 async def list_eval_datasets():
     """List versioned eval datasets with their latest score (H9.3b)."""
-    return nocache_json({"datasets": _get_dataset_store().list_datasets()})
+    return nocache_json({"datasets": [] if kept_apart() else _get_dataset_store().list_datasets()})
 
 
 @router.get("/api/eval/datasets/{name}/runs", dependencies=[Depends(user_guard)])
 async def list_dataset_runs(name: str, limit: int = Query(20, ge=1, le=200)):
     """Recent run summaries for a dataset (most-recent first)."""
-    return nocache_json({"name": name, "runs": _get_dataset_store().runs(name, limit)})
+    return _owners_only() or nocache_json({"name": name, "runs": _get_dataset_store().runs(name, limit)})
 
 
 @router.get("/api/eval/datasets/{name}/compare", dependencies=[Depends(user_guard)])
 async def compare_dataset_runs(name: str, a: str = Query(...), b: str = Query(...)):
     """Diff two runs (a=baseline, b=candidate): regressions + score delta."""
-    return nocache_json(_get_dataset_store().compare(name, a, b))
+    return _owners_only() or nocache_json(_get_dataset_store().compare(name, a, b))
 
 
 @router.post("/api/eval/datasets/run", dependencies=[Depends(user_guard)])
 async def run_eval_dataset(body: DatasetRunBody):
     """Run a dataset version through the live orchestrator and record the run."""
+    refused = _owners_only()
+    if refused is not None:
+        return refused
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)

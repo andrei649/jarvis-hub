@@ -158,7 +158,9 @@ async def test_save_partial_is_opt_in(hub):
 async def test_partial_is_owner_only(hub, monkeypatch):
     from agents.core.tool_rpc import ToolRPCServer
 
-    client, _, state, _ = hub
+    client, orch, state, _ = hub
+    # H435's household view: the guest reads the owner's chat, and still never the unsaved reply.
+    orch.get_setting = lambda key, default=None: "shared" if key == "memory.guest_conversations" else default
     server = ToolRPCServer()
     server.register_tool("example", lambda _: {"ok": True})
     state.invoke = lambda: server.handle({"tool": "example"})

@@ -1,15 +1,22 @@
 """Human Review Queue endpoints (H10.25) — extracted from web.py (CLN-3)."""
 
 from fastapi import APIRouter, Request, Query, Depends
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import refused_to_guests, user_guard
 from agents.core.routers._component import require_component
 from fastapi.responses import JSONResponse
 
 from agents.core.web_helpers import nocache_json, error_json, logger
 from agents.core.app_state import get_orch
+from agents.core.session_access import without_words
 
 
 router = APIRouter(tags=["review"])
+
+
+def _shown(row: dict) -> dict:
+    """A flagged turn for whoever asks (H435): a guest sees that it waits, not what was said
+    in it or what the reviewer wrote about it."""
+    return without_words(row, "reason", "notes", "input", "expected", "output")
 
 
 @router.get("/api/review/queue", dependencies=[Depends(user_guard)])
@@ -19,7 +26,7 @@ async def review_queue_list(status: str = Query("", max_length=20)):
     if q is None:
         return nocache_json({"items": [], "rubric_criteria": []})
     from agents.core.observability.review_queue import RUBRIC_CRITERIA
-    return nocache_json({"items": q.list(status or None), "rubric_criteria": RUBRIC_CRITERIA})
+    return nocache_json({"items": [_shown(item) for item in q.list(status or None)], "rubric_criteria": RUBRIC_CRITERIA})
 
 
 @router.get("/api/review/stats")
@@ -44,7 +51,7 @@ async def review_queue_flag(req: Request):
     trace = (body or {}).get("trace")
     if not trace:
         return JSONResponse({"error": "trace required"}, status_code=400)
-    return nocache_json({"ok": True, "item": q.flag(trace, (body or {}).get("reason", "manual"))})
+    return nocache_json({"ok": True, "item": _shown(q.flag(trace, (body or {}).get("reason", "manual")))})
 
 
 @router.post("/api/review/{item_id}/vote", dependencies=[Depends(user_guard)])
@@ -64,12 +71,15 @@ async def review_queue_vote(item_id: str, req: Request):
         return error_json(e, 400, "invalid review verdict")
     if item is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"ok": True, "item": item})
+    return nocache_json({"ok": True, "item": _shown(item)})
 
 
 @router.post("/api/review/{item_id}/dataset", dependencies=[Depends(user_guard)])
 async def review_queue_to_dataset(item_id: str, req: Request):
     """Promote a reviewed item into an eval dataset (H9.3b)."""
+    refused = refused_to_guests("Only the owner makes a dataset from what was said.")
+    if refused is not None:
+        return refused
     _, q, err = require_component("review_queue", "review queue not available")
     if err is not None:
         return err
@@ -105,4 +115,4 @@ async def review_queue_to_dataset(item_id: str, req: Request):
         logger.exception("review dataset write failed")
         return JSONResponse({"error": "dataset write failed", "code": 500}, status_code=500)
     q.mark_in_dataset(item_id)
-    return nocache_json({"ok": True, "dataset": name, "version": version, "case": case})
+    return nocache_json({"ok": True, "dataset": name, "version": version, "case": _shown(case)})

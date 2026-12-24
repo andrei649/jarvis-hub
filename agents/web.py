@@ -476,8 +476,33 @@ def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bo
     return _guest_credential_ok(user_supplied) or _admin_credential_ok(admin_supplied)
 
 
+def _separated_guest(request: Request) -> bool:
+    """H435: whether this request comes from someone the owner's conversations are kept from:
+    signed in with the user token on a hub that also has an owner credential. Where only one
+    of the two is configured nobody can be told apart, and the household shares as before."""
+    if not (_admin_configured() and _user_credential_required()) or _web_principal(request).admin:
+        return False
+    from agents.core.session_access import isolation_on
+
+    return isolation_on(orch)
+
+
 async def _user_guard(request: Request):
-    """Authorize a user-facing request or raise 401/403. See USER_TOKEN above."""
+    """Authorize a user-facing request or raise 401/403. See USER_TOKEN above.
+
+    H435: a guest's request then runs on the guests' own conversation, never on the one the
+    owner's HUD has open."""
+    await _authorize_user(request)
+    from agents.core import session_access
+
+    apart = _admin_configured() and _user_credential_required()
+    session_access.bind_person(session_access.OWNER if _web_principal(request).admin
+                               else session_access.HOUSE_GUEST if apart else session_access.UNKNOWN)
+    if isinstance(orch, Orchestrator) and _separated_guest(request):
+        await session_access.bind_guest(orch)
+
+
+async def _authorize_user(request: Request):
     user_supplied = request.headers.get("x-user-token", "")
     admin_supplied = request.headers.get("x-admin-token", "")
     came_from = _audit_origin(request)
@@ -2626,6 +2651,9 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             await end("Turn ID already in use.")
         except TurnStopped as exc:            # H061: the hub ended a turn that had stalled
             await end(str(exc))
+        except HTTPException:
+            # H435: the owner wrote here while this guest's message waited (see turn_lease).
+            await end("This conversation is the owner's now. Start a new chat and send your message again.")
         except asyncio.CancelledError:
             if not turn_interrupts.absorb(live):
                 raise  # client disconnected → propagate so the turn actually stops
@@ -3474,7 +3502,15 @@ def _build_mcp_server():
     }
 
     async def _runner(agent_id: str, text: str) -> str:
-        reply = await orch.handle_input(text, channel="mcp", agent_override=agent_id)
+        from agents.core.mcp.inbox_tools import transport_guest
+
+        caller = transport_guest()
+        if caller is not None:
+            # H435: a client that is not the owner has a conversation of its own.
+            from agents.core.session_access import outside_turn
+            reply = await outside_turn(orch, text, channel="mcp", who=caller, agent_override=agent_id)
+        else:
+            reply = await orch.handle_input(text, channel="mcp", agent_override=agent_id)
         if not_answered(reply):
             raise RuntimeError(reply)          # the client reads a tool error, not an answer
         return reply

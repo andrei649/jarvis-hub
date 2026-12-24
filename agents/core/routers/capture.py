@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import user_guard
 
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 
@@ -29,6 +30,11 @@ def _get_capture():
         # and places waits for the owner and is never written to the graph from here.
         _passive_capture = PassiveCapture(hold=lambda text: hold_capture(get_orch(), text))
     return _passive_capture
+
+
+def _shown(answer: dict) -> dict:
+    """What was captured, for whoever asks (H435): a guest sees when and where, not the text."""
+    return without_words(answer, "preview", "source")
 
 
 class CaptureIngestBody(BaseModel):
@@ -57,7 +63,7 @@ async def capture_ingest(body: CaptureIngestBody):
 
 @router.get("/api/capture", dependencies=[Depends(user_guard)])
 async def capture_list(surface: Optional[str] = None):
-    return nocache_json({"records": _get_capture().list(surface)})
+    return nocache_json(_shown({"records": _get_capture().list(surface)}))
 
 
 @router.post("/api/capture/surfaces", dependencies=[Depends(user_guard)])
@@ -104,4 +110,4 @@ async def capture_export(surface: Optional[str] = None):
             "unknown capture surface — known surfaces are " + ", ".join(SURFACES),
             extra={"known_surfaces": list(SURFACES)},
         )
-    return nocache_json(_get_capture().export(surface=surface))
+    return nocache_json(_shown(_get_capture().export(surface=surface)))

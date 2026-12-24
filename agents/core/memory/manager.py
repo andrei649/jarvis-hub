@@ -14,7 +14,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Optional
@@ -338,9 +338,9 @@ class MemoryManager:
 
     async def new_session(
         self, session_id: str = None, *, startup_placeholder: bool = False,
-        still_selected: Callable[[], bool] | None = None,
+        still_selected: Callable[[], bool] | None = None, select: bool | None = None,
     ) -> str | None:
-        async with self._lock:
+        async with self._lock, self._selection(select):
             if session_id is not None:
                 self._ensure_rewind_ready(session_id)
             sid = await self.conversation.new_session(session_id, still_selected=still_selected)
@@ -352,8 +352,21 @@ class MemoryManager:
                 self._bind_history_instance(sid)
             return sid
 
+    @asynccontextmanager
+    async def _selection(self, select: bool | None = None):
+        """H435: opening a conversation makes it the hub's current one only for the owner's
+        side. *select* overrides what the turn in flight says. Caller holds ``_lock``."""
+        from ..session_access import may_select
+
+        before = self.conversation.current_session_id
+        try:
+            yield
+        finally:
+            if not (may_select() if select is None else select):
+                self.conversation.current_session_id = before
+
     async def resume_session(self, session_id: str) -> bool:
-        async with self._lock:
+        async with self._lock, self._selection():
             if session_id in getattr(self.conversation, "evicted", ()):
                 await self.conversation.reload_evicted(session_id)
             self._ensure_rewind_ready(session_id, activate=True)
@@ -389,6 +402,17 @@ class MemoryManager:
             if resumed and session_id in self.conversation.rewound_sessions:
                 self._check_rewind_head_before_append(session_id)
             return resumed
+
+    def _open_record(self, sid):
+        """H435: a conversation a door starts by simply speaking in it (an API key's) gets its
+        row before its first message is stored, as every other one does. Without the row the
+        stored messages carried no identity, and no search or reader could vouch for them."""
+        manager = getattr(self, "_checkpoint_mgr", None)
+        if (manager is None or manager._conn is None or not self.conversation.persist
+                or sid in self.conversation.instances or self.conversation.sessions.get(sid)):
+            return
+        if not (persistence.memory_dir() / f"{sid}.json").exists():
+            manager.create_session_record(sid)
 
     def _bind_history_instance(self, sid):
         manager = getattr(self, '_checkpoint_mgr', None)
@@ -465,8 +489,13 @@ class MemoryManager:
                     from ..session_continuation import _load_locked
                     async with self.conversation._lock:
                         _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
+            self._open_record(session_id)
             self._bind_history_instance(session_id)
             self._check_rewind_head_before_append(session_id)
+            if manager is not None:
+                # H435: who is behind this message, known before its text is stored.
+                from ..session_access import record
+                await asyncio.to_thread(record, manager, session_id, channel)
             if tool_activity is not None and (role != "assistant" or imported or _EMBED_UNTRUSTED.get() or _turn_untrusted()
                     or session_id in self.conversation.foreign_origins):
                 tool_activity = None
@@ -987,15 +1016,21 @@ class MemoryManager:
 
     async def recall(self, query_text: str, top_k: int = 10, keyword: str = None) -> list:
         """Fused recall (vector ⊕ graph) for a natural-language query. Embeds the
-        query, then runs RRF fusion; falls back to keyword/graph if embedding fails."""
+        query, then runs RRF fusion; falls back to keyword/graph if embedding fails.
+
+        H435: a remembered message is a copy of a conversation and has the same readers, so
+        a guest's turn (its prompt or its ``search_memory`` call) gets none of the owner's."""
+        from ..session_access import reader_hits
+
         embedding = await self.embed(query_text)
         if embedding is not None and not self._fits(embedding):
             embedding = None                # the words and the facts still find what they can
-        return await self.hybrid_search(
+        hits = await self.hybrid_search(
             embedding=embedding,
             keyword=keyword if keyword is not None else query_text,
             top_k=top_k,
         )
+        return await asyncio.to_thread(reader_hits, getattr(self, "_checkpoint_mgr", None), hits)
 
     async def store_embedding(self, record_id: str, vector: list[float], metadata: dict = None, *,
                               generation: int | None = None, epoch: int | None = None) -> bool:

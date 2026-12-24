@@ -7,6 +7,7 @@ from fastapi.responses import Response
 
 from ..artifact_store import MAX_UPLOAD, BinaryArtifactStore, resolve_blob
 from ..env_config import env_flag
+from ..session_access import HOUSE_GUEST, kept_apart, may_see
 from ._deps import user_guard
 
 router = APIRouter(dependencies=[Depends(user_guard)])
@@ -16,6 +17,13 @@ def enabled():
     return env_flag('JARVIS_BINARY_ARTIFACTS')
 
 
+def _check_theirs(artifact_id):
+    """H435: an attachment is part of the conversation it was added to. A guest reaches those
+    the guests uploaded; any other is not found."""
+    if kept_apart() and artifact_id.startswith('ba-') and not may_see(BinaryArtifactStore().get_meta(artifact_id), 'agent'):
+        raise ValueError('artifact_not_found')
+
+
 def require_enabled():
     if not enabled():
         raise HTTPException(409, 'Binary attachments disabled; enable JARVIS_BINARY_ARTIFACTS')
@@ -23,7 +31,7 @@ def require_enabled():
 
 @router.get('/api/artifacts')
 async def artifacts_list():
-    return {'enabled': enabled(), 'items': BinaryArtifactStore().all() if enabled() else [],
+    return {'enabled': enabled(), 'items': [row for row in BinaryArtifactStore().all() if may_see(row, 'agent')] if enabled() else [],
             'max_upload_bytes': MAX_UPLOAD}
 
 
@@ -51,7 +59,7 @@ async def artifacts_upload(request: Request):
         raise HTTPException(422, 'one file required')
     data = parts[0].get_payload(decode=True)
     try:
-        return BinaryArtifactStore().put(data, agent='owner')
+        return BinaryArtifactStore().put(data, agent=HOUSE_GUEST if kept_apart() else 'owner')
     except ValueError as exc:
         reason = str(exc)
         raise HTTPException(413 if 'too_large' in reason else 409 if 'quota' in reason else 415, reason) from None
@@ -62,6 +70,7 @@ async def artifacts_blob(artifact_id: str):
     if artifact_id.startswith('ba-'):
         require_enabled()
     try:
+        _check_theirs(artifact_id)
         meta, data = resolve_blob(artifact_id)
     except (ValueError, OSError):
         raise HTTPException(404, 'artifact_not_found') from None
@@ -77,6 +86,7 @@ async def artifacts_blob(artifact_id: str):
 async def artifacts_delete(artifact_id: str):
     require_enabled()
     try:
+        _check_theirs(artifact_id)
         removed = BinaryArtifactStore().remove(artifact_id)
     except ValueError:
         removed = False
@@ -89,6 +99,7 @@ async def artifacts_delete(artifact_id: str):
 async def artifacts_pin(artifact_id: str, pinned: bool = True):
     require_enabled()
     try:
+        _check_theirs(artifact_id)
         row = BinaryArtifactStore().pin(artifact_id, pinned)
     except ValueError:
         row = None
@@ -129,6 +140,7 @@ def media_export(body: MediaExportBody):
             elif not env_flag('JARVIS_MEDIA_CATALOG'):
                 raise HTTPException(409, 'Media catalog disabled')
             try:
+                _check_theirs(item_id)
                 meta, data = resolve_blob(item_id, catalog_records=records)
             except (ValueError, OSError):
                 missing.append(item_id[:80])

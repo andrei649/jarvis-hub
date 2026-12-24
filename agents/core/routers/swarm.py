@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
+from agents.core.session_access import without_words
 from agents.core.web_base_path import render_ui_html
 from agents.core.web_helpers import nocache_json
 
@@ -343,4 +344,5 @@ async def mission_control_page(request: Request):
 @router.get("/api/swarm/summary", dependencies=[Depends(user_guard)])
 async def swarm_summary():
     """Aggregated swarm snapshot driving Mission Control — read-only."""
-    return nocache_json(build_swarm_summary(get_orch()))
+    # H435: a guest sees that work waits and how it goes, not what it was called or is for.
+    return nocache_json(without_words(build_swarm_summary(get_orch()), "title", "goal"))

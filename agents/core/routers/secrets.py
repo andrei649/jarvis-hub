@@ -177,18 +177,25 @@ async def widget_message(token: str, req: Request):
     # calling the orchestrator directly. No `sender=`: the pairing gate fails
     # closed, and an anonymous visitor has no pairing to approve. Falls back to
     # the orchestrator only when no gateway is running (pre-startup/unit).
+    # H435: a visitor talks in a conversation of their own, never in the owner's. The
+    # snippet names it with a random id per page view; a client that sends none (or
+    # something else) gets a new one for each message.
+    from agents.core.widget import visitor_id
+
+    visitor = visitor_id(token, (body or {}).get("conversation"))
     try:
         from agents.core.app_state import get_gateway
 
         gw = get_gateway()
         if gw is not None:
-            reply = await gw.route(message, channel="widget")
+            reply = await gw.route(message, channel="widget", client_id=visitor)
             if reply is None:
                 # Gateway.route swallows handler failures into None; keep the
                 # embed's honest envelope instead of rendering "(no reply)".
                 return nocache_json({"reply": "", "error": "request failed"})
         else:
-            reply = await orch.handle_input(message, channel="widget")
+            from agents.core.session_access import outside_turn
+            reply = await outside_turn(orch, message, channel="widget", who=visitor)
         return nocache_json({"reply": reply})
     except Exception as e:
         return error_json(e, 200, "request failed", extra={"reply": ""})

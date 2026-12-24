@@ -19,6 +19,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from agents.core import own_messages
 from agents.core.host_policy import direct_loopback
@@ -174,6 +175,17 @@ def refuse_upgrade(ws, reason: str, detail: str) -> HTTPException:
     submit_auth_event("auth_failure", tier="admin", reason=reason,
                       client=audit_client(ws), surface="websocket")
     return HTTPException(403, detail)
+
+
+def refused_to_guests(detail: str) -> JSONResponse | None:
+    """H435: the 403 of a page whose answer is the owner's own words, for a caller who is kept
+    apart from the owner; None for everybody else. *detail* says what the page holds."""
+    from agents.core.session_access import kept_apart
+
+    if not kept_apart():
+        return None
+    return JSONResponse({"ok": False, "error": "owner_required", "detail": detail}, status_code=403,
+                        headers={"Cache-Control": "no-store"})
 
 
 def direct_local_owner(request: Request) -> bool:

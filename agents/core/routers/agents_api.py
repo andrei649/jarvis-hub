@@ -48,6 +48,7 @@ from agents.core.routers._deps import (
     presented_capability,
     user_guard,
 )
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.agents_api")
@@ -465,7 +466,7 @@ async def agent_history(agent_id: str, limit: int = Query(50, ge=1, le=200)):
         return nocache_json({"agent_id": agent_id, "runs": []})
     return nocache_json({
         "agent_id": agent_id,
-        "runs": orch.run_history.list(agent_id, limit),
+        "runs": [without_words(run) for run in orch.run_history.list(agent_id, limit)],
     })
 
 

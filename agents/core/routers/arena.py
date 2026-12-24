@@ -6,12 +6,18 @@ from agents.core.routers._deps import user_guard
 from agents.core.routers._component import require_component
 from fastapi.responses import JSONResponse
 
+from agents.core.session_access import kept_apart, without_words
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 from agents.core.turn_runtime import not_answered, nothing_sent
 
 
 router = APIRouter(tags=["arena"])
+
+
+def _shown(arena, match: dict) -> dict:
+    """H435: a guest reads the question and the answers of a guest's match, not of another's."""
+    return match if arena.by_guest(match["id"]) else without_words(match, "query", "response")
 
 
 @router.post("/api/arena/run", dependencies=[Depends(user_guard)])
@@ -47,7 +53,7 @@ async def arena_run(req: Request):
             except Exception as e:
                 candidates[aid] = f"[error:{e}]"
     try:
-        match = arena.create_match(query, candidates)
+        match = arena.create_match(query, candidates, guest=kept_apart())
     except ValueError as e:
         return error_json(e, 400, "invalid match request")
     return nocache_json({"ok": True, "match": match})
@@ -68,7 +74,7 @@ async def arena_vote(req: Request):
     if not match_id or not winner:
         return JSONResponse({"error": "match_id and winner required"}, status_code=400)
     try:
-        return nocache_json({"ok": True, "match": arena.vote(match_id, winner)})
+        return nocache_json({"ok": True, "match": _shown(arena, arena.vote(match_id, winner))})
     except KeyError:
         return JSONResponse({"error": "unknown match"}, status_code=404)
     except ValueError as e:
@@ -83,7 +89,7 @@ async def arena_match(match_id: str):
     m = arena.get_match(match_id)
     if m is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json(m)
+    return nocache_json(_shown(arena, m))
 
 
 @router.get("/api/arena/leaderboard", dependencies=[Depends(user_guard)])

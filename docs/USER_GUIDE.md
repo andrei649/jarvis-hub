@@ -185,6 +185,65 @@ guests** to share it.
   removes that one share immediately. A share for every guest and a share for one guest are
   separate, so stopping one leaves the other in place.
 
+**Whose conversation is whose.** Every message is kept, whichever way it came in: the HUD,
+the terminal, voice, a chat channel, the website widget, a webhook, an API key or an MCP
+client. Each kept conversation also records who spoke in it, and that decides who may read it.
+
+- **You**, with the admin token or your signed-in browser, can search and open all of them.
+- **People on the user token** talk in a conversation of their own and see only
+  conversations in which nobody but them has spoken. They cannot list, open, resume, clear
+  or write in yours. If you write in one of theirs, it becomes yours from then on, also for
+  a message of theirs that was still waiting: it moves to a conversation of their own, or is
+  refused. Every conversation from before this version is yours too, as nobody recorded who
+  spoke in it. The hub cannot tell one person on the user token from another: they share one side.
+- The assistant treats them as guests on every page: in chat, a room, the arena, notes
+  or a workflow it is not given your remembered conversations, your imported message
+  archive or the tools that search them, and it answers with a local model unless you
+  allowed more (see above). This also holds with only one token set up.
+- Copies of what was said follow the same rule: messages found through memory search, and the
+  opening words in traces, workflow and agent run history and the review queue, are left out
+  for them. So is the text of what you asked for elsewhere: the task of a sub-agent, the
+  arguments of a tool call that waits for approval, the title of a background task and why you
+  decided it, also in the day report and the signed audit, the title, goal and steps of a mission or a
+  company run, the question of an arena match, the prompts of your own workflows and of a companion you
+  hatch, what passive capture took in, and the note on a watched stock. They see that something runs or
+  waits, not what it says. A task, mission or watched stock they added themselves is blank for them too,
+  as the hub does not keep who added it.
+- On the canvas and among the attachments they see only what guests put there. The images Nerva made
+  are left out of their gallery.
+- They cannot run a workflow you saved, only the built-in ones, and evals are yours alone: both would
+  put your words before the assistant again and show them the answer.
+- The channel inbox, which holds your phone chats, is yours alone: they see no
+  thread in it and cannot answer in one. Nor can they start a reflection, which reads the
+  conversation you are on; its lessons are left out of the status they see.
+- **Shared pages.** Everybody who can open the hub reads every room, the notes, the Workshop projects,
+  the research reports, the saved facts, the knowledge graph, the file vault and the Obsidian vault you
+  connected. Whatever you put there, they can read. Names you give to things, such as a companion, a
+  profile or a device, are not hidden either. In a room the
+  assistant answers you as it does in chat, so its answer can repeat something from your own
+  conversation, and everybody who opens that room reads it.
+- **A chat guest, a website visitor, a webhook and a guest API key** each have a conversation
+  of their own and cannot list any other. A webhook that starts a workflow runs it in that
+  conversation too, one delivery at a time. The widget names its conversation with a random
+  ID that lasts as long as the page is open.
+- **An MCP client** gets one conversation per credential: clients that sign in with the same
+  token share one. With your admin token, or a token you made with the `mcp:owner` scope, it counts as you. Any
+  other client finds no message of your conversations with the tools it is offered, also with only one token
+  set up.
+- Conversations that only website visitors, webhooks or other people's MCP clients spoke in
+  are listed apart, under **visitors** in Console → Sessions, so they never crowd out yours.
+  After 7 days without a message each is archived; the next message brings it back. They are
+  deleted only when you delete them or have turned retention on.
+- `latest` never opens a conversation that only a guest or a visitor spoke in. Neither of them
+  changes which conversation the hub is on, what the nightly reflection learns from, or what it comes
+  back to after a restart.
+- The hub's own microphone cannot tell who is speaking. Those messages are marked
+  **unidentified** and the conversation is treated as yours.
+- This needs both an admin token and a user token. With only one of them the hub cannot tell
+  you from a guest, and everyone it lets in shares the conversations, as before.
+- To let people on the user token see and continue your conversations again, set
+  **Settings → Memory → People signed in with the user token** to `shared`.
+
 ## 6. Daily use
 
 - **Chat** in the HUD (or the CLI). Replies stream; conversation memory + real-embeddings

@@ -9652,6 +9652,8 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
                 return EXIT_FAILED
         if ns.json:
             ctx.dump({"targets": rows_t, "names": named, "threads": rows})
+        elif not rows and reply.get("owner_only") is True:
+            ctx.say("the inbox holds the owner's chats: sign in with the owner credential to list them")
         elif not rows:
             ctx.say("no inbox targets — receive a message in a configured channel first")
         else:

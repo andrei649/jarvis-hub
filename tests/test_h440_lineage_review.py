@@ -553,7 +553,7 @@ async def test_the_sessions_command_prints_the_id_a_resume_opens_and_no_archived
     assert cp.set_archived("gone", True)
     for admin in (True, False):
         out = await build_default_registry().dispatch(
-            "/sessions", orch=SimpleNamespace(checkpoints=cp), principal=Principal(channel="telegram", admin=admin))
+            "/sessions", orch=SimpleNamespace(checkpoints=cp), principal=Principal(channel="web", admin=admin))
         assert tip in out.reply and "gone" not in out.reply
         assert ("Trip plan" in out.reply) is admin
         assert "root" not in out.reply.replace(tip, "")

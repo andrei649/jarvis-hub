@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -34,7 +35,14 @@ def _store():
 def _mission_payload(store, m) -> dict:
     d = m.to_dict()
     d["budget"] = store.budget_status(m.id)
-    return d
+    return _shown(d)
+
+
+def _shown(row: dict) -> dict:
+    """A mission for whoever asks (H435): a guest sees its state and budget, not what it is for,
+    its steps' names or their results. The store keeps no author, so this holds for one they
+    created too."""
+    return without_words(row, "title", "goal", "result", "detail")
 
 
 @router.get("/api/missions", dependencies=[Depends(user_guard)])
@@ -43,7 +51,7 @@ async def missions_list(status: str = Query(None), limit: int = Query(50, ge=1, 
     store = _store()
     if store is None:
         return nocache_json({"missions": []})
-    return nocache_json({"missions": [m.to_dict() for m in store.list(status=status, limit=limit)]})
+    return nocache_json({"missions": [_shown(m.to_dict()) for m in store.list(status=status, limit=limit)]})
 
 
 @router.post("/api/missions", dependencies=[Depends(user_guard)])
@@ -86,7 +94,7 @@ async def mission_get(mission_id: int):
     if m is None:
         return JSONResponse({"error": "mission not found"}, status_code=404)
     payload = _mission_payload(store, m)
-    payload["events"] = [e.to_dict() for e in store.events(mission_id)]
+    payload["events"] = _shown([e.to_dict() for e in store.events(mission_id)])
     return nocache_json(payload)
 
 

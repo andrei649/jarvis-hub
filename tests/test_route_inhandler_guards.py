@@ -279,7 +279,7 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
     from agents.core import app_state
 
     class Gateway:
-        async def route(self, message, channel=None):
+        async def route(self, message, channel=None, client_id=None):
             return "hello"
 
     token, revoked = _real_widgets(monkeypatch, tmp_path)

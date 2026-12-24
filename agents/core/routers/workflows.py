@@ -20,7 +20,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -80,7 +81,7 @@ async def list_workflows():
     # Build merged list: built-ins first, user-defined after (user overrides builtin by id).
     merged: dict[str, dict] = {w["id"]: w for w in builtin}
     for u in user_dicts:
-        merged[u["id"]] = u
+        merged[u["id"]] = without_words(u, "description", "prompt_template")     # H435: the owner's own text
     workflows = list(merged.values())
     return nocache_json({"workflows": workflows, "total": len(workflows)})
 
@@ -97,6 +98,11 @@ async def run_workflow(body: WorkflowRunBody):
         return error_json(e, 200, "invalid stored pipeline", extra={"ok": False})
     if not pipeline:
         raise HTTPException(status_code=404, detail=f"Pipeline '{body.pipeline_id}' not found")
+    if _wf_store().get(body.pipeline_id):
+        # H435: its prompts are the owner's own text, and the answer can repeat them.
+        refused = refused_to_guests("This workflow is the owner's. A built-in one runs for everybody.")
+        if refused is not None:
+            return refused
     try:
         result = await orch.workflow_engine.run(pipeline, initial_input=body.input)
         return nocache_json({"ok": result.get("_ok", True), "result": result})
@@ -113,7 +119,7 @@ async def workflow_traces(limit: int = Query(20, ge=1, le=50)):
     engine = getattr(orch, "workflow_engine", None) if orch else None
     if engine is None:
         return nocache_json({"runs": []})
-    return nocache_json({"runs": engine.recent(limit)})
+    return nocache_json({"runs": [without_words(run) for run in engine.recent(limit)]})
 
 
 @router.post("/api/workflows", dependencies=[Depends(admin_guard)])

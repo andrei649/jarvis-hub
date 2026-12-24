@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
 
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
@@ -135,6 +135,12 @@ def _channel_inbox(orch=None):
     return getattr(orch, "channel_inbox", None) if orch else None
 
 
+def _phone_chats_refused() -> JSONResponse | None:
+    """H435: the inbox holds what was said in the owner's own chats, word for word, so a guest
+    who is kept apart from the owner neither reads a thread nor answers in one."""
+    return refused_to_guests("the channel inbox holds the owner's chats")
+
+
 @router.get("/api/channels/inbox/status", dependencies=[Depends(user_guard)])
 async def channels_inbox_status():
     """Safe Comms v0: status for the bounded live channel inbox.
@@ -160,7 +166,10 @@ async def channels_inbox_status():
 
 @router.get("/api/channels/inbox", dependencies=[Depends(user_guard)])
 async def channels_inbox_list(limit: int = 50):
-    """Safe Comms v0: list persisted telegram/web inbox threads."""
+    """Safe Comms v0: list persisted telegram/web inbox threads. A guest gets none, and
+    ``owner_only`` says why (H435)."""
+    if _phone_chats_refused() is not None:
+        return nocache_json({"threads": [], "owner_only": True})
     inbox = _channel_inbox()
     if inbox is None:
         return nocache_json({"threads": []})
@@ -169,7 +178,10 @@ async def channels_inbox_list(limit: int = 50):
 
 @router.get("/api/channels/inbox/{thread_id}", dependencies=[Depends(user_guard)])
 async def channels_inbox_thread(thread_id: str, limit: int = 50):
-    """Safe Comms v0: read messages in one persisted inbox thread."""
+    """Safe Comms v0: read messages in one persisted inbox thread (H435: the owner's)."""
+    refused = _phone_chats_refused()
+    if refused is not None:
+        return refused
     inbox = _channel_inbox()
     if inbox is None:
         return JSONResponse({"error": "channel inbox unavailable"}, status_code=503)
@@ -189,6 +201,9 @@ async def channels_inbox_reply(thread_id: str, body: ChannelReplyBody):
     Nothing sends here. The reply is executed only if the owner approves the
     task in the existing autonomy decision inbox.
     """
+    refused = _phone_chats_refused()
+    if refused is not None:
+        return refused
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)

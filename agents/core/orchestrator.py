@@ -86,6 +86,7 @@ from . import own_messages  # H064: which stored messages the owner sent
 from . import project_context  # H594: the project's convention files
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
+from . import session_access  # H435: who may read a kept conversation
 from . import session_runtime  # H076: the model, effort and voice chosen for a turn
 from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
 from . import agent_overrides  # H260: each agent's own model and on/off switch
@@ -353,9 +354,15 @@ def turn_meter() -> dict | None:
     return _TURN_METER_MAPS.get()
 
 
+def bound_principal() -> Principal | None:
+    """The principal bound to this turn, else (H435) the guest whose request or delivery
+    started it: a page that starts a turn names nobody. None is the hub's own turn."""
+    return _turn_principal.get() or session_access.request_principal()
+
+
 def current_principal() -> Principal:
-    """The principal bound to this turn; nobody in particular when none was bound."""
-    return _turn_principal.get() or Principal()
+    """The principal of this turn; nobody in particular when there is none."""
+    return bound_principal() or Principal()
 
 
 def _turn_is_untrusted() -> bool:
@@ -368,7 +375,7 @@ def _turn_is_untrusted() -> bool:
 
         origin = current_action_origin()
         return (is_untrusted_source(origin)
-                or classify_turn(_turn_principal.get(), origin).principal == PRINCIPAL_GUEST)
+                or classify_turn(bound_principal(), origin).principal == PRINCIPAL_GUEST)
     except Exception:
         return True
 
@@ -384,7 +391,7 @@ def _turn_is_guest() -> bool:
     try:
         from .tool_profiles import PRINCIPAL_GUEST, classify_turn
 
-        return classify_turn(_turn_principal.get(), current_action_origin()).principal == PRINCIPAL_GUEST
+        return classify_turn(bound_principal(), current_action_origin()).principal == PRINCIPAL_GUEST
     except Exception:
         return True
 
@@ -400,7 +407,7 @@ def _turn_taint_reason() -> str:
         origin = current_action_origin()
         if origin == INBOUND_ACTION_ORIGIN:
             return "inbound"
-        if classify_turn(_turn_principal.get(), origin).principal == PRINCIPAL_GUEST:
+        if classify_turn(bound_principal(), origin).principal == PRINCIPAL_GUEST:
             return "guest"
         if origin == TAINTED_RECALL_ORIGIN:
             return "flagged_recall"
@@ -1310,6 +1317,8 @@ class Orchestrator:
             self._session_id_default = value
         else:
             _active_session.set(value)
+            if session_access.guest_turn():
+                self.__dict__["_guest_session_id"] = value   # H435: the guests' own place, kept past this request
             if value is None or value == self._session_id_default:
                 _session_is_shared.set(True)     # a turn can move onto the shared session, never off it
 
@@ -1350,12 +1359,31 @@ class Orchestrator:
             if not hasattr(self, "_cache_tasks"):
                 self._cache_tasks = set()
 
+    async def _newest_own_conversation(self) -> str | None:
+        """H435: the newest saved conversation that is not only a guest's or a visitor's. The
+        memory loads the newest file of all; when that is a stranger's, look further."""
+        newest = self.memory.conversation.current_session_id
+        if newest is None or not await asyncio.to_thread(session_access.strangers_only, self.checkpoints, newest):
+            return newest
+        for sid in await asyncio.to_thread(session_access.newest_own, self.checkpoints):
+            try:
+                if await self.memory.resume_session(sid):
+                    return sid
+            except Exception:                        # a history that refuses to load is not picked
+                logger.debug("a saved conversation was passed over at startup", exc_info=True)
+        return None
+
     async def _select_startup_session(self) -> None:
         """Give a never-used default durable history without reviving suspect history."""
         from .memory.persistence import load_memory_snapshot, memory_dir
         from .session_continuation import ContinuationRefused, history_identity
 
+        before = self.session_id
         restored = self.checkpoints.restore(self)
+        if restored and str(self.session_id or "").startswith(("ch_", "guest_")) and await asyncio.to_thread(
+                session_access.strangers_only, self.checkpoints, self.session_id):
+            # H435: an older hub saved whichever turn was running, a visitor's too.
+            restored, self.session_id = False, before
         if restored and self.session_id:
             logger.info(f"Restored from checkpoint — session: {self.session_id}")
             try:
@@ -1383,7 +1411,7 @@ class Orchestrator:
             if not fresh_empty:
                 return
         else:
-            candidate = self.memory.conversation.current_session_id
+            candidate = await self._newest_own_conversation()
             if candidate:
                 with self.checkpoints._lock:
                     try:
@@ -1889,7 +1917,7 @@ class Orchestrator:
             from .autonomy import mode as approval_mode
             from .tool_profiles import PRINCIPAL_OWNER, PRINCIPAL_SYSTEM, classify_turn, resolve_tools
 
-            principal = _turn_principal.get()
+            principal = bound_principal()
             origin = current_action_origin()
             posture = classify_turn(principal, origin)
             where = str(channel or "").strip().lower()
@@ -2655,7 +2683,7 @@ class Orchestrator:
             # written in place as it is produced. The draft exists only when the router
             # would deliver to this source at all, and it sends nothing until the first
             # token, so a silent turn leaves no placeholder behind.
-            cross_channel = self.get_setting("memory.cross_channel_sessions", False)
+            cross_channel = self._cross_channel(channel)
             from . import code_interruptions
             # H414: a /btw side question asks beside the running work; it must not interrupt it.
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
@@ -2670,7 +2698,7 @@ class Orchestrator:
 
             try:
                 service = lifecycle(self)
-                shared = self.get_setting("memory.cross_channel_sessions", False) or not (
+                shared = cross_channel or not (
                     source.thread_id or source.sender or source.client_id)
                 reset = service.reset_requested(text)
                 change, malformed = self._channel_session_change(text, reset=reset)
@@ -2741,6 +2769,10 @@ class Orchestrator:
             return None, exc.reply if reset or not fresh else ""
         return (None, "") if change is not None and change.kind in {"new", "reset"} else (change, "")
 
+    def _cross_channel(self, channel: str) -> bool:
+        """H3.3's opt-in, which H435 never extends to a door the public knocks on."""
+        return bool(self.get_setting("memory.cross_channel_sessions", False)) and not session_access.public_door(channel)
+
     def _route_busy(self, source: SessionSource) -> bool:
         """H058 — whether a turn holds this channel route's session lease right now: the
         route's base key (what ``ChannelSessionLifecycle.run`` takes first) or the session
@@ -2749,7 +2781,7 @@ class Orchestrator:
 
         try:
             default = getattr(self, "_session_id_default", None)
-            shared = (self.get_setting("memory.cross_channel_sessions", False)
+            shared = (self._cross_channel(source.channel)
                       or not (source.thread_id or source.sender or source.client_id))
             base = default if shared else build_session_key(source)
             selected = self.__dict__.get("_channel_sessions", {}).get(base)
@@ -3511,9 +3543,9 @@ class Orchestrator:
         """H262 — every session a chat is on right now: the session in use and each
         channel chat's. The lifecycle sweep never archives or deletes one of them."""
         live = {sid for sid in self.__dict__.get("_channel_sessions", {}).values() if sid}
-        current = getattr(self, "session_id", None)
-        if current:
-            live.add(current)
+        for current in (getattr(self, "session_id", None), self.__dict__.get("_guest_session_id")):
+            if current:
+                live.add(current)
         return live
 
     def _lease_key(self, session_key: Optional[str]) -> str:
@@ -3539,8 +3571,12 @@ class Orchestrator:
         H061: a turn's first lease also takes one of the hub's places
         (`sessions.max_concurrent_sessions`), waiting for one within the same bound, unless
         it is a control command's (`turn_runtime.speaking`);
-        `turn_runtime.refusal_reply` says which of the two refused. Taking the lease
-        never raises. Leaving it raises `TurnStopped` when the sweep ended the turn.
+        `turn_runtime.refusal_reply` says which of the two refused. Leaving the lease
+        raises `TurnStopped` when the sweep ended the turn.
+
+        H435: a guest's turn that waited while the owner wrote in the conversation does not
+        go on in it. One that named no conversation moves to the guests' own; one that named
+        it is refused with the 403 the door gives (the only thing taking the lease raises).
 
         ``max_wait`` is for a reader that shows a page of a conversation and can go on
         without it: it waits no longer than that, takes no place (nothing is answered) and
@@ -3601,6 +3637,20 @@ class Orchestrator:
                     max_wait,
                 )
             yield False
+            return
+        try:
+            moved = not await session_access.still_the_guests(self, key)
+        except BaseException:
+            lock.release()
+            raise
+        if moved:
+            lock.release()
+            if session_key is not None:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=403, detail="owner required")
+            await session_access.move_guest(self)
+            async with self.turn_lease(idle_only=idle_only) as acquired:
+                yield acquired
             return
         placed = False
         if run is None and not reader and turn_runtime.needs_place():
@@ -4063,6 +4113,8 @@ class Orchestrator:
         from .foreign_history import ForeignHistoryRefused, status
         from .security.recall_taint import mark_turn_recall_tainted
 
+        if not await session_access.still_the_guests(self, sid):
+            raise ForeignHistoryRefused("owner_required", 403)   # H435: the owner wrote here since
         manager = getattr(self, "checkpoints", None)
         if manager is None:
             if sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {}):
@@ -6473,7 +6525,7 @@ class Orchestrator:
             logger.debug("background review cancel skipped", exc_info=True)
             cancelled = False
         principal = current_principal()
-        bound = _turn_principal.get()
+        bound = bound_principal()
         # H443: a turn nobody signed in to on the hub's own machine (the local voice loop,
         # the terminal) is shown counts only — never a fact, never a preview.
         local_unbound = bound is None and not _turn_is_untrusted()
@@ -6579,7 +6631,7 @@ class Orchestrator:
         # the hub's own machine: its writes are held for the owner.
         import dataclasses
 
-        principal = _turn_principal.get()
+        principal = bound_principal()
         scope = self._review_scope(principal.channel if principal is not None else "web", key)
         store = getattr(self, "memory_proposals", None)
         if not scope.tainted and (store is None or not store.session_clean(key, turns)):
@@ -7502,6 +7554,8 @@ class Orchestrator:
         sid = str(self.session_id or "")
         from .session_continuation import prepare_continuation_turn
 
+        if not await session_access.still_the_guests(self, sid):
+            return ""        # H435: the owner has written here since this guest's step was let in
         await prepare_continuation_turn(self, sid)
         from .foreign_history import render_summary, render_turn
         tainted_history = sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {})

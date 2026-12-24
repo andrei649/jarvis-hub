@@ -319,7 +319,18 @@ IN_HANDLER_TIER_SITES = {
     # The primitives themselves (agents/web.py).
     "agents/web.py:_admin_guard": ("tests/test_admin_guard_hf7.py::test_admin_guard_token_path_unaffected",),
     "agents/web.py:_user_credential_ok": ("tests/test_user_guard_hf1.py::test_user_guard_admin_token_is_superset",),
-    "agents/web.py:_user_guard": ("tests/test_user_guard_hf1.py::test_user_guard_token",),
+    # H435: which side a signed-in request is recorded on; ``_authorize_user`` let it in.
+    "agents/web.py:_user_guard": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_a_message_through_every_door_is_kept_with_who_said_it_and_only_the_owner_finds_it",),
+    "agents/core/routers/memory_hud.py:_own_current": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_the_memory_figures_name_the_callers_own_conversation",),
+    "agents/web.py:_authorize_user": ("tests/test_user_guard_hf1.py::test_user_guard_token",),
+    # H435: decides nothing about entry, only that a guest reads no conversation of the owner's.
+    "agents/web.py:_separated_guest": (
+        "tests/test_h435_transcript_surfaces.py::"
+        "test_a_guest_cannot_open_continue_name_clear_or_speak_in_the_owners_conversation",),
     "agents/web.py:_web_principal": (
         "tests/test_commands_catalog.py::test_bad_owner_token_and_query_flag_cannot_reveal_owner_commands",),
     "agents/web.py:_history_source": (

@@ -100,10 +100,11 @@ def test_no_connection_answers_empty(tmp_path):
     assert cold.session_rows_for_backup("s") == {"session": None, "checkpoints": [], "clock": None,
                                                  "continuation": None, "history_instance": None,
                                                  "rewind": None, "import": None, "heartbeat": None,
-                                                 "continued_by": []}
+                                                 "speakers": [], "continued_by": []}
     assert cold.delete_session_rows("s") == {"checkpoints": 0, "session_clock": 0, "session_continuations": 0,
                                              "session_history_instances": 0, "session_history_rewinds": 0,
-                                             "session_imports": 0, "session_heartbeats": 0, "sessions": 0}
+                                             "session_imports": 0, "session_heartbeats": 0, "session_speakers": 0,
+                                             "sessions": 0}
 
 
 def test_a_store_error_while_archiving_is_not_a_missing_session(cp):
@@ -272,7 +273,8 @@ async def test_a_delete_backs_up_every_trace_first_then_removes_them(cp, stores,
     assert_private_file(backup)
     assert got["removed"]["rows"] == {"checkpoints": 1, "session_clock": 0, "session_continuations": 0,
                                       "session_history_instances": 1, "session_history_rewinds": 0,
-                                      "session_imports": 0, "session_heartbeats": 1, "sessions": 1}
+                                      "session_imports": 0, "session_heartbeats": 1, "session_speakers": 0,
+                                      "sessions": 1}
     assert got["removed"]["snapshot"] is True and got["removed"]["log"] is True and got["removed"]["compaction_archive"] is True
     assert got["removed"]["todo"] is True and stores.todos.read("gone")["todos"] == []
     assert got["removed"]["note"] is True and notes.get("gone") == ""

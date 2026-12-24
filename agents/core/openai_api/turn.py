@@ -138,6 +138,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         bind_turn_principal,
         reset_turn_principal,
     )
+    from agents.core.session_access import through
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
     from agents.core.turn_runtime import TURN_CAPACITY_REPLY, nothing_sent, refusal_reply
     from agents.core.turn_usage import turn_usage_scope
@@ -151,7 +152,9 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
     usage = None
     try:
         listening = turn_listener(on_tool) if on_tool is not None else nullcontext()
-        with turn_usage_scope() as collector, listening:
+        # H435: an owner key's turn runs under the ``web`` channel's rules; the conversation
+        # still says which door it came through.
+        with turn_usage_scope() as collector, listening, through("openai_api"):
             async with _lease(orch, session_id) as acquired:
                 if not acquired:
                     raise HubBusy() if refusal_reply(TURN_BUSY_REPLY) == TURN_CAPACITY_REPLY else TurnBusy()

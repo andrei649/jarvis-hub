@@ -674,8 +674,17 @@ def _sessions(ctx: CommandContext) -> str:
     # Third review: as ``GET /sessions`` does, an imported or derived chat is the owner's
     # alone (left out before the limit), and a continued session that was used again is
     # listed — its later turns are in no continuation — and marked as an earlier part.
+    # H435: a paired guest or a visitor is told of the conversation they are in, never of the
+    # others; a guest at the HUD of the ones their list shows.
     owner = bool(ctx.principal.admin)
-    rows = (checkpoints.get_sessions(limit=5, archived=False, native_only=not owner, hide_continuations=True)
+    from .session_access import guest_turn
+
+    if not owner and ctx.principal.channel != "web":
+        sid = getattr(ctx.orch, "session_id", None)
+        shared = getattr(ctx.orch, "on_shared_session", None)
+        return f"This conversation: {sid}" if sid and callable(shared) and not shared() else "No sessions recorded."
+    apart = {"guest_only": True} if guest_turn() and not owner else {}
+    rows = (checkpoints.get_sessions(limit=5, archived=False, native_only=not owner, hide_continuations=True, **apart)
             if checkpoints is not None else [])
     if not rows:
         return "No sessions recorded."

@@ -923,7 +923,8 @@ recall(query_text, top_k)
 | `memory.recall_top_k` | `5` | Number of recall hits to inject |
 | `memory.context_window` | `6` | Conversation turns in prompt |
 | `memory.checkpoint_every` | `5` | Turns between checkpoint saves |
-| `memory.cross_channel_sessions` | `false` | Share session across channels |
+| `memory.cross_channel_sessions` | `false` | Share session across channels (never with the website widget or a webhook) |
+| `memory.guest_conversations` | `own` | `own`: people on the user token keep to conversations of their own; `shared`: they also see and continue the owner's |
 
 ### API endpoints
 

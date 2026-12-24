@@ -386,7 +386,19 @@ class JarvisMCPServer:
         ``call_tool`` and enforced by mutating route tools and any hidden
         lifecycle intent inside an agent request. ``owner`` is the transport's
         verdict that the caller is the owner (G10 inbox/approval tools).
+
+        H435: the caller is bound around all of it, so whatever a tool reaches (an agent's
+        turn, a route's handler) is asked for by the same person.
         """
+        from agents.core.mcp.inbox_tools import MCP_CALLER
+
+        caller = MCP_CALLER.set(_caller_key(identity))
+        try:
+            return await self._dispatch(message, identity, owner)
+        finally:
+            MCP_CALLER.reset(caller)
+
+    async def _dispatch(self, message: dict, identity: object | None, owner: bool) -> Optional[dict]:
         msg_id = message.get("id")
         method = message.get("method", "")
         params = message.get("params") or {}

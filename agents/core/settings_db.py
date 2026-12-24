@@ -427,6 +427,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="session_titles",   value=True,                  label="Title sessions from their first message", kind="toggle"),
     # H218: archive chats idle for this many days (0 = never); H262: by the lifecycle sweep.
     dict(category="memory",  key="auto_archive_days", value=0,                    label="Archive chats idle for this many days (0 = never; pinned chats are never archived)", kind="number"),
+    # H435: who may read a conversation kept on a hub that has both an owner and a user credential.
+    dict(category="memory",  key="guest_conversations", value="own",             label="People signed in with the user token (own = they keep to conversations of their own; shared = they also see and continue the owner's)", kind="select", opts=["own","shared"]),
     dict(category="memory",  key="context_window",   value=6,                     label="Context window (turns)",kind="number"),
     dict(category="memory",  key="message_timestamps", value=False,                label="Show the model when each message was sent", kind="toggle"),
     dict(category="memory",  key="context_compression", value=False,              label="Compress long context (hot path)", kind="toggle"),

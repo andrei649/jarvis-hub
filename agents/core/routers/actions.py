@@ -13,6 +13,7 @@ from agents.core.routers._component import require_component
 from agents.core.autonomy.action_approvals import WITHDRAWN_BY
 from agents.core.autonomy.approval_contract import apply_decided_card, card_response, public_response
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
 
@@ -35,9 +36,10 @@ def _groups_projection(q) -> dict:
 
 
 def _shown(items: list[dict]) -> list[dict]:
-    """Cards as a client gets them: the answer without the raw key of who gave it (H487)."""
-    return [{**item, "response": public_response(card_response(item))} if item.get("response") else item
-            for item in items]
+    """Cards as a client gets them: the answer without the raw key of who gave it (H487), and
+    for a guest without what the call says (H435)."""
+    return without_words([{**item, "response": public_response(card_response(item))} if item.get("response")
+                          else item for item in items], "args", "summary", "preview", "reason", "human_reason", "judge")
 
 
 @router.get("/api/actions", dependencies=[Depends(user_guard)])

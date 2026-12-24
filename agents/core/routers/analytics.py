@@ -24,7 +24,8 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, nocache_json, safe_reflect
 
 router = APIRouter(tags=["observe"])
@@ -356,12 +357,16 @@ async def reflection_status():
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"enabled": False, "last_run": None, "last_result": None})
-    return nocache_json(orch.reflector.status())
+    return nocache_json(without_words(orch.reflector.status(), "lessons"))
 
 
 @router.post("/api/reflection/run", dependencies=[Depends(user_guard)])
 async def reflection_run():
-    """Trigger nightly reflection manually (H5.15)."""
+    """Trigger nightly reflection manually (H5.15). It reads the conversation the owner is on,
+    so somebody kept apart from the owner cannot start it (H435)."""
+    refused = refused_to_guests("a reflection reads the owner's conversation")
+    if refused is not None:
+        return refused
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"ok": False, "error": "reflector not initialized"})
@@ -387,7 +392,7 @@ async def list_traces(limit: int = Query(50, ge=1, le=200)):
     if tracer is None:
         return nocache_json({"traces": [], "error": "tracer not available"})
     limit = max(1, min(limit, 500))
-    return nocache_json({"traces": tracer.list(limit)})
+    return nocache_json({"traces": [without_words(trace) for trace in tracer.list(limit)]})
 
 
 @router.get("/api/cost", dependencies=[Depends(user_guard)])
@@ -422,7 +427,7 @@ async def get_trace(trace_id: str):
     item = tracer.get(trace_id)
     if item is None:
         return nocache_json({"error": f"trace '{safe_reflect(trace_id)}' not found"}, status_code=404)
-    return nocache_json(item)
+    return nocache_json(without_words(item))
 
 
 @router.post("/api/traces/clear", dependencies=[Depends(admin_guard)])

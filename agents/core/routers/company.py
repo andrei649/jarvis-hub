@@ -51,6 +51,7 @@ from agents.core.autonomy.goal_intake import MAX_TEXT, propose_goal, refusal_tex
 from agents.core.autonomy.run_barriers import RunBarriers, describe
 from agents.core.autonomy.work_runs import FLAG, MAX_SUBGOAL_CHARS, WorkRunError, WorkRunLedger
 from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["company"])
@@ -99,6 +100,13 @@ async def _get_ledger() -> WorkRunLedger:
     return await asyncio.to_thread(_build_default)
 
 
+def _shown(row):
+    """A run for whoever asks (H435): a guest sees its state, budget and counts, not the goal,
+    the criteria, the steps' or the verdicts' text."""
+    return without_words(row, "title", "summary", "detail", "describe", "text", "reason", "evidence", "stop_reason",
+                         "label")
+
+
 def _valid(run_id: str) -> bool:
     return bool(run_id) and len(run_id) <= _MAX_RUN_ID
 
@@ -116,7 +124,7 @@ async def company_runs(active_only: bool = False, limit: int = 50):
         snapshots = []
         for run in runs:
             try:
-                snapshots.append(ledger.snapshot(run.id, step_limit=25))
+                snapshots.append(_shown(ledger.snapshot(run.id, step_limit=25)))
             except WorkRunError:
                 # A run that vanished between the list and the read is not an
                 # error worth failing the whole brief for.
@@ -137,7 +145,7 @@ async def company_run(run_id: str):
     except WorkRunError as exc:
         status = 404 if exc.reason == "unknown_run" else 409
         return nocache_json({"ok": False, "reason": exc.reason}, status_code=status)
-    return nocache_json({"ok": True, "enabled": _enabled(), **snapshot})
+    return nocache_json({"ok": True, "enabled": _enabled(), **_shown(snapshot)})
 
 
 @router.get("/api/company/waiting", dependencies=[Depends(user_guard)])
@@ -179,7 +187,7 @@ async def company_waiting(limit: int = 50):
         return {
             "ok": True,
             "enabled": _enabled(),
-            "waiting": waiting,
+            "waiting": _shown(waiting),
             "count": len(waiting),
             "oldest_seconds": waiting[0]["waiting_seconds"] if waiting else 0.0,
         }
@@ -199,7 +207,7 @@ async def company_run_stop(run_id: str):
     except WorkRunError as exc:
         status = 404 if exc.reason == "unknown_run" else 409
         return nocache_json({"ok": False, "reason": exc.reason}, status_code=status)
-    return nocache_json({"ok": True, "run": run.as_dict()})
+    return nocache_json({"ok": True, "run": _shown(run.as_dict())})
 
 
 @router.post("/api/company/runs/{run_id}/barrier/clear", dependencies=[Depends(user_guard)])
@@ -223,7 +231,7 @@ async def company_run_barrier_clear(run_id: str):
         return nocache_json({"ok": False, "reason": exc.reason}, status_code=status)
     barrier = run.barrier if run.status in {"planning", "working"} else None
     return nocache_json({
-        "ok": True, "cleared": bool(cleared), "run": run.as_dict(),
+        "ok": True, "cleared": bool(cleared), "run": _shown(run.as_dict()),
         "waiting_on": describe(barrier) if barrier else None,
     })
 
@@ -289,4 +297,4 @@ async def company_run_subgoal(run_id: str, body: SubgoalBody):
                   "subgoal_too_long": 400}.get(exc.reason, 409)
         return nocache_json({"ok": False, "reason": exc.reason}, status_code=status)
     subgoals = await asyncio.to_thread(ledger.subgoals, run_id)
-    return nocache_json({"ok": True, "subgoal": record, "subgoals": subgoals})
+    return nocache_json({"ok": True, "subgoal": _shown(record), "subgoals": _shown(subgoals)})

@@ -807,6 +807,7 @@ async def test_over_http_a_cloud_choice_never_carries_earlier_messages_without_c
 
     cloud = await Cloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True)
+    hub.set("memory", guest_conversations="shared")     # H435: the household view, or the guest never gets in here
     monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")
     monkeypatch.setenv("JARVIS_USER_TOKEN", "guest-secret")
     with saved_conversations(hub, tmp_path) as checkpoints:

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
 
+from agents.core.session_access import without_words
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
 
@@ -404,7 +405,8 @@ async def subagents_list():
     m = getattr(orch, "subagents", None) if orch else None
     if m is None:
         return nocache_json({"spawns": [], "stats": {}})
-    out = {"spawns": m.list(), "stats": m.stats()}
+    # H435: what a sub-agent was told to do is its asker's words, and so are a steer and a reason.
+    out = {"spawns": without_words(m.list(), "task", "steers", "failure", "stop_reason"), "stats": m.stats()}
     gate_state = getattr(m, "gate_state", None)
     if callable(gate_state):
         # H400 — whether a new sub-agent would start now: the emergency stop, the kill

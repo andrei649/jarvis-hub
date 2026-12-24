@@ -6,8 +6,8 @@ pass gated by a minimum interval. Nerva's pieces ran as two nightly jobs on two 
 are one hourly job (``data-retention-sweep``) that runs at most every
 ``retention.min_interval_hours``:
 
-1. **Nothing to do** — ``memory.auto_archive_days`` 0 and ``retention.enabled`` off: the
-   sweep is skipped and claims nothing.
+1. **Nothing to do** — ``memory.auto_archive_days`` 0, ``retention.enabled`` off and no
+   idle conversation of a public door: the sweep is skipped and claims nothing.
 2. **Whose sweep** (H262 review) — the hub's. Each process's "live" chats (the one in use,
    the channel chats) are only known in that process, so a process that does not hold
    ``hub.lock`` (the coordinator) skips the sweep while another process holds it
@@ -23,6 +23,9 @@ are one hourly job (``data-retention-sweep``) that runs at most every
    channel or the hub is on (``Orchestrator.live_session_ids``), never is. Idle time runs
    from the last turn or the owner's last unarchive or resume (``kept_at``), so a chat the
    owner kept is not archived again for another ``auto_archive_days``.
+   H435: a website visitor's, a webhook's or a foreign MCP client's conversation is archived
+   after ``session_access.PUBLIC_IDLE_DAYS`` whatever the setting says, and leaves the
+   hub's working memory: strangers can start any number. A later message brings it back.
 5. **Retention** (only when ``retention.enabled``) — at the wider of the settings' and the
    last approved horizon (``retention.effective_horizons``; no approval yet: nothing is
    deleted, ``awaiting_approval``):
@@ -55,7 +58,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agents.core import retention, session_archive
+from agents.core import retention, session_access, session_archive
 from agents.core.paths import data_root
 
 logger = logging.getLogger("jarvis.lifecycle_sweep")
@@ -205,6 +208,27 @@ async def _vacuum(orch: Any, root: Path, now: float, state: dict, deleted_from: 
     return out, (now if out["done"] else last)
 
 
+async def _put_visitors_away(orch: Any, checkpoints: Any, idle: list[str], moment: datetime) -> list[str]:
+    """H435: archive the public doors' idle conversations and let go of their open copies.
+    One the hub is on, or that is being answered right now, waits for a later sweep."""
+    conversation = getattr(getattr(orch, "memory", None), "conversation", None)
+    # Not every chat a door has open (``live_session_ids``): that is each visitor since the start.
+    selected = {getattr(orch, "session_id", None), getattr(conversation, "current_session_id", None)}
+    done = []
+    for sid in idle:
+        if sid in selected:
+            continue
+        async with orch.turn_lease(sid, idle_only=True) as free:
+            if free and await asyncio.to_thread(checkpoints.set_archived, sid, True,
+                                                at=moment.isoformat(), reason="auto_idle"):
+                done.append(sid)
+                session_archive.forget_skill_loads(sid)
+                orch.forget_channel_session(sid)
+                if conversation is not None:
+                    await conversation.clear(sid)       # the next message loads it from its file again
+    return done
+
+
 def _ours(root: Path) -> bool:
     """Whether this process runs the sweep: it holds ``hub.lock`` (the hub), or no other
     process does (a coordinator with no hub running)."""
@@ -219,7 +243,9 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
     now = time.time() if now is None else now
     days = session_archive.auto_archive_days(orch.get_setting(session_archive.SETTING_AUTO_DAYS, 0))
     enabled = orch.get_setting("retention.enabled", False) is True
-    if not days and not enabled:
+    moment = datetime.fromtimestamp(now, UTC)
+    visitors = await asyncio.to_thread(session_access.idle_public, getattr(orch, "checkpoints", None), moment)
+    if not days and not enabled and not visitors:
         return dict(_SKIPPED)
     root = Path(root) if root is not None else data_root()
     if not await asyncio.to_thread(_ours, root):
@@ -237,7 +263,9 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
     if days:
         report["archived"] = await asyncio.to_thread(
             session_archive.run_auto_archive, checkpoints, days,
-            active=session_archive.live_session_ids(orch), now=datetime.fromtimestamp(now, UTC))
+            active=session_archive.live_session_ids(orch), now=moment)
+    if visitors:
+        report["archived"] = report["archived"] + await _put_visitors_away(orch, checkpoints, visitors, moment)
     deleted_from: set[str] = set()
     if enabled:
         report["retention"] = await _retention(orch, checkpoints, root, now, deleted_from)

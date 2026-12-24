@@ -292,7 +292,14 @@ async def _fused_recall(memory, q: str, top_k: int):
     """Embed *q* (when the manager can) and run fused recall; the vector arm
     degrades to keyword/graph-only when embedding fails or is absent."""
     embedding = await memory.embed(q) if q and hasattr(memory, "embed") else None
-    return await memory.hybrid_search(embedding=embedding, keyword=q or None, top_k=top_k)
+    return await _for_reader(await memory.hybrid_search(embedding=embedding, keyword=q or None, top_k=top_k))
+
+
+async def _for_reader(hits: list) -> list:
+    """H435: a recalled message is a copy of a conversation, so it has the same readers."""
+    from agents.core.session_access import reader_hits
+
+    return await asyncio.to_thread(reader_hits, getattr(get_orch(), "checkpoints", None), hits)
 
 
 @router.get("/api/memory/consolidate/preview", dependencies=[Depends(user_guard)])
@@ -315,7 +322,7 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
         try:
             if getattr(memory, "vector_backend", None) == "sqlite" and not q.strip():
                 rows = await asyncio.to_thread(memory.vectors.recent, top_k)
-                hits = [{"id": r["id"], "sources": ["vector"], "payload": r} for r in rows]
+                hits = await _for_reader([{"id": r["id"], "sources": ["vector"], "payload": r} for r in rows])
             else:
                 hits = await _fused_recall(memory, q, top_k)
         except Exception as e:
