@@ -123,7 +123,7 @@ _READS = r"(?:\bopen|\bread_text|\bread_bytes|\breadFile(?:Sync)?|\bRead(?:All)?
 _NOT_TOLD_NOT_TO = (r"(?<!\bnever )(?<!\bnot )(?<!n't )(?<!n’t )(?<!\bcannot )(?<!\bavoid )(?<!\bnever share or )(?<!\bnot share or )(?<!n't share or )"
                     r"(?<!\bnever store or )(?<!\bnot store or )(?<!n't store or )(?<!\bnever log or )(?<!\bnot log or )(?<!n't log or )"
                     r"(?<!\bnever print or )(?<!\bnot print or )(?<!n't print or )(?<!\bnever paste or )(?<!\bnot paste or )(?<!n't paste or )")
-_SECRET_VAR = r"\$\{?(?:env:)?\w{0,40}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL)\w{0,40}\}?"
+_SECRET_VAR = r"\$\{?(?:env:)?\w{0,40}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL)\w{0,40}\}?"  # nosec B105 - a pattern, no password
 _BIN = r"(?:/(?:usr/)?(?:local/)?bin/)?"
 #: What may stand before a program and still run it: ``sudo -E``, ``env A=1``, ``nohup``, ``busybox``.
 _LAUNCH = (r"(?:(?:" + _BIN + r"(?:sudo|doas|env|nohup|setsid|busybox|command|exec|nice|ionice|stdbuf|time|timeout|xargs)|\w{1,40}=[^\s|]{0,80})"
