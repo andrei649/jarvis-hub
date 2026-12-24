@@ -977,7 +977,7 @@ LOOKUPS = {
     "stock_quotes": ("stock-quotes", "stock price of $AAPL"), "calendar": ("google-calendar", "my agenda"),
     "email": ("gmail", "summarise my inbox"), "websearch": ("websearch", "find garden tips"),
     "revenue": ("revenuecat", "what is our revenue"), "ads": ("meta-ads", "how are the meta ads"),
-    "social-schedule": ("postiz", "show the social queue"),
+    "social-schedule": ("postiz", "show the social queue"), "bank": ("balance", "what is my bank balance"),
 }
 
 
@@ -986,6 +986,9 @@ class _Plugin:
 
     def available(self):
         return True
+
+    async def chat_facts(self, **_kwargs):
+        return MARK, True                                      # bank figures: kept on this computer
 
     def __getattr__(self, name):
         async def answer(*args, **kwargs):
@@ -1009,7 +1012,8 @@ def test_every_automatic_lookup_makes_the_turn_ask(hub, monkeypatch):
             patch.setitem(hub.orch.plugins, plugin, _Plugin())
             judged = _judged(hub, patch, f"chat-lookup-{key}", message)
         assert f"[REAL-TIME DATA \\u2014 {key.upper()}]" in _sent(hub).replace("\\\\u", "\\u"), key
-        assert judged == ("chat_lookup", "chat_lookup"), key
+        # An answer with bank figures is not kept: what the chat holds in its place is the hub's own line.
+        assert judged == ("chat_lookup", "chat_reply" if key == "bank" else "chat_lookup"), key
 
 
 def _prompt_places(hub, patch):
