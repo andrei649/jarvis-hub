@@ -26,18 +26,26 @@ here.
 **A subject is one line.** Every channel gets Hermes' shape — the subject, a blank line,
 the message — so a script's ``-s "[CI]"`` reads the same wherever it lands. The outer
 length bound applies to what is actually delivered, subject included.
+
+**The caller is told how it ended.** A send that reached the channel manager answers with a
+``receipt`` (:func:`_receipt`): its state, the platform's own ids of the messages it confirmed,
+and the end of the chat's number. A message that may have arrived is ``unknown``, never "refused":
+a script that sends again after that sends twice. With a *key* it may try again safely, because
+the same key is not sent twice while an earlier try arrived or may have (``delivery_ledger``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import directory, turn_key
+from . import delivery_ledger, directory, turn_key
 from .catalog import sending
 from .descriptor import SEND_KIND
-from .send_result import explain
+from .send_result import PARTIAL, SENT, SendResult, explain
 
 logger = logging.getLogger("jarvis.channels.outbound")
 
@@ -52,6 +60,10 @@ MAX_TEXT_CHARS = 4_000
 
 #: A subject is a line, not a paragraph.
 MAX_SUBJECT_CHARS = 200
+
+#: What a caller may name one delivery with: a build number, a date, a job's id.
+_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}")
+KEY_RULE = "a key is 1 to 100 letters, digits or . _ : / @ + -, and starts with a letter or a digit"
 
 OWNER_CHAT_SETTING = "autonomy.owner_chat_id"
 OWNER_CHAT_ENV = "AUTONOMY_OWNER_CHAT_ID"
@@ -213,15 +225,45 @@ def _with_subject(name: str, body: str, subject: str, kwargs: dict[str, Any]) ->
     return f"{subject}\n\n{body}", kwargs
 
 
+def valid_key(key: Any) -> bool:
+    return isinstance(key, str) and _KEY.fullmatch(key) is not None
+
+
+def ending(chat: Any) -> str:
+    """The end of a chat's number, enough for its owner to know it by."""
+    digits = str(chat).lstrip("-")
+    return "..." + (digits[-4:] if len(digits) > 6 else digits[-2:])
+
+
+def _ledger_key(target: Target, key: str) -> str:
+    """*key* in the delivery ledger: the caller's own, for this one destination."""
+    where = hashlib.sha256(repr((target.channel, sorted(target.kwargs.items()))).encode()).hexdigest()[:16]
+    return f"outbound:{where}:{key}"
+
+
+def _receipt(result: SendResult, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """How a send ended, for the person or the script that asked for it. ``state`` is the send's
+    status, or ``already_sent`` (the same key was delivered before), ``held`` (Nerva did not hand
+    it over) or ``silent`` (the text is an agent's word for saying nothing)."""
+    state = {(SENT, "duplicate"): "already_sent", (SENT, "silence"): "silent"}.get(
+        (result.status, result.reason), "held" if result.kind == "refused" else result.status)
+    chat = kwargs.get("chat_id")
+    return {"state": state, "message_ids": list(result.message_ids), "chat": "" if chat is None else ending(chat)}
+
+
 async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "",
-                         source: str = "api", plain: bool = False, mirror: bool = True) -> dict:
+                         source: str = "api", plain: bool = False, mirror: bool = True,
+                         key: str = "") -> dict:
     """Send *text* to a channel id or a declared ``#name``. Never raises; every outcome is a dict.
 
     ``{"ok": True, "channel": …, "audited": bool}`` or
     ``{"ok": False, "reason": …}``. ``audited`` is reported rather than assumed: an
     unaudited send is a real (small) governance gap and the caller should be able to see
     it, not discover it later from an empty log. *subject* is optional and one line.
-    A send addressed by name also returns ``"name": "#…"``.
+    A send addressed by name also returns ``"name": "#…"``, and one that reached the channel
+    manager its ``receipt``, delivered or not (the module's text). *key* names the delivery:
+    given again within 24 hours for the same destination, it is sent only when every earlier try
+    surely failed, at most three times.
 
     The message is also added to the conversation of the chat it reached (H062), in the
     background; *mirror* False is for a notice about the hub that no conversation needs.
@@ -245,6 +287,8 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     problem = subject_problem(str(channel or "").strip().lower(), title)
     if problem:
         return {"ok": False, "reason": problem}
+    if key and not valid_key(key):
+        return {"ok": False, "reason": KEY_RULE}
     target, reason = resolve_target(orch, channel)
     if target is None:
         return {"ok": False, "reason": reason}
@@ -266,12 +310,15 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
         return {"ok": False, "reason": f"{name} is over its configured send rate"}
 
     manager = getattr(orch, "channel_manager", None)
+    if key and manager is None:
+        return {"ok": False, "reason": "this hub keeps no delivery receipts, so a key cannot be held to"}
+    claim = {"delivery_key": _ledger_key(target, key)} if key else {}
     try:
         # H081: the caller is told how this ended and decides about a retry, so it is no reply
         # of the turn it may run in, and nothing sends it again after a restart.
         with turn_key.outside():
             if manager is not None:
-                result = await manager.send(name, body, **kwargs)
+                result = await manager.send(name, body, **kwargs, **claim)
             else:
                 adapter = (getattr(orch, "channels", None) or {})[name]
                 result = await adapter.send(body, **kwargs)
@@ -279,26 +326,48 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
         logger.warning("channel.send failed on %s (type=%s)", name, type(exc).__name__)
         return {"ok": False, "reason": f"{name} raised {type(exc).__name__}"}
 
+    receipt = {"receipt": _receipt(result, kwargs)} if isinstance(result, SendResult) else {}
+    seen = {} if not receipt else {"state": receipt["receipt"]["state"],
+                                   "message_ids": receipt["receipt"]["message_ids"]}
     if not result:
         # A refusal is still an attempt the owner made; record it or the log implies
         # nothing was tried.
         _audit(orch, {"channel": name, "chars": len(body), "source": source, "delivered": False,
-                      **addressed})
-        return {"ok": False, "reason": explain(name, result)}
+                      **addressed, **seen})
+        return {"ok": False, "reason": _why(name, result, claim), **receipt}
 
     audited = _audit(orch, {
-        "channel": name, "chars": len(body), "source": source, "delivered": True, **addressed,
+        "channel": name, "chars": len(body), "source": source, "delivered": True, **addressed, **seen,
     })
-    if mirror and not is_silence(body):
+    if mirror and not is_silence(body) and seen.get("state") != "already_sent":
         # A silent body reports delivered with nothing sent, so there is nothing to copy.
         from .session_mirror import mirror_delivery
 
         mirror_delivery(orch, name, kwargs, body, source=source)
-    return {"ok": True, "channel": name, "audited": audited, **addressed}
+    return {"ok": True, "channel": name, "audited": audited, **addressed, **receipt}
+
+
+def _why(name: str, result: Any, claim: dict[str, str]) -> str:
+    if not isinstance(result, SendResult):
+        return explain(name, result)
+    if result.reason == "already_tried" and claim:
+        # The ledger holds the key's earlier tries; which rule held this one back decides what helps.
+        store = delivery_ledger.store()
+        states = set(store.key_states(claim["delivery_key"])) if store is not None else set()
+        if states & {delivery_ledger.STATE_PENDING, delivery_ledger.STATE_ATTEMPTING}:
+            return "a send with this key is still on its way"
+        if states <= {delivery_ledger.STATE_FAILED, delivery_ledger.STATE_SKIPPED}:
+            return "every try with this key failed, and three is the most. Use a new key to try again"
+        return ("an earlier try with this key may have arrived. "
+                "Look in the chat, and use a new key if it is not there")
+    if result.status == PARTIAL and result.message_ids:
+        numbers = ", ".join(str(n) for n in result.message_ids)
+        return f"{explain(name, result)}: message {numbers} arrived, the rest did not"
+    return explain(name, result)
 
 
 __all__ = [
-    "DIRECT_SEND_CHANNELS", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
-    "Target", "carried_length", "configured_names", "configured_targets", "resolve_destination", "resolve_target",
-    "send_to_target", "subject_problem",
+    "DIRECT_SEND_CHANNELS", "KEY_RULE", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
+    "Target", "carried_length", "configured_names", "configured_targets", "ending", "resolve_destination",
+    "resolve_target", "send_to_target", "subject_problem", "valid_key",
 ]

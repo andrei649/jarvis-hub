@@ -54,7 +54,7 @@ class HubError(Exception):
 
     def __init__(self, status: int, reason: str, *, usage: Any = None,
                  runtime_stops: Any = None, code: str = "", message: str | None = None,
-                 needs: Any = None) -> None:
+                 needs: Any = None, receipt: Any = None) -> None:
         super().__init__(f"HTTP {status}: {reason}")
         self.status = status
         self.reason = reason
@@ -69,16 +69,20 @@ class HubError(Exception):
         self.runtime_stops = runtime_stops
         # H031: which of the known model-choice confirmations the hub asks for.
         self.needs = tuple(needs or ())
+        #: H018: how a send that did not go through ended (``state``, ``message_ids``), when the hub said so.
+        self.receipt = receipt
 
 
 class HubUnavailable(HubError):
     """No hub answered at the configured address."""
 
-    def __init__(self, url: str, detail: str, *, timed_out: bool = False) -> None:
+    def __init__(self, url: str, detail: str, *, timed_out: bool = False, reached: bool = False) -> None:
         super().__init__(0, f"no hub at {url} ({detail})")
         self.url = url
         #: The time limit passed. A request that changes something may still be running on the hub.
         self.timed_out = timed_out
+        #: The request went out before the connection failed: the hub may have done what it asked.
+        self.reached = reached
 
 
 class StreamTooLarge(HubUnavailable):
@@ -317,13 +321,16 @@ class HubClient:
         except urllib.error.HTTPError as exc:
             reason, usage, stops, code, message, needs = _error_details(exc)
             raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message,
-                           needs=needs) from None
+                           needs=needs, receipt=getattr(exc, "send_receipt", None)) from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
             # HTTPException: a reply cut off mid-body (IncompleteRead) or a garbled
             # status line is the hub being unreachable, not a crash in the verb; a
             # ValueError is an address that is not an http(s) URL.
             cause = getattr(exc, "reason", exc)
-            raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError)) from None
+            # urllib wraps what failed before the request was out; a bare error came after.
+            reached = not isinstance(exc, (urllib.error.URLError, ValueError))
+            raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError),
+                                 reached=reached) from None
         if not raw:
             return None
         try:
@@ -602,6 +609,7 @@ def _error_details(exc: urllib.error.HTTPError) -> _Details:
         stops = _bounded_stops(payload.get("runtime_stops"))
         code = _error_code(payload)
         said = payload.get("message")
+        exc.send_receipt = _bounded_receipt(payload.get("receipt"))
         asked = payload.get("needs")
         needs = [flag for flag in _CONFIRMATIONS if isinstance(asked, list) and flag in asked]
         said = said[:900] if isinstance(said, str) and said else None
@@ -620,6 +628,15 @@ def _error_details(exc: urllib.error.HTTPError) -> _Details:
                 return (f"{field}: {msg}" if field and field != "body" else msg)[:200], usage, stops, code, said, needs
         return fallback, usage, stops, code, said, needs
     return fallback, None, None, "", None, []
+
+
+def _bounded_receipt(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not _CODE.fullmatch(str(value.get("state") or "")):
+        return None
+    ids, chat = value.get("message_ids"), value.get("chat")
+    return {"state": value["state"],
+            "message_ids": [n for n in ids[:50] if type(n) is int] if isinstance(ids, list) else [],
+            "chat": chat[:32] if isinstance(chat, str) else ""}
 
 
 _USAGE_FIELDS = frozenset({

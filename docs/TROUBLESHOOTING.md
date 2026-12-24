@@ -496,6 +496,12 @@ job's configuration and its last attempts.
   `nerva send --channel telegram "test"` posts to the configured Telegram destination
   (`nerva send --list telegram` shows it) with no model call: if the test does not arrive
   either, the bot cannot post there, or the destination is not the chat you read.
+  `nerva channels trial telegram` checks more: that a message and two test files arrive once
+  each, and that a file that may not leave is refused.
+- **`nerva send` says `not confirmed`** — Telegram or the hub took the message and its answer
+  was lost, so it may be in the chat. Look there before you send it again. A script that may run
+  twice gives each delivery a name, such as `--key backup-2026-12-24`: within 24 hours the same
+  key is not sent twice to the same destination while an earlier try arrived or may have.
 - **Ran but nothing arrived at night** — during quiet hours (`ambient.quiet_hours_start` to
   `ambient.quiet_hours_end`) a job's message is held and delivered after; `nerva jobs list`
   says how many are held.

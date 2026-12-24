@@ -1521,12 +1521,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "--file PATH (- reads stdin), else whatever is piped on stdin; a terminal is "
                     "never read, with or without -f -. Bodies are text of up to 4,000 characters as "
                     "delivered (the subject counts where it becomes the first line); native "
-                    "attachments (MEDIA:) are not carried yet. Exit 0 sent · 1 not delivered (the "
-                    "hub refused, or the transport failed) · 2 usage · 3 no hub · 4 not authorised.",
+                    "attachments (MEDIA:) are not carried yet. The answer names the chat and Telegram's "
+                    "number of the message. Exit 0 sent · 1 not delivered (the hub refused, or the "
+                    "transport failed) or not confirmed (it may have arrived; the text says so) · "
+                    "2 usage · 3 no hub · 4 not authorised.",
         epilog="examples:\n"
                "  nerva send --channel telegram \"deploy finished\"\n"
                "  echo \"RAM 92%\" | nerva send --channel telegram\n"
                "  nerva send --channel telegram -s \"[CI]\" -f build.log\n"
+               "  nerva send --channel telegram --key backup-2026-12-24 \"backup finished\"\n"
                "  nerva send --list telegram",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     target = send.add_mutually_exclusive_group(required=True)
@@ -1541,6 +1544,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="read the body from PATH, or from stdin when PATH is -")
     send.add_argument("-s", "--subject", metavar="LINE",
                       help="one printable subject line (≤200), sent as the first line of the message")
+    send.add_argument("--key", metavar="KEY",
+                      help="names this delivery, so that a script may run again: within 24 hours the same key is not "
+                           "sent twice to the same --channel while an earlier try arrived or may have")
     send.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
     send.add_argument("--json", action="store_true")
 
@@ -10474,6 +10480,42 @@ def _send_list_name(ns: argparse.Namespace, ctx: Context, only: str, named: list
     return EXIT_OK
 
 
+#: A send can wait on Telegram: its answer, two more tries, a pause it asks for.
+SEND_SECONDS = 90.0
+
+
+def _post_send(ctx: Context, payload: dict) -> Any:
+    """H018 — the hub's answer to one send. A hub that went away with the message already in its
+    hands is an answer too: the message may have been sent, so this is never "no hub, try again"."""
+    try:
+        return ctx.client().post("/api/channels/send", payload, timeout=SEND_SECONDS)
+    except HubUnavailable as exc:
+        if not exc.reached:
+            raise
+        what = "did not answer in time" if exc.timed_out else "went away before it answered"
+        return {"ok": False, "error": f"the hub {what}: the message may have arrived. Look in the chat before you "
+                                      "send it again" + (", or send it again with the same --key"
+                                                         if payload.get("key") else ""),
+                "receipt": {"state": "unknown", "message_ids": [], "chat": ""}}
+    except HubError as exc:
+        if exc.status != 422:
+            raise
+        return {"ok": False, "error": exc.reason, **({"receipt": exc.receipt} if exc.receipt else {})}
+
+
+def _sent_words(channel: str, receipt: Any) -> str:
+    receipt = receipt if isinstance(receipt, dict) else {}
+    if receipt.get("state") == "already_sent":
+        return f"already sent to {channel} with this key; nothing was sent now"
+    if receipt.get("state") == "silent":
+        return "nothing was sent: this text is how an agent says that it has nothing to say"
+    numbers = [str(n) for n in receipt.get("message_ids") or [] if type(n) is int]
+    facts = ([f"chat {_plain(receipt['chat'], 32)}"] if receipt.get("chat") else [])
+    if numbers:
+        facts.append(f"message {', '.join(numbers)}")
+    return f"sent to {channel}" + (f" ({', '.join(facts)})" if facts else "")
+
+
 def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     """One message, no model call. Queue acceptance is never delivery confirmation.
 
@@ -10482,8 +10524,8 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     2 usage, plus Nerva's own 3 (no hub) and 4 (not authorised).
     """
     if ns.list:
-        if ns.file or ns.subject:
-            ctx.err.write("--list takes no body or subject; a MESSAGE argument filters by channel\n")
+        if ns.file or ns.subject or ns.key:
+            ctx.err.write("--list takes no body, subject or key; a MESSAGE argument filters by channel\n")
             return EXIT_USAGE
         only = (ns.message or "").strip().lower()
         if only:
@@ -10559,8 +10601,14 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     if not ns.channel and not re.fullmatch(r"[A-Za-z0-9_:-]{1,200}", ns.to or ""):
         ctx.err.write("--to requires an exact thread id from `nerva send --list`\n")
         return EXIT_USAGE
-    from agents.core.channels.outbound import carried_length, subject_problem
+    from agents.core.channels.outbound import KEY_RULE, carried_length, subject_problem, valid_key
 
+    if ns.key is not None and not ns.channel:
+        ctx.err.write("--key goes with --channel; a reply with --to is one request in the approval queue\n")
+        return EXIT_USAGE
+    if ns.key is not None and not valid_key(ns.key):
+        ctx.err.write(f"--key: {KEY_RULE}\n")
+        return EXIT_USAGE
     subject = (ns.subject or "").strip()
     problem = subject_problem(ns.channel or "", subject)
     if problem:
@@ -10583,16 +10631,21 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         payload = {"channel": ns.channel, "text": body, "source": "nerva.cli.send"}
         if subject:
             payload["subject"] = subject
-        reply = ctx.client().post("/api/channels/send", payload)
+        if ns.key:
+            payload["key"] = ns.key
+        reply = _post_send(ctx, payload)
         sent = isinstance(reply, dict) and reply.get("ok") is True
         if ns.json:
             ctx.dump(reply)
-        elif sent and not ns.quiet:
+        if sent and not ns.json and not ns.quiet:
             note = "" if reply.get("audited") else "  (WARNING: not recorded in the audit log)"
-            ctx.say(f"sent to {ns.channel}{note}")
-        elif not sent:
+            ctx.say(f"{_sent_words(ns.channel, reply.get('receipt'))}{note}")
+        elif not sent and not ns.json:
             reason = reply.get("error") or reply.get("reason") if isinstance(reply, dict) else None
-            ctx.err.write(f"not sent: {_plain(reason) or 'the hub refused the message'}\n")
+            receipt = reply.get("receipt") if isinstance(reply, dict) else None
+            state = receipt.get("state") if isinstance(receipt, dict) else ""
+            opening = {"unknown": "not confirmed", "partial": "sent in part"}.get(state, "not sent")
+            ctx.err.write(f"{opening}: {_plain(reason, 400) or 'the hub refused the message'}\n")
         return EXIT_OK if sent else EXIT_FAILED
 
     # A thread reply has no title anywhere, so the subject is Hermes' first line.

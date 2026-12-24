@@ -20,6 +20,9 @@ in ``agents/core/channel_config.py``:
 * ``POST   /api/admin/channels/{channel_id}/activate`` — run the same test with what is stored,
   then start the channel, or reopen it, without restarting the hub (H017). A test that fails
   changes nothing: a channel that runs keeps running.
+* ``POST   /api/admin/channels/{channel_id}/trial`` — the delivery check (H018, H070): send a few
+  labelled messages and two files to the owner through the running bot, and answer what Telegram
+  confirmed (``channels/live_trial.py``). 409 when it cannot start, with the reason.
 
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
 ``managed``, audited); a name on the shared denylist for persistent environment writes
@@ -32,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
@@ -241,6 +244,31 @@ async def channel_test(body: TestBody | None = None, channel_id: str = Path(...,
     proxy = body.proxy.get_secret_value() if body is not None and body.proxy is not None else None
     await _read_again(channel_id)
     return nocache_json({"test": await _tested(channel_id, token, proxy)})
+
+
+class TrialBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    #: Which steps to run; absent, all of them.
+    steps: list[Literal["addressed-send", "media"]] | None = Field(default=None, min_length=1, max_length=8)
+
+
+@router.post("/api/admin/channels/{channel_id}/trial", dependencies=WRITE_GUARDS)
+async def channel_trial(body: TrialBody | None = None, channel_id: str = Path(..., pattern=CHANNEL_PATTERN)):
+    from agents.core.channels import live_trial
+
+    if channel_id not in live_trial.CHANNELS:
+        return _not_found()
+    orch = get_orch()
+    if orch is None:
+        return nocache_json({"error": "not_ready", "detail": "the hub is starting or stopping"}, status_code=503)
+    steps = tuple(body.steps) if body is not None and body.steps else live_trial.STEPS
+    try:
+        report = await live_trial.run(orch, channel_id, steps)
+    except live_trial.Refused as exc:
+        return nocache_json({"error": exc.code, "detail": str(exc)}, status_code=409)
+    await _audit(f"channels: {channel_id} delivery check, {report['mode']}: "
+                 + ", ".join(f"{step['step']} {step['status']}" for step in report["steps"]), "channel_trial")
+    return nocache_json(report)
 
 
 @router.post("/api/admin/channels/{channel_id}/activate", dependencies=WRITE_GUARDS)

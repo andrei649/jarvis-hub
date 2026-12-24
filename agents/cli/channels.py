@@ -3,7 +3,8 @@
 ``setup telegram`` is guided: it takes the bot token (typed without echo, or piped), an optional
 proxy and the owner's Telegram id, asks Telegram who the bot is, and only then stores anything;
 last it starts the bot in the running hub and says how the connection stands. ``status``, ``test``
-and ``activate`` are its steps on their own. Everything goes through the hub's own admin routes
+and ``activate`` are its steps on their own. ``trial`` sends a few labelled messages and two files to
+the owner and says what Telegram confirmed (H018, H070). Everything goes through the hub's own admin routes
 (``agents/core/routers/channel_config.py``), the ones the HUD's Channels panel uses. A token or a
 proxy address is never an argument of the command and is never printed.
 """
@@ -24,6 +25,9 @@ OWNERS = "TELEGRAM_ALLOWED_USER_IDS"
 PROXY = "TELEGRAM_PROXY"
 #: Opening a channel can take the old one's stop, the platform's answer and the first poll.
 ACTIVATE_SECONDS = 120.0
+#: The delivery check waits for Telegram's answer to about eight requests, one after the other.
+TRIAL_SECONDS = 300.0
+TRIAL_STEPS = ("addressed-send", "media")
 _ID = re.compile(r"[1-9][0-9]{0,19}")
 
 _STEPS = """Connect Nerva to a Telegram bot of your own.
@@ -59,6 +63,18 @@ def register(verbs: Any) -> None:
         step = actions.add_parser(name, help=text)
         step.add_argument("channel", choices=("telegram",))
         step.add_argument("--json", action="store_true")
+
+
+    trial = actions.add_parser(
+        "trial", help="send labelled test messages and two files to yourself, and say what Telegram confirmed",
+        description="Checks delivery on the running bot. addressed-send sends one message to the chat that Nerva "
+                    "writes to on its own (your home channel, when you set one). media sends four messages and two "
+                    "files made for the check to your private chat, and names two files that must be refused. For "
+                    "each step it says what Telegram confirmed. The report has no text, path or whole chat number "
+                    "in it. Exit 0 every step passed, 1 one did not pass or could not run.")
+    trial.add_argument("channel", choices=("telegram",))
+    trial.add_argument("--steps", metavar="LIST", help=f"a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    trial.add_argument("--json", action="store_true", help="print the whole report")
 
 
 def _field(row: dict, name: str) -> dict:
@@ -272,6 +288,36 @@ def _setup(ns: argparse.Namespace, ctx: Any) -> int:
     return EXIT_OK
 
 
+def _trial(ns: argparse.Namespace, ctx: Any) -> int:
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    steps = [part.strip() for part in ns.steps.split(",")] if ns.steps is not None else None
+    if steps is not None and not set(steps) <= set(TRIAL_STEPS):
+        return _refused(ctx, f"--steps takes a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    try:
+        report = ctx.client().post(f"{BASE}/{ns.channel}/trial", {"steps": steps} if steps else {}, timeout=TRIAL_SECONDS)
+    except HubError as exc:
+        if exc.status != 409:
+            raise
+        ctx.err.write(f"not started: {exc.reason}\n")
+        return EXIT_FAILED
+    if not isinstance(report, dict) or not isinstance(report.get("steps"), list):
+        raise HubError(0, "the hub's answer holds no report")
+    if ns.json:
+        ctx.dump(report)
+    else:
+        for step in report["steps"]:
+            ctx.say(f"{step.get('step')}: {step.get('status')}")
+            checks = step.get("checks") or []
+            for line in ([f"  {'ok' if check.get('ok') else 'NOT OK'}  {check.get('says')}" for check in checks]
+                         or [f"  {step.get('detail')}"]):
+                ctx.say(line)
+        ctx.say("The answers came from the server this computer verified as api.telegram.org."
+                if report.get("mode") == "live" else
+                "This was a simulation: the answers did not come from Telegram, so it proves nothing about your bot.")
+    return EXIT_OK if report.get("ok") is True else EXIT_FAILED
+
+
 def cmd_channels(ns: argparse.Namespace, ctx: Any) -> int:
     from .nerva import EXIT_OK
 
@@ -285,6 +331,8 @@ def cmd_channels(ns: argparse.Namespace, ctx: Any) -> int:
         return EXIT_OK
     if ns.action == "setup":
         return _setup(ns, ctx)
+    if ns.action == "trial":
+        return _trial(ns, ctx)
     if ns.action == "test":
         return _finish(ns, ctx, _test(ctx, ns.channel))
     return _finish(ns, ctx, _activate(ctx, ns.channel))

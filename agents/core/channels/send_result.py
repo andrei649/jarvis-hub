@@ -147,7 +147,9 @@ def explain(name: str, value: Any) -> str:
     if value.status == UNKNOWN:
         return f"{name} did not confirm the message: it may have arrived"
     if value.kind == "refused":
-        return f"Nerva did not hand the message to {name}"
+        why = {"already_tried": "an earlier try of the same delivery may have arrived, or it has failed three times",
+               "not_recorded": "the delivery could not be recorded first"}.get(str(value.reason))
+        return f"Nerva did not hand the message to {name}" + (f": {why}" if why else "")
     if value.kind == "not_connected":
         return f"{name} could not be reached"
     if value.kind == "rate_limited" and value.retry_after:

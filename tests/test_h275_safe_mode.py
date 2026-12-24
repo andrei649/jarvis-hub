@@ -678,6 +678,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/commands.py",
         # H081: a reply that waits for another try keeps waiting; its text still expires.
         "agents/core/channels/redelivery.py",
+        # H018, H070: the delivery check sends nothing in safe mode and says so.
+        "agents/core/channels/live_trial.py",
         # H277: the advisory approval judge is off in safe mode (and reads cloud_fallback's
         # stricter value).
         "agents/core/autonomy/approval_judge.py",

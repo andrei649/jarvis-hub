@@ -7,7 +7,9 @@
    changed there; a value the administrator pinned cannot be changed here. A running channel
    keeps the values it was started with: the panel says when a change waits, and "connect now"
    (H017) starts or reopens the channel with it, without a restart. "test" asks the platform who
-   the bot is and says which way the connection went (H101: the Telegram proxy or not). */
+   the bot is and says which way the connection went (H101: the Telegram proxy or not).
+   "delivery check" (H018, H070) sends labelled messages and two files to the owner through the
+   running bot and says what Telegram confirmed; it asks once more before it sends. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
@@ -90,8 +92,16 @@ function State({ row }: { row: ChannelRow }) {
   return <Tag c={colour}>{HEALTH[state] || state}{row.health?.error ? ` · ${row.health.error}` : ''}</Tag>;
 }
 
-function Connect({ channel, onDone }: { channel: string; onDone: (msg: string) => void }) {
-  const [busy, setBusy] = useState<'test' | 'start' | null>(null);
+function trialWords(report: any): string {
+  const steps: any[] = Array.isArray(report?.steps) ? report.steps : [];
+  if (!steps.length) return 'The hub gave no result.';
+  const source = report.mode === 'live' ? '' : ' This was a simulation: the answers did not come from Telegram.';
+  return steps.map((s) => `${s.step}: ${s.status}. ${s.detail}`).join(' ') + source;
+}
+
+function Connect({ channel, running, onDone }: { channel: string; running: boolean; onDone: (msg: string) => void }) {
+  const [busy, setBusy] = useState<'test' | 'start' | 'trial' | null>(null);
+  const [asked, setAsked] = useState(false);
   const run = (step: 'test' | 'start', ask: Promise<any>) => {
     setBusy(step);
     ask.then((reply) => {
@@ -100,14 +110,25 @@ function Connect({ channel, onDone }: { channel: string; onDone: (msg: string) =
     }).catch((e: any) => onDone(`${step === 'test' ? 'Not tested' : 'Not connected'} · ${why(e)}`))
       .finally(() => setBusy(null));
   };
+  const trial = () => {
+    if (!asked) { setAsked(true); return; }
+    setAsked(false);
+    setBusy('trial');
+    apiPost(`/api/admin/channels/${channel}/trial`, {}, { admin: true, timeoutMs: 300_000 })
+      .then((report: any) => onDone(trialWords(report)))
+      .catch((e: any) => onDone(`Delivery not checked · ${why(e)}`))
+      .finally(() => setBusy(null));
+  };
   return (
-    <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '3px 0' }}>
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '3px 0' }}>
       <button className="tool-btn" disabled={busy !== null}
         onClick={() => run('test', apiPost(`/api/admin/channels/${channel}/test`, {}, { admin: true }))}>
         {busy === 'test' ? 'testing…' : 'test'}</button>
       <button className="tool-btn" disabled={busy !== null}
         onClick={() => run('start', apiPost(`/api/admin/channels/${channel}/activate`, {}, { admin: true, timeoutMs: 120_000 }))}>
         {busy === 'start' ? 'connecting…' : 'connect now'}</button>
+      {running && <button className="tool-btn" disabled={busy !== null} onClick={trial}>
+        {busy === 'trial' ? 'checking…' : asked ? 'send 5 messages and 2 files now' : 'delivery check'}</button>}
     </div>
   );
 }
@@ -147,7 +168,7 @@ export function ChannelsConfigPanel() {
               <div style={{ marginTop: 4 }}>
                 {r.note && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>{r.note}</div>}
                 {r.fields.map((f) => <FieldEditor key={`${f.name}:${f.value ?? ""}:${f.set}`} channel={r.id} field={f} onChanged={changed} />)}
-                <Connect channel={r.id} onDone={changed} />
+                <Connect channel={r.id} running={r.running} onDone={changed} />
               </div>
             )}
           </li>

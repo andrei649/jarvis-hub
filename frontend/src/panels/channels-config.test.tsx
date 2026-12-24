@@ -98,6 +98,22 @@ describe('Channels panel', () => {
       .toEqual(['/api/admin/channels/telegram/test', '/api/admin/channels/telegram/activate']);
   });
 
+  it('checks delivery on a running bot only after a second press, and says what Telegram confirmed (H018, H070)', async () => {
+    const report = { ok: false, mode: 'live', steps: [
+      { step: 'addressed-send', status: 'passed', detail: 'One message arrived.', checks: [] },
+      { step: 'media', status: 'failed', detail: 'Telegram confirmed 1 of 2 files.', checks: [] }] };
+    const calls = hub((_url, method) => ({ status: 200, body: method === 'POST' ? report : LISTING }));
+    render(<ChannelsConfigPanel />);
+    await screen.findByText('Telegram');
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    fireEvent.click(screen.getByText('delivery check'));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    fireEvent.click(screen.getByText('send 5 messages and 2 files now'));
+    expect(await screen.findByText('addressed-send: passed. One message arrived. media: failed. Telegram confirmed 1 of 2 files.')).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.url.replace(/^https?:\/\/[^/]+/, '')))
+      .toEqual(['/api/admin/channels/telegram/trial']);
+  });
+
   it('says why a channel is not connected when the hub refuses', async () => {
     hub((_url, method) => (method === 'POST'
       ? { status: 503, body: { error: 'not_ready', detail: 'the hub is starting or stopping' } }

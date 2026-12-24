@@ -341,7 +341,8 @@ home. Such a reminder cannot go to a `#name`.
 A name can be used wherever a message is addressed:
 
 - `nerva send --channel '#dev' "Backup finished"` (quote it: a shell treats `#` as a
-  comment); `nerva send --list` shows the names;
+  comment); `nerva send --list` shows the names. The answer names the end of the chat's number
+  and Telegram's number of the message;
 - the delivery list of a scheduled job: `nerva jobs edit JOB_ID --options '{"deliver":["#dev"]}'`,
   or the job editor's delivery field;
 - the model's `channel_send` tool, which it is offered once a channel has a name. Each

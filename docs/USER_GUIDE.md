@@ -401,7 +401,8 @@ without a recorded price is counted after the turn, not before it.
   without a restart. Give it your numeric Telegram user id and the bot hears only you, or press Enter and
   pair your phone with the link it prints. Behind a network that blocks Telegram, name a proxy
   (`http://host:port` or `https://host:port`) in the same place: the bot then goes through it and no other
-  way. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
+  way. `nerva channels trial telegram` sends you a few test messages and two test files and says what
+  arrived. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
   a change. The same is in **Connect → Channels**. A bot reads messages by asking Telegram for them; Nerva
   has no webhook mode and speaks only to `api.telegram.org`.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a

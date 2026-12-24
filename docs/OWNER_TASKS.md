@@ -181,6 +181,24 @@ Record: date, revision, name of the vision model, and yes or no for steps 2, 3 a
 
 Unblocks: the live half of H108.
 
+<a id="step-telegram-delivery"></a>
+### Telegram delivery - what Nerva sends you arrives once, in your chat, and only what may leave
+
+About 5 minutes, after the [Telegram step](#step-telegram). Why this is yours: it needs your bot and your phone. The repository's tests run the same check against a stand-in for Telegram.
+
+1. In **Console**, **Settings**, group **Autonomy**, look at the owner chat id. It must be your own numeric user id. The Telegram step filled it in.
+2. The kernel switch must be off, as in step 2 of the [Telegram step](#step-telegram). While it is on, each file waits for your approval and the second half of the check says `skipped`.
+3. With the hub running, run `python scripts/nerva.py channels trial telegram`. (The same is **Connect**, **Channels**, **configure**, **delivery check**.)
+4. Look at the chat with the bot. There must be five messages, one picture and one text file, and nothing twice. The last message says that attachments 1 and 2 were not sent.
+
+It worked if the command prints `addressed-send: passed` and `media: passed`, ends with `The answers came from the server this computer verified as api.telegram.org.`, and the chat shows what step 4 says.
+
+If a step says `failed`, the line marked `NOT OK` says which part did not hold. If it says `skipped`, the line under it says why.
+
+Record: date, revision, the output of `python scripts/nerva.py channels trial telegram --json`, and yes or no for step 4. The output holds no text, no path, no token and only the last four digits of your chat's number.
+
+Unblocks: the live half of H070, and a live record for H018.
+
 <a id="step-nws-21"></a>
 ### NWS-21 - the pilot can be installed at a company from a version you approved
 

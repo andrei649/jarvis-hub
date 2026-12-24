@@ -292,6 +292,9 @@ class ChannelSendBody(BaseModel):
     #: One line, sent as the first line of the message (H480 `-s`).
     subject: str = Field("", max_length=200)
     source: str = Field("api", max_length=64)
+    #: H018: names this delivery. The same key for the same destination is not sent twice within
+    #: 24 hours while an earlier try arrived or may have.
+    key: str = Field("", max_length=100)
 
 
 @router.get("/api/channels/targets", dependencies=[Depends(admin_guard)])
@@ -318,12 +321,17 @@ async def channels_send(body: ChannelSendBody):
     Admin-guarded and reversible-tier: a bare outbound message to the owner's own
     channel does not queue for approval, so the IntentLog record is its only trace and
     `audited` is reported back rather than assumed. A reply into a live conversation is
-    a different action (`channel.reply`, KERNEL) and does not come through here."""
+    a different action (`channel.reply`, KERNEL) and does not come through here.
+
+    ``receipt`` says how it ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
+    ``failed``, ``partial``, ``held``, or ``unknown``: it may have arrived), the platform's ids of
+    the messages it confirmed, and the end of the chat's number."""
     from agents.core.channels.outbound import send_to_target
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "no orchestrator on this hub"}, status_code=503)
-    result = await send_to_target(orch, body.channel, body.text, subject=body.subject, source=body.source)
+    result = await send_to_target(orch, body.channel, body.text, subject=body.subject, source=body.source,
+                                  key=body.key)
     if not result.get("ok"):
         return JSONResponse({"error": result.get("reason", "send refused"), **result}, status_code=422)
     return nocache_json(result)

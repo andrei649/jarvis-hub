@@ -101,7 +101,7 @@ class _Hub:
             return {"targets": [{"channel": "telegram", "ready": True, "reason": ""}], "names": self.names}
         return {"enabled": True, "threads": []}
 
-    def post(self, path, payload):
+    def post(self, path, payload, timeout=None):
         self.posted.append((path, payload))
         return {"ok": True, "audited": True, "channel": "telegram", "name": "#dev"}
 

@@ -7,13 +7,16 @@ Uses the PermissionGate to enforce domain restrictions.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import functools
+import hashlib
 import logging
 import math
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Callable, NamedTuple, Optional
 
 import httpx
@@ -156,6 +159,47 @@ class _TurnScope:
 #: marshalled back from such a thread is never the answer either.)
 _RUNNING_TURN: contextvars.ContextVar = contextvars.ContextVar("telegram_running_turn", default=None)
 _TOPIC_REPLY: contextvars.ContextVar = contextvars.ContextVar("telegram_reply_topic", default=None)
+
+
+@dataclass
+class WireCall:
+    """One Bot API request as it went out, and what Telegram answered. No text and no path: a
+    delivery check (:mod:`.live_trial`) counts and compares, it does not read."""
+
+    method: str
+    chat: str
+    #: The digest of the file it carried, None for words.
+    sha256: str | None = None
+    #: The HTTP status; None while there is no answer, and for good when none came.
+    status: int | None = None
+    #: The message Telegram confirmed (0: none), and the chat its answer names.
+    message_id: int = 0
+    answered_chat: str | None = None
+    #: The answer came over TLS (the client verifies that its other end is the Bot API host).
+    over_tls: bool = False
+
+    def answered(self, resp) -> None:
+        self.status, self.message_id = resp.status_code, _message_id_of(resp)
+        stream = resp.extensions.get("network_stream")
+        self.over_tls = stream is not None and stream.get_extra_info("ssl_object") is not None
+        if self.message_id:
+            chat = resp.json()["result"].get("chat")
+            self.answered_chat = str(chat["id"]) if isinstance(chat, dict) and "id" in chat else None
+
+
+#: The list the requests made in this context are written down in, while somebody looks.
+_WIRE: contextvars.ContextVar[list[WireCall] | None] = contextvars.ContextVar("telegram_wire", default=None)
+
+
+@contextlib.contextmanager
+def wire_log():
+    """Every message, file and edit this context sends to Telegram, in order."""
+    calls: list[WireCall] = []
+    token = _WIRE.set(calls)
+    try:
+        yield calls
+    finally:
+        _WIRE.reset(token)
 
 
 class _Page(NamedTuple):
@@ -1163,7 +1207,6 @@ class TelegramChannel(ChannelAdapter):
         """Send captured bounded bytes to an already-bound chat, as what they are: a photo, a
         video, a voice note or a document. Never retried when it may have arrived: only a kind
         Telegram refuses outright (400) is sent once more, as a plainer one."""
-        import hashlib
         import re
         from ..artifact_store import MAX_UPLOAD, sniff
 
@@ -1281,6 +1324,29 @@ class TelegramChannel(ChannelAdapter):
                 or not self._media_recipient_allowed(scope.chat_id)):
             return ""
         return media_delivery.guidance()
+
+    @contextlib.contextmanager
+    def turn_of(self, principal, inbound: int):
+        """A turn of *principal*'s chat that the hub opens itself, to check that files leave as
+        they do in a reply (:mod:`.live_trial`). It opens nothing by itself: who may receive a
+        file, which file, the kernel and the receipts are judged as in any turn. *inbound* names
+        the turn: the same name again is the same turn, handled twice."""
+        from ..action_origin import bind_turn_action_origin, reset_action_origin
+        from ..orchestrator import bind_turn_principal, reset_turn_principal
+
+        chat = int(principal.chat)
+        scope = _TurnScope(self, chat)
+        running = _RUNNING_TURN.set(scope)
+        origin = bind_turn_action_origin("telegram")
+        speaker = bind_turn_principal(principal)
+        try:
+            with self._keyed_turn(chat, principal.sender, None, inbound):
+                yield chat
+        finally:
+            scope.running = False
+            reset_turn_principal(speaker)
+            reset_action_origin(origin)
+            _RUNNING_TURN.reset(running)
 
     @staticmethod
     def _deliverable(path):
@@ -1505,7 +1571,17 @@ class TelegramChannel(ChannelAdapter):
             kwargs["files"] = {field: (sanitize_text(part[0]) or "file", *part[1:])
                                if isinstance(part, tuple) and part and isinstance(part[0], str) else part
                                for field, part in files.items()}
-        return await self.client.post(url, **kwargs)
+        calls = _WIRE.get()
+        if calls is None:
+            return await self.client.post(url, **kwargs)
+        body = kwargs.get("json") or kwargs.get("data") or {}
+        carried = next(iter((kwargs.get("files") or {}).values()), None)
+        call = WireCall(url.rsplit("/", 1)[-1], str(body.get("chat_id", "")),
+                        hashlib.sha256(carried[1]).hexdigest() if carried else None)
+        calls.append(call)
+        resp = await self.client.post(url, **kwargs)
+        call.answered(resp)
+        return resp
 
     async def _send_chunk(self, cid, piece: str) -> SendResult:
         return await self.with_retry(lambda: self._try_chunk(cid, piece))

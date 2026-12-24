@@ -501,7 +501,9 @@ async def test_a_send_that_failed_says_why(ledger, waits, answer, reason):
                            get_setting=lambda key, default=None: str(OWNER) if key == "autonomy.owner_chat_id"
                            else default)
     done = await outbound.send_to_target(orch, "telegram", "hello", mirror=False)
+    receipt = done.pop("receipt")                # H018: beside the sentence, for a script
     assert done == {"ok": False, "reason": reason}
+    assert receipt["state"] == ("unknown" if "may have arrived" in reason else "failed") and receipt["message_ids"] == []
 
 
 # ── the typing sign and the order of turns ───────────────────────────────────
