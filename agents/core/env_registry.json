@@ -1602,7 +1602,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "Every saved MCP server is connected in the background at boot, in parallel (4 at a time, 30 s each); the reconnect supervisor runs either way",
+   "purpose": "Every saved MCP server is available from boot: one with a saved tool list starts at its first use, the others are connected in the background, in parallel (4 at a time, 30 s each); the reconnect supervisor runs either way",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
