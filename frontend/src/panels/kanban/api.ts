@@ -29,10 +29,9 @@ import type {
 } from './types';
 
 const root = '/api/kanban';
+const boardQuery = (slug: string) => (slug ? '?' + new URLSearchParams({ board: slug }) : '');
 export function scopedPath(path: string, slug: string): string {
-  const query = new URLSearchParams();
-  if (slug) query.set('board', slug);
-  return root + path + (query.size ? '?' + query : '');
+  return root + path + boardQuery(slug);
 }
 export const boardPath = (slug: string, archived = false) => {
   const query = new URLSearchParams();
@@ -86,7 +85,7 @@ export const addComment = (slug: string, id: string, body: string, resumeAfterEv
 export const addLink = (slug: string, parent_id: string, child_id: string) => apiPost<{ok: boolean; gated: boolean}>(scopedPath('/links', slug), { parent_id, child_id }, { admin: true });
 export const removeLink = (slug: string, parent_id: string, child_id: string) => apiDelete<{ok: boolean}>(unlinkPath(slug, parent_id, child_id), { admin: true });
 export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; expected_run_id?: number; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null; reclaimed_run_id?: number}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
-export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPost<ReviewAnswer>(scopedPath(`/tasks/${encodeURIComponent(id)}/review`, slug), step, { admin: true });
+export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPost<ReviewAnswer>(`/api/kanban/tasks/${encodeURIComponent(id)}/review${boardQuery(slug)}`, step, { admin: true });
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
 export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });

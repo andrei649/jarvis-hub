@@ -807,7 +807,6 @@ KANBAN_HTTP_CONSUMERS: dict[str, tuple[str, str, str]] = {
     "/api/kanban/tasks/{task_id}/log": ("scopedPath(`/tasks/${encodeURIComponent(id)}/log`, slug)", "fetchLog", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/reassign": ("scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug)", "reassignTask", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/reclaim": ("scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug)", "reclaimTask", "drawer.tsx"),
-    "/api/kanban/tasks/{task_id}/review": ("scopedPath(`/tasks/${encodeURIComponent(id)}/review`, slug)", "reviewTask", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/specify": ("scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug)", "specifyTask", "drawer.tsx"),
     "/api/kanban/workers/active": ("scopedPath('/workers/active', slug)", "fetchActiveWorkers", "KanbanView.tsx"),
 }
@@ -824,6 +823,9 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
     assert "openOwnerSocket(root + '/events', '/api/kanban/events/ticket'," in transport
     assert "unlinkPath(" in transport and re.search(r"\bremoveLink\(", drawer)
     assert re.search(r"\bunsubscribeTaskChannel\(", drawer)
+    # The review URL is written out in the transport, so the literal matcher sees it.
+    assert _has_caller("/api/kanban/tasks/{task_id}/review", transport)
+    assert re.search(r"\breviewTask\(", drawer)
     routes = set(_snapshot_routes())
     blob = _client_blob()
     for path, (expression, function, consumer) in KANBAN_HTTP_CONSUMERS.items():
@@ -831,9 +833,16 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
         assert path in routes, f"{path} is no longer a server route"
         assert expression in transport, f"{path} transport expression changed"
         assert re.search(rf"\b{re.escape(function)}\(", client), f"{path} lost its mounted UI call"
-        # A static URL ends at its delimiter. /board-note/preview cannot call /board.
-        literal = (_has_caller(path, blob) if "{" in path else
-                   re.search(re.escape(path) + r"""(?=/?['"`?#])""", blob))
+        # A URL ends at its delimiter. /board-note/preview cannot call /board, and
+        # /tasks/${id}/review cannot call /tasks/{task_id}.
+        if path.endswith("}"):
+            stem = path[:path.rindex("{")]
+            literal = (_has_caller(path, blob) if "{" in stem else
+                       re.search(re.escape(stem) + r"""(?:\$\{[^\n}]*\}(?=['"`?#$])|(?=['"`]))""", blob))
+        elif "{" in path:
+            literal = _has_caller(path, blob)
+        else:
+            literal = re.search(re.escape(path) + r"""(?=/?['"`?#])""", blob)
         assert not literal, f"{path} became literal; remove computed classification"
         assert path in COMPUTED_URL_CALLERS, f"{path} is absent from computed callers"
         assert path not in UNCALLED_BACKLOG, f"{path} still claims no client caller"
