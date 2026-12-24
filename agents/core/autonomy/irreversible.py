@@ -15,10 +15,10 @@ data for good, later a session purge or a memory forget):
   accept or edit on it (the ``permission_ledger.apply_grant`` rule): a machine decider
   such as ``policy`` is refused, and so is any other decision.
 
-``settings.voice_command`` has an exact kernel registration and can enter the
-``enforce`` queue with signed evidence; its tier-three human floor remains.
-``settings.retention`` is still unregistered and strict intake refuses it.
-``hold`` refuses classified intake too. No settings wildcard is registered.
+Every built-in kind has an exact kernel registration (``kernel/registry.py``), so under
+``JARVIS_TASK_MEDIATION=enforce`` its card enters the queue with a signed receipt; whatever
+the kernel answers, tier three keeps it waiting for a person. ``hold`` refuses them all.
+There is no prefix rule: a new kind is refused under ``enforce`` until it is registered.
 """
 
 from __future__ import annotations
@@ -32,8 +32,9 @@ logger = logging.getLogger("jarvis.autonomy.irreversible")
 
 #: ``RiskTier.IRREVERSIBLE_OR_MONEY``: the policy always asks.
 RISK_TIER = 3
-#: Deciders that are not a person (the ``permission_ledger`` / ``goal_contract`` set).
-MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", ""})
+#: Deciders that are not a person (``worker.MACHINE_DECIDERS``; this module stays free of it).
+MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", "",
+                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime"})
 #: The decisions that approve a task.
 HUMAN_DECISIONS = frozenset({"accept", "approve", "edit"})
 
@@ -100,10 +101,39 @@ def _apply_for(kind: str) -> Apply | None:
     return _APPLY.get(kind)
 
 
+#: The longest title a signed receipt binds (``mediation._title``).
+TITLE_MAX = 512
+#: Room the task's other signed fields (title, receipt, ids) take next to the payload.
+_SIGNED_FIELDS_BYTES = 4096
+_CANNOT_BE_SIGNED = ("this request does not fit on a signed approval card: it is too long, or holds text "
+                     "that is not valid Unicode; nothing was changed. Shorten it and ask again")
+
+
+def card_title(text: str) -> str:
+    """*text* as one line a receipt can bind: a control character is written out (``\\x1b``)
+    and a title over :data:`TITLE_MAX` loses its middle, marked with ``…`` (a file's name and
+    its folder are at the ends; the card's preview holds the whole of it)."""
+    line = "".join(f"\\x{ord(ch):02x}" if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text)).strip()
+    if len(line) <= TITLE_MAX:
+        return line
+    head = TITLE_MAX // 2
+    return f"{line[:head]}…{line[-(TITLE_MAX - head - 1):]}"
+
+
+def _signable(payload: dict) -> bool:
+    from .mediation import MAX_CANONICAL_BYTES, canonical_json
+
+    try:
+        return len(canonical_json(payload)) <= MAX_CANONICAL_BYTES - _SIGNED_FIELDS_BYTES
+    except ValueError:
+        return False
+
+
 def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -> dict:
     """Queue the owner's request for a human decision: ``{"pending": task id}``, or
     ``{"refused": reason}`` (``unknown_kind``, ``approval_queue_unavailable``,
-    ``approval_queue_refused``) — never a write."""
+    ``approval_queue_refused``; under ``enforce`` also ``request_cannot_be_signed``, with a
+    ``detail`` for the owner) — never a write."""
     if kind not in kinds():
         return {"refused": "unknown_kind"}
     from .queue import HubRestartActive, HubRestartReplay, HubUpdateActive
@@ -112,10 +142,13 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -
     govern = getattr(worker, "govern_enqueue", None)
     if not callable(govern):
         return {"refused": "approval_queue_unavailable"}
+    card = {**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview}
+    if getattr(getattr(worker, "queue", None), "mediation_mode", "off") == "enforce" and not _signable(card):
+        logger.warning("a %s request does not fit on a signed card", kind)
+        return {"refused": "request_cannot_be_signed", "detail": _CANNOT_BE_SIGNED}
     try:
         task_id = govern(
-            agent="owner", kind=kind, title=title,
-            payload={**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview},
+            agent="owner", kind=kind, title=card_title(title), payload=card,
             risk_tier=RISK_TIER, autonomy_level="ask", origin="manual",
             # Keep reviewed private memory IDs in the local decision inbox.
             **({"attention_mode": "none"} if kind == "memory.forget" else {}),
@@ -194,4 +227,4 @@ async def execute(task: Any, *, orch: Any) -> dict:
         return {"status": "failed", "reason": "apply_failed"}
 
 
-__all__ = ["HUMAN_DECISIONS", "MACHINE_DECIDERS", "RISK_TIER", "enqueue", "execute", "held_here", "kinds", "pending", "register"]
+__all__ = ["HUMAN_DECISIONS", "MACHINE_DECIDERS", "RISK_TIER", "TITLE_MAX", "card_title", "enqueue", "execute", "held_here", "kinds", "pending", "register"]

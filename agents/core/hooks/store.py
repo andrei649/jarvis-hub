@@ -581,11 +581,12 @@ def _queue(orch: Any, row: dict, operation: str) -> int:
 
     payload = _payload(row)
     verb = {"enable": "Turn on", "reapprove": "Re-approve"}.get(operation, "Run")
-    title = f"{verb} hook on {row['event']}: {command_line(row['argv'])[:120]}"
+    command = command_line(row["argv"])
+    title = f"{verb} hook on {row['event']}: {command if len(command) <= 120 else command[:119] + '…'}"
     queued = irreversible.enqueue(orch, APPROVAL_KIND, title=title, payload=payload,
                                   preview=_preview(row, operation=operation))
     if "pending" not in queued:
-        raise HookRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+        raise HookRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
     row["task_id"] = queued["pending"]
     row["payload_sha256"] = payload_digest(payload)
     row["card_open"] = True

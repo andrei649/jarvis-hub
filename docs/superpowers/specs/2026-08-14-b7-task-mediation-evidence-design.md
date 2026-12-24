@@ -169,6 +169,18 @@ breaker counts these notices too: more than ten of one kind within 60 seconds (m
 down and many urgent mails at once) open it, and it then refuses every new governed task,
 further notices included, until an administrator resets it.
 
+The owner's own requests that cannot be undone are admitted by exact kind as well:
+`backup.restore`, `extensions.install`, `files.delete`, `files.rename`, `hooks.define`,
+`hub.update_rollback`, `hub.update_trust`, `lsp.install`, `settings.retention` and
+`skills.tap_add`. The receipt records what the kernel answered at intake; it is not the
+decision. The card is tier three, so it waits for a person whatever the kernel and the
+policy answer. The loop breaker counts these too: an eleventh request of one kind within 60
+seconds (deleting many files one by one) opens it. A request over the signed-card bound
+(about 60 KB, or one text of more than 16,384 characters) is refused as
+`request_cannot_be_signed` and nothing changes. A receipt lasts 24 hours,
+as for every mediated kind: a card accepted later than that is quarantined, nothing runs,
+and the request has to be made again.
+
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
 can rewrite the entire runtime data directory. A genuinely external transparency

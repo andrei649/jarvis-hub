@@ -453,6 +453,19 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "monitor.log_trend": (),
     "monitor.log_daily": (),
     "tech_scout.finding": (),
+    # The owner's irreversible requests: ``irreversible.execute`` and every apply function
+    # answer ``refused`` when they declined; ``failed`` from them is a real failure.
+    "backup.restore": (),
+    # The promotion it runs declines before any install work (as for ``skill.install``).
+    "extensions.install": ("promotion_refused",),
+    "files.delete": (),
+    "files.rename": (),
+    "hooks.define": (),
+    "hub.update_rollback": (),
+    "hub.update_trust": (),
+    "lsp.install": (),
+    "settings.retention": (),
+    "skills.tap_add": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {
     kind: frozenset(reasons) for kind, reasons in _REFUSALS_BY_KIND.items()}

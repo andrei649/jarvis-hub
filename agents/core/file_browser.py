@@ -706,8 +706,14 @@ class Upload:
 
 # ── rename / delete: an approval card, applied from a human's accept ───────────
 
+def card_id(value: Any) -> Any:
+    """An inode or volume number as a card carries it: text above 63 bits (a Windows volume
+    serial, a network share's inode), which a signed card cannot hold as a number."""
+    return str(value) if isinstance(value, int) and value >= 1 << 63 else value
+
+
 def _identity(st: os.stat_result) -> dict:
-    return {"ino": st.st_ino, "dev": st.st_dev, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+    return {"ino": card_id(st.st_ino), "dev": card_id(st.st_dev), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
             "kind": _kind(st.st_mode)}
 
 
@@ -829,7 +835,7 @@ def _refused(reason: str) -> dict:
 def _same(st: os.stat_result, target: dict) -> bool:
     now = _identity(st)
     keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if now["kind"] == "file" else ())
-    return all(now[k] == target.get(k) for k in keys)
+    return all(now[k] == card_id(target.get(k)) for k in keys)
 
 
 def apply_payload(payload: object, *, kind: str) -> dict:

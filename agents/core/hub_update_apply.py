@@ -527,12 +527,33 @@ def _normalise_trust(body: dict) -> dict:
     return {"mode": "gpg", "keys": [{"fingerprint": f, "armored": armored} for f in sorted(declared)]}
 
 
+#: The longest piece of a key block a card carries: a signed card bounds every string.
+_ARMOR_PIECE = 16_000
+
+
+def _card_trust(record: dict) -> dict:
+    """*record* as its card carries it: an OpenPGP block once (not once per key), in pieces."""
+    if record["mode"] != "gpg":
+        return record
+    armored = record["keys"][0]["armored"]
+    return {"mode": "gpg", "fingerprints": [k["fingerprint"] for k in record["keys"]],
+            "public_key": [armored[i:i + _ARMOR_PIECE] for i in range(0, len(armored), _ARMOR_PIECE)]}
+
+
+def _trust_of_card(carried: dict) -> dict:
+    """The record :func:`_card_trust` carried; a card queued before it holds the record itself."""
+    if carried.get("mode") != "gpg" or "public_key" not in carried:
+        return carried
+    armored = "".join(carried["public_key"])
+    return {"mode": "gpg", "keys": [{"fingerprint": f, "armored": armored} for f in carried["fingerprints"]]}
+
+
 def request_trust(orch: Any, body: dict, *, requested_by: str = "owner") -> dict:
     """Queue a ``hub.update_trust`` card for the trust the owner asks for."""
     from agents.core.autonomy import irreversible
 
     record = _normalise_trust(body)
-    payload = {"operation": TRUST_KIND, "trust": record,
+    payload = {"operation": TRUST_KIND, "trust": _card_trust(record),
                "trust_sha256": hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()}
     previous = trust_status()
     shown = {"mode": record["mode"]}
@@ -549,7 +570,7 @@ def request_trust(orch: Any, body: dict, *, requested_by: str = "owner") -> dict
     queued = irreversible.enqueue(orch, TRUST_KIND, title=f"Pin update trust: {record['mode']}",
                                   payload=payload, preview=preview)
     if "pending" not in queued:
-        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
     _remember_card(TRUST_KIND, queued["pending"], payload)
     _audit(orch, requested_by, "hub.update.trust_requested", f"trust change requested ({record['mode']})",
            {"mode": record["mode"], "task_id": queued["pending"]})
@@ -1439,7 +1460,7 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         if payload is None:
             return {"status": "refused", "reason": why}
         try:
-            await asyncio.to_thread(_write_trust, payload["trust"], approved_by, task_id)
+            await asyncio.to_thread(_write_trust, _trust_of_card(payload["trust"]), approved_by, task_id)
         except UpdateRefused as exc:
             return {"status": "refused", "reason": exc.code}
         _audit(orch, approved_by, "hub.update.trust_set", f"trust for updates pinned ({payload['trust']['mode']})",

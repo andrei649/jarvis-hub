@@ -472,6 +472,8 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         "edit_not_supported": {"settings.voice_command", "hub.update"},
         "not_requested": {"settings.voice_command", "hub.update"},
         "payload_changed": {"settings.voice_command", "hub.update", "memory.forget"},
+        # An extension install runs the same promotion as an acquired skill.
+        "promotion_refused": {"skill.install", "extensions.install"},
     }
     # A withheld reason is never also a refusal, for any kind.
     for kind, reasons in WITHHELD_REASONS_BY_KIND.items():

@@ -203,6 +203,20 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "monitor.log_trend": Mediation.KERNEL,
     "monitor.log_daily": Mediation.KERNEL,
     "tech_scout.finding": Mediation.KERNEL,
+    # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
+    # The kernel decides whether the card may enter the signed queue; the tier-three human
+    # decision stays whatever the kernel answers. Exact kinds: no ``files.*`` or ``hub.*``
+    # is implied.
+    "backup.restore": Mediation.KERNEL,
+    "extensions.install": Mediation.KERNEL,
+    "files.delete": Mediation.KERNEL,
+    "files.rename": Mediation.KERNEL,
+    "hooks.define": Mediation.KERNEL,
+    "hub.update_rollback": Mediation.KERNEL,
+    "hub.update_trust": Mediation.KERNEL,
+    "lsp.install": Mediation.KERNEL,
+    "settings.retention": Mediation.KERNEL,
+    "skills.tap_add": Mediation.KERNEL,
 }
 
 

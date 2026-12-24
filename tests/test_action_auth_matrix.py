@@ -1102,6 +1102,35 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             ))
         finally:
             queue.close()
+    elif kind in {
+        "backup.restore",
+        "extensions.install",
+        "files.delete",
+        "files.rename",
+        "hooks.define",
+        "hub.update_rollback",
+        "hub.update_trust",
+        "lsp.install",
+        "settings.retention",
+        "skills.tap_add",
+    }:
+        # Every request of these goes through ``irreversible.enqueue`` (their routes are
+        # driven in test_mediate_owner_approval_kinds); the kernel sees it before the queue.
+        from types import SimpleNamespace
+
+        from agents.core.autonomy import irreversible
+        from agents.core.autonomy.queue import TaskQueue
+        from agents.core.autonomy.worker import AutonomyWorker
+        from agents.core.kernel.binding import MediationKernelBridge
+
+        queue = TaskQueue(str(tmp_path / f"{kind}-matrix.db")).initialize()
+        try:
+            worker = AutonomyWorker(queue, kernel=MediationKernelBridge(spy))
+            queued = irreversible.enqueue(SimpleNamespace(autonomy=worker), kind, title="Card",
+                                          payload={"operation": kind}, preview={"action": "Card"})
+            assert queue.get(queued["pending"]).status == "blocked"
+        finally:
+            queue.close()
     elif kind == "memory.forget":
         from types import SimpleNamespace
 
