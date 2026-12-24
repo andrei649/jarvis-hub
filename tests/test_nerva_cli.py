@@ -173,7 +173,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     # G9 (H549, H550, H692): the MCP catalog, a confirmed install, and a loopback-relayed sign-in.
     # H029 + H150 + H205: a server is added, tested, edited, reconnected, read (its log), refreshed
     # and signed out here too; `ls` and `rm` are Hermes's short names for list and remove.
-    assert tree["mcp"] == ["add", "catalog", "configure", "connect", "disconnect", "edit", "install", "list",
+    # H548: `choose` picks again which tools of an installed server are offered.
+    assert tree["mcp"] == ["add", "catalog", "choose", "configure", "connect", "disconnect", "edit", "install", "list",
                            "login", "logout", "logs", "ls", "reconnect", "refresh", "remove", "revoke", "rm",
                            "test", "tools"]
     # H010: backup create/list/verify read the data root; restore asks the hub's approval queue;
