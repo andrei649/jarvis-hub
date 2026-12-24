@@ -116,6 +116,29 @@ it('offers nothing it cannot confirm when no channel is connected', async () => 
   expect(await saved(calls, 'POST')).toEqual({ deliver: [] });
 });
 
+it('names the channel a reminder brings itself, and its state', async () => {
+  const gone = { id: 'telegram', label: 'Telegram', ready: false, reason: 'gone' };
+  const calls = hub({ targets: [gone, ...TARGETS.slice(1)], jobs: [{ ...JOB, action: { ...JOB.action, channel: 'web' } }] });
+  render(<JobsPanel />);
+  fireEvent.click(await screen.findByText('edit'));
+  expect(await screen.findByText('Channel named in the reminder: Web')).toBeTruthy();
+  expect(screen.queryByText(/cannot receive results now/)).toBeNull();
+  const action = (channel?: string) => fireEvent.change(screen.getByLabelText(`action for ${JOB.id}`),
+    { target: { value: JSON.stringify({ ...JOB.action, channel }) } });
+  action('voice');
+  expect(screen.getByText(/Voice cannot receive results now/).textContent).toContain('Speech output is not running');
+  action('pager');
+  expect(screen.getByText(/pager cannot receive results now/).textContent).toContain('Not connected.');
+  action();
+  expect(screen.getByText('Default owner channel')).toBeTruthy();
+  expect(screen.getByText(/Telegram cannot receive results now/)).toBeTruthy();
+  action('web');
+  mode('channels');
+  expect(box('deliver to Web').checked).toBe(true);
+  fireEvent.click(screen.getByText('save'));
+  expect(await saved(calls, 'PATCH')).toEqual({ deliver: ['web'] });
+});
+
 it('stops at the eight channels a job can hold', async () => {
   const many = Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, label: `C${i}`, ready: true, reason: null }));
   hub({ targets: [TARGETS[0], ...many] });

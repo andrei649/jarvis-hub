@@ -332,6 +332,33 @@ def test_cli_warns_about_an_unready_target_but_saves_it(client):
     assert nerva(hub, "remove", job_id)[0] == EXIT_OK and runner.store.list() == []
 
 
+def test_cli_warns_when_the_default_channel_is_not_ready(client):
+    """``--deliver default`` stands for Telegram, or for the channel the job's reminder names."""
+    routes, runner, channels = client
+    hub = RouteHub(routes)
+    channels.pop("telegram")
+    lost = "telegram cannot receive results now: channel 'telegram' is not connected"
+
+    def create(action, *more):
+        code, out, err = nerva(hub, "create", "--name", "n", "--when", "every day at 9", "--no-first-run",
+                               "--action", json.dumps(action), "--deliver", "default", "--json", *more)
+        assert code == EXIT_OK
+        return json.loads(out)["job"]["id"], err
+
+    plain, err = create({"type": "remind", "message": "m"})
+    assert lost in err and "deliver" not in runner.store.get(plain).options
+    on_web, err = create({"type": "remind", "message": "m", "channel": "web"})
+    assert err == ""
+    assert create({"type": "ask", "prompt": "p", "deliver": False})[1] == ""     # sends no result
+    for more in ((), ("--options", '{"repeat": 4}')):                            # an edit reads the saved action
+        assert lost in nerva(hub, "edit", plain, "--deliver", "default", *more)[2]
+        assert nerva(hub, "edit", on_web, "--deliver", "default", *more)[2] == ""
+    spoken = json.dumps({"type": "remind", "message": "m", "channel": "voice"})  # and a new action when it brings one
+    code, _out, err = nerva(hub, "edit", on_web, "--deliver", "default", "--action", spoken)
+    assert code == EXIT_OK and "voice cannot receive results now: Speech output is not running" in err
+    assert nerva(hub, "edit", plain, "--name", "renamed")[2] == ""               # nothing about delivery was asked
+
+
 @pytest.mark.parametrize("choice", ["", "telegram,", "none,web", "default,web"])
 def test_cli_refuses_an_unclear_target_choice_before_calling_the_hub(choice):
     class Closed:

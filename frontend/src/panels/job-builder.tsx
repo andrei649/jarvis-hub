@@ -35,7 +35,15 @@ export function ScheduleBuilder({ onChange }: { onChange: (value: string) => voi
 
 /** "Deliver to": where a job's result goes. Default (no list), run history only (an empty list)
  *  and chosen channels are three different saved values, and unticking never turns one into another. */
-function DeliverTo({value,onChange,targets,ro}: {value:JobOptions;onChange:(v:JobOptions)=>void;targets:JobTarget[];ro:boolean}) {
+/** Where a job without chosen channels sends its result: the channel its reminder names, else Telegram. */
+export function defaultTarget(action: string): string {
+  try {
+    const {type,channel} = JSON.parse(action) ?? {};
+    return (type==='remind' && typeof channel==='string' && channel.trim().toLowerCase()) || 'telegram';
+  } catch {return 'telegram';}
+}
+
+function DeliverTo({value,onChange,targets,home,ro}: {value:JobOptions;onChange:(v:JobOptions)=>void;targets:JobTarget[];home:string;ro:boolean}) {
   const label = (en: string, romanian: string) => ro ? romanian : en;
   const [picking,setPicking] = useState(false);
   // A saved name stays on the list after it is unticked, so one wrong click can be undone.
@@ -44,15 +52,16 @@ function DeliverTo({value,onChange,targets,ro}: {value:JobOptions;onChange:(v:Jo
   const mode = value.deliver === undefined ? 'default' : ticked.length || picking ? 'channels' : 'history';
   const rows = [...targets, ...[...new Set([...saved, ...ticked])].filter(id=>!targets.some(row=>row.id===id))
     .map(id=>({id,label:id,ready:false,reason:targets.length?label('Not connected.','Neconectat.'):label('Not checked yet.','Neverificat încă.')}))];
-  const owner = targets.find(row=>row.id==='telegram');
+  const owner = targets.find(row=>row.id===home)
+    ?? (home==='telegram' || !targets.length ? undefined : {id:home,label:home,ready:false,reason:label('Not connected.','Neconectat.')});
   const deliver = (next?: string[]) => {const options={...value};if(next) options.deliver=next;else delete options.deliver;onChange(options);};
   return <>
     <label>{label('Delivery','Livrare')} <select aria-label="delivery mode" style={inpS} value={mode} onChange={e=>{
       setPicking(e.target.value==='channels');
       if(e.target.value==='default') deliver();
-      else deliver(e.target.value==='channels' && (!owner || owner.ready) ? ['telegram'] : []);
-    }}><option value="default">{label('Default owner channel','Canalul implicit al proprietarului')}</option><option value="history">{label('Run history only','Doar istoricul rulărilor')}</option><option value="channels">{label('Chosen channels','Canale alese')}</option></select></label>
-    {mode==='default' && owner && !owner.ready && <small role="status">{label('Telegram cannot receive results now','Telegram nu poate primi rezultate acum')}: {owner.reason}</small>}
+      else deliver(e.target.value==='channels' && (!owner || owner.ready) ? [home] : []);
+    }}><option value="default">{home==='telegram' ? label('Default owner channel','Canalul implicit al proprietarului') : `${label('Channel named in the reminder','Canalul numit în memento')}: ${owner?.label ?? home}`}</option><option value="history">{label('Run history only','Doar istoricul rulărilor')}</option><option value="channels">{label('Chosen channels','Canale alese')}</option></select></label>
+    {mode==='default' && owner && !owner.ready && <small role="status">{owner.label} {label('cannot receive results now','nu poate primi rezultate acum')}: {owner.reason}</small>}
     {mode==='channels' && <fieldset style={{border:'1px solid var(--panel-line)'}}>
       <legend>{label('Deliver to','Livrează către')}</legend>
       {rows.map(row=>{const on=ticked.includes(row.id);return <label key={row.id} style={{display:'block'}}>
@@ -66,7 +75,7 @@ function DeliverTo({value,onChange,targets,ro}: {value:JobOptions;onChange:(v:Jo
   </>;
 }
 
-export function OptionsEditor({value,onChange,toolsets=[],targets=[],ro=false}: {value:JobOptions;onChange:(v:JobOptions)=>void;toolsets?:JobToolset[];targets?:JobTarget[];ro?:boolean}) {
+export function OptionsEditor({value,onChange,toolsets=[],targets=[],home='telegram',ro=false}: {value:JobOptions;onChange:(v:JobOptions)=>void;toolsets?:JobToolset[];targets?:JobTarget[];home?:string;ro?:boolean}) {
   const [selecting,setSelecting] = useState(false);
   const toolMode = value.enabled_toolsets == null ? 'default' : value.enabled_toolsets.length || selecting ? 'selected' : 'none';
   const choices = [...toolsets, ...(value.enabled_toolsets ?? []).filter(id=>!toolsets.some(row=>row.id===id)).map(id=>({id,tools:[],available:false}))];
@@ -95,7 +104,7 @@ export function OptionsEditor({value,onChange,toolsets=[],targets=[],ro=false}: 
     </select></label>
     <small>Pins require a configured, policy-permitted adapter. Cloud pins must match the existing route; unavailable pins fail instead of falling back. Changing local models requires loaded context metadata; other model changes require a known window. The current default retains its existing window estimate. Completion is capped at 25% of the resolved window. Pinned jobs retain recent conversation and agent context, use deterministic history compression, and omit embedding-based long-term recall.</small>
     <label>Maximum attempts (blank = unlimited)<input aria-label="maximum attempts" type="number" min="1" max="10000" style={inpS} value={value.repeat ?? ''} onChange={e=>onChange({...value,repeat:e.target.value ? Number(e.target.value):null})}/></label>
-    <DeliverTo value={value} onChange={onChange} targets={targets} ro={ro}/>
+    <DeliverTo value={value} onChange={onChange} targets={targets} home={home} ro={ro}/>
     <small>Attempts include failures. Delivery keeps quiet hours and interrupt limits. Channels must already be configured for the owner.</small>
   </fieldset>;
 }

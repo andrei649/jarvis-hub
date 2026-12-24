@@ -327,7 +327,8 @@ job's configuration and its last attempts.
 - `delivery_unavailable` means a required destination is unavailable for a direct ask or brief, or all destinations are unavailable for a model-backed script. Check the adapter and owner destination. The job pauses before preparing output and retains its run allowance.
 - `channel_unavailable` warns about a missing or unconfirmed destination. Other targets or held deliveries can still work (the default
   is telegram). Connect it in **Admin → settings**, or deliver elsewhere:
-  `nerva jobs edit JOB_ID --options '{"deliver":["voice"]}'` (`[]` disables delivery).
+  `nerva jobs edit JOB_ID --deliver voice`. The job keeps its other options. With `--deliver none`,
+  results stay in its run history.
 - `last_delivery_failed` — the channel refused or the transport failed: test the channel
   with `nerva send --channel telegram "test"` and read `nerva logs -n 100`.
 - **Delivered but never seen** — the channel accepted the message and the target dropped

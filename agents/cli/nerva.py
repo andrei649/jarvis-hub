@@ -6388,11 +6388,28 @@ def _job_cli_deliver(options: dict, choice: str) -> None:
         options["deliver"] = names
 
 
-def _warn_unready_targets(ctx: Context, client: Any, body: dict) -> None:
+def _saved_job(client: Any, job_id: str) -> dict:
+    return (client.get(f"/api/jobs/{quote(job_id, safe='')}") or {}).get("job") or {}
+
+
+def _default_job_target(action: Any) -> str:
+    """What ``--deliver default`` stands for: the channel the job's reminder names, else
+    Telegram. Empty for an action that sends no result."""
+    if not isinstance(action, dict):
+        return "telegram"
+    if action.get("type") == "task" or (action.get("type") == "ask" and action.get("deliver") is False):
+        return ""
+    channel = action.get("channel") if action.get("type") == "remind" else None
+    return (channel.strip().lower() if isinstance(channel, str) else "") or "telegram"
+
+
+def _warn_unready_targets(ctx: Context, client: Any, body: dict, default: str = "") -> None:
     """Name a destination that could not receive a result now. The job is still saved: a
     channel is resolved when the job runs, so it may be connected by then."""
     options = body.get("options")
     names = options.get("deliver") if isinstance(options, dict) else None
+    if names is None and default:
+        names = [default]
     if not isinstance(names, list) or not names:
         return
     try:
@@ -6684,7 +6701,8 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         except ValueError as exc:
             ctx.err.write(f"{exc}\n")
             return EXIT_USAGE
-        _warn_unready_targets(ctx, client, body)
+        asked_default = (ns.deliver or "").strip() == "default"
+        _warn_unready_targets(ctx, client, body, _default_job_target(body.get("action")) if asked_default else "")
         reply = _guarded_job_call(ctx, lambda: client.post("/api/jobs", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED
@@ -6701,6 +6719,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write("--media-id requires --action to explicitly reauthorize the reminder\n")
             return EXIT_USAGE
         body = {}
+        saved: dict[str, Any] | None = None
         if (ns.options is not None or ns.workdir is not None or ns.toolsets is not None
                 or ns.reasoning_effort is not None):
             try:
@@ -6723,7 +6742,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                 except ValueError as exc:
                     ctx.err.write(f"{exc}\n")
                     return EXIT_USAGE
-                saved = (client.get(f"/api/jobs/{quote(ns.job_id, safe='')}") or {}).get("job") or {}
+                saved = _saved_job(client, ns.job_id)
                 if not isinstance(saved.get("options"), dict):
                     ctx.err.write("the hub did not return this job's saved options; nothing was changed\n")
                     return EXIT_FAILED
@@ -6749,7 +6768,11 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if not body:
             ctx.err.write("nothing to change — pass --name, --when or --action\n")
             return EXIT_USAGE
-        _warn_unready_targets(ctx, client, body)
+        default = ""
+        if (ns.deliver or "").strip() == "default":
+            action = body.get("action") or (_saved_job(client, ns.job_id) if saved is None else saved).get("action")
+            default = _default_job_target(action)
+        _warn_unready_targets(ctx, client, body, default)
         reply = _guarded_job_call(ctx, lambda: client.request("PATCH", f"/api/jobs/{ns.job_id}", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED

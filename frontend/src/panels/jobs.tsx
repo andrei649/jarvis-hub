@@ -20,7 +20,7 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useEffect, useRef, useState } from 'react';
-import { OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
+import { defaultTarget, OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
 import { JobCreateDialog } from './job-create-dialog';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
@@ -975,7 +975,7 @@ export function JobsPanel() {
                     </div>
                   </div>
                 )}
-                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
+                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} home={defaultTarget(editing[id]!.action)} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button className="tool-btn" onClick={() => saveEdit(id)}>save</button>
                   <button className="tool-btn" onClick={() => setEditing((m) => ({ ...m, [id]: null }))}>cancel</button>

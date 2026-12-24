@@ -187,7 +187,7 @@ for a health check. Doctor is read-only and exits nonzero when it finds a proble
 
 In the job editor, **Delivery** keeps three separate choices.
 
-- **Default owner channel** sends to Telegram.
+- **Default owner channel** sends to Telegram. A reminder whose action names a channel goes to that channel instead.
 - **Run history only** sends nothing.
 - **Chosen channels** lists the channels this hub has. Tick up to eight. If nothing is ticked, the result stays in run history.
 
