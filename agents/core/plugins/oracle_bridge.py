@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urljoin, urlsplit
 
 from agents.core.automation_contracts import (
     ContractTemplate,
@@ -25,6 +26,7 @@ from agents.core.automation_contracts import (
 )
 from agents.core.paths import data_path
 from agents.core.persistence import atomic_write_json
+from agents.core.repository_address import REPOSITORY_API
 
 from ..http_client import PluginHTTPClient
 
@@ -36,7 +38,9 @@ CONFLICT_DIR.mkdir(parents=True, exist_ok=True)
 SESSION_FILE = CONFLICT_DIR / "sessions.json"
 FILE_HASH_FILE = CONFLICT_DIR / "file_hashes.json"
 
-GITHUB_API = "https://api.github.com/repos/andrei649/jarvis-hub"
+# After a rename GitHub answers the old address with a redirect to the repository's number.
+_MOVED = frozenset({301, 302, 307, 308})
+_MOVED_PATH = re.compile(r"/repositories/\d+(/|$)")
 
 # H34.3 — dev-swarm PR/CI feed: bounded so a 30s watcher tick never turns into
 # an unbounded fan-out of GitHub API calls.
@@ -172,13 +176,31 @@ class OracleBridgePlugin:
                 logger.warning(f"Oracle PR feed refresh error: {e}")
             await asyncio.sleep(30)
 
+    async def _github_get(self, path: str, *, headers: dict, params: Optional[dict] = None):
+        """GET one path of this repository, also after the repository was renamed.
+
+        One redirect is followed, and only to a numbered repository on the same host: the
+        request carries the owner's sign-in. Any other redirect is returned as it came and the
+        caller reports its status.
+        """
+        extra = {"params": params} if params else {}
+        resp = await self._client.get(f"{REPOSITORY_API}{path}", headers=headers, **extra)
+        if resp.status_code not in _MOVED:
+            return resp
+        target = urljoin(REPOSITORY_API, str(resp.headers.get("Location") or ""))
+        moved, home = urlsplit(target), urlsplit(REPOSITORY_API)
+        if (moved.scheme, moved.netloc) != (home.scheme, home.netloc) or not _MOVED_PATH.match(moved.path):
+            return resp
+        # The new address usually repeats the query; send it again only when it does not.
+        return await self._client.get(target, headers=headers, **({} if moved.query else extra))
+
     async def _check_github(self) -> dict:
         headers = {"Accept": "application/vnd.github.v3+json"}
         if self.github_token:
             headers["Authorization"] = f"token {self.github_token}"
 
         try:
-            resp = await self._client.get(f"{GITHUB_API}/commits?per_page=1", headers=headers)
+            resp = await self._github_get("/commits", headers=headers, params={"per_page": 1})
             if resp.status_code != 200:
                 return {"ok": False, "error": f"GitHub API: {resp.status_code}"}
             data = resp.json()
@@ -242,8 +264,8 @@ class OracleBridgePlugin:
             "Authorization": f"token {self.github_token}",
         }
         try:
-            resp = await self._client.get(
-                f"{GITHUB_API}/pulls",
+            resp = await self._github_get(
+                "/pulls",
                 headers=headers,
                 params={
                     "state": "open", "sort": "updated", "direction": "desc",
@@ -293,7 +315,7 @@ class OracleBridgePlugin:
         if not sha:
             return empty
         try:
-            resp = await self._client.get(f"{GITHUB_API}/commits/{sha}/check-runs", headers=headers)
+            resp = await self._github_get(f"/commits/{sha}/check-runs", headers=headers)
             if resp.status_code != 200:
                 return empty
             data = resp.json() or {}

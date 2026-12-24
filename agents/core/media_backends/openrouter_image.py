@@ -14,6 +14,7 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
+from ..repository_address import REPOSITORY_URL
 from .comfyui import ImageGenerationError, validate_png
 from .fal_image import decode_image
 
@@ -267,4 +268,4 @@ def auth_headers(key):
             any(ord(ch) < 33 or ord(ch) > 126 for ch in key)):
         raise ValueError("OpenRouter credential unavailable")
     return {"Authorization": "Bearer " + key, "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/andrei649/jarvis-hub", "X-Title": "Nerva"}
+            "HTTP-Referer": REPOSITORY_URL, "X-Title": "Nerva"}
