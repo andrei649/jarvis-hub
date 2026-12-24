@@ -186,6 +186,30 @@ def test_a_guest_key_belongs_to_one_guest_of_one_channel_and_survives_a_restart(
     assert world.wire.keys[-1] == key("owner")
 
 
+def test_claude_without_a_pool_key_still_never_sends_a_guest_the_hubs_other_copy(world):  # noqa: F811
+    from agents.core.llm.anthropic import ClaudeBackend
+
+    world.start()
+    model = MODELS["anthropic"]
+    backend = ClaudeBackend(key("owner"), auth_pool=AuthProfilePool([], provider="anthropic"))
+    give(world, "provider:anthropic", "telegram:7", key("guest-a"))
+
+    async def ask(principal):
+        with turn_of(principal):
+            return await backend.generate(model, "hello")
+
+    async def all_three():
+        try:
+            assert await ask(SEVEN) == "hi" and await ask(OWNER) == "hi"
+            with pytest.raises(DataHandlingRefused, match="credential_not_shared"):
+                await ask(EIGHT)
+        finally:
+            await backend.aclose()
+
+    asyncio.run(all_three())
+    assert world.wire.keys == [key("guest-a"), key("owner")]
+
+
 def test_the_hubs_own_work_inside_a_guests_turn_does_not_spend_that_guests_key(world):  # noqa: F811
     from agents.core.llm.data_handling import auxiliary_request_scope
 
@@ -382,6 +406,33 @@ def test_a_guests_search_key_works_without_a_backend_of_the_owner_and_is_not_res
     assert {r.headers["host"] for r in egress.requests} == {"api.search.brave.com"}
 
 
+@pytest.mark.parametrize("chosen", ["", "exa"])
+def test_the_search_tool_answers_a_guest_on_its_own_key_whichever_backend_the_owner_chose(  # noqa: F811
+        world, monkeypatch, chosen):  # noqa: F811
+    from agents.core.tool_rpc import ToolRPCServer
+    from agents.core.web_tools import register_web_tools
+
+    world.start()
+    if chosen:                                  # chosen, and without a key of the owner's
+        monkeypatch.setenv("JARVIS_WEB_BACKEND", chosen)
+    egress = Egress()
+    plugin = plugin_over(egress)
+    plugin.tavily_api_key = ""
+    give(world, "web_search:brave-free", "telegram:7", "guest-a-search-key")
+    server = ToolRPCServer()
+    register_web_tools(server, lambda: plugin)
+
+    async def ask(principal):
+        with turn_of(principal):
+            return await server._tools["web_search"]["handler"]({"query": "the same question"})
+
+    out = asyncio.run(ask(SEVEN))
+    assert out["available"] is True and out["provider"] == "brave-free" and out["count"]
+    assert [r.headers["x-subscription-token"] for r in egress.requests] == ["guest-a-search-key"]
+    if chosen:
+        assert asyncio.run(ask(EIGHT))["available"] is False      # the hub's own choice, as before
+
+
 # ── cloud voices ─────────────────────────────────────────────────────────────────
 
 
@@ -467,6 +518,13 @@ def test_a_key_that_is_the_hubs_or_another_guests_is_refused(world):  # noqa: F8
 
     refused(409, "hub_key", value=key("owner"))
     refused(409, "another_guest", value=key("guest-a"))
+    # The same account under the name of another provider is still that account.
+    refused(409, "hub_key", value=key("owner"), integration="provider:openai-responses")
+    refused(409, "another_guest", value=key("guest-a"), integration="provider:openai-responses")
+    # A key the owner removed is stopped before it is sent, so it is not accepted here either.
+    gone = world.add("anthropic", key("gone"))
+    world.ok("DELETE", f"/anthropic/keys/{gone}")
+    refused(409, "removed_key", value=key("gone"))
     for one in ("mcp:github", "skill:weather", "secret:token", "web_search:searxng", "web_search:duckduckgo",
                 "provider:ollama", "provider:nobody"):
         refused(422, "not_ownable", integration=one)

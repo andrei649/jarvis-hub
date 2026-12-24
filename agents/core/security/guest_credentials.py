@@ -176,14 +176,15 @@ def listing() -> list[dict]:
 
 # ── the owner's changes ──────────────────────────────────────────────────────────
 
-def _hub_keys(kind: str, name: str, names: tuple[str, ...]) -> set[str]:
+def _hub_keys() -> set[str]:
+    """Every key the hub itself uses for something a guest may hold: two providers can be one
+    account (OpenAI's two are), so the name a key is entered under does not matter."""
     from agents.core.env_config import env_str
+    from agents.core.llm.key_pools import names_and_keys, pooled_profiles
 
-    held = {env_str(one).strip() for one in names}
-    if kind == KIND_PROVIDER and name not in VOICES:
-        from agents.core.llm.key_pools import names_and_keys
-
-        held |= set(names_and_keys(name)[1])
+    held = {env_str(one).strip() for row in ownable().values() for one in row["names"]}
+    for profile in pooled_profiles():
+        held |= set(names_and_keys(profile.id)[1])
     return held - {""}
 
 
@@ -212,8 +213,11 @@ def _check_key(kind: str, name: str, key: str) -> str:
                                                     "hub's own entries")
     if kind == KIND_PROVIDER and name not in VOICES:
         from agents.core.llm.hermes_profiles import AdoptedKeyRefused, check_adopted_key
-        from agents.core.llm.key_pools import pooled_profile
+        from agents.core.llm.key_pools import allowed_key, pooled_profile
 
+        if not allowed_key(name, key):   # every request with it is stopped (``refuse_removed_key``)
+            raise GuestCredentialRefused("removed_key", "the hub's list of the keys you removed names this one (or cannot "
+                                                        "be read), so nothing would be sent with it; enter another key")
         try:
             check_adopted_key(pooled_profile(name), key)
         except AdoptedKeyRefused as exc:
@@ -237,7 +241,7 @@ def store_key(kind: str, name: str, guest: str, key: str, *, by: str = "owner", 
     for env in target["names"]:         # G1: an administrator who pins the key decides which account is used
         check_env_write(env)
     key = _check_key(kind, name, key)
-    if key in _hub_keys(kind, name, target["names"]):
+    if key in _hub_keys():
         raise GuestCredentialRefused("hub_key", "this is a key the hub itself uses; share the integration with the "
                                                 "guest instead")
     with _LOCK:
@@ -245,8 +249,7 @@ def store_key(kind: str, name: str, guest: str, key: str, *, by: str = "owner", 
         if grant not in rows and len(rows) >= MAX_ENTRIES:
             raise GuestCredentialRefused("too_many", f"the hub keeps at most {MAX_ENTRIES} keys of guests")
         for other in rows:
-            other_kind, other_name, other_guest = parse_grant(other)
-            if other_guest == guest or (other_kind, other_name) != (kind, name):
+            if parse_grant(other)[2] == guest:
                 continue
             try:
                 taken = store.get(_entry_name(other)) == key

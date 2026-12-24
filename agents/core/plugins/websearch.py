@@ -291,6 +291,15 @@ class WebSearchPlugin:
         return SimpleNamespace(tavily_api_key=self.tavily_api_key, searxng_url=self.searxng_url)
 
     def selection(self, *, allow_keyless_rescue: bool = False) -> web_providers.Selection:
+        """What a search of the running turn would use: the backend its guest holds a key of its
+        own for (H496), else the hub's."""
+        try:
+            own = self._own_selection()[0]
+        except PermissionError:          # ``search_detailed`` refuses this turn
+            own = None
+        return own or self._hub_selection(allow_keyless_rescue=allow_keyless_rescue)
+
+    def _hub_selection(self, *, allow_keyless_rescue: bool = False) -> web_providers.Selection:
         """Which backend answers now (read per call), who may rescue it, or why nobody can.
 
         ``allow_keyless_rescue`` is for the interactive ``web_search`` tool only: with it

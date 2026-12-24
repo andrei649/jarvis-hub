@@ -187,11 +187,13 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         """The key the next request takes, by the pool's strategy; with *tried* (profile id ->
         whether the provider refused this request under it, or the guard held it back) only
         another usable one, else None."""
-        if self.auth_pool is not None and self.auth_pool.size:
+        if self.auth_pool is not None:
             from .request_context import current_session
 
-            return self.auth_pool.lease(current_session(), exclude=tried or (),
-                                        last_resort=bool(tried) and not any(tried.values()))
+            lease = self.auth_pool.lease(current_session(), exclude=tried or (),
+                                         last_resort=bool(tried) and not any(tried.values()))
+            if lease is not None or self.auth_pool.size:
+                return lease             # an empty pool still answers for a guest's own key (H496)
         return None if tried else AuthLease(profile_id="", api_key=self.api_key)
 
     def _headers(self, profile=None, key: str | None = None) -> dict:

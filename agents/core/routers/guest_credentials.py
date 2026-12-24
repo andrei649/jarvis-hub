@@ -25,7 +25,7 @@ from .integrations_setup import WRITE_GUARDS, _entry, _managed_refused, _QuietRo
 
 router = APIRouter(route_class=_QuietRoute, tags=["security"])
 
-_STATUS = {"another_guest": 409, "hub_key": 409, "too_many": 409, "store_unreadable": 503}
+_STATUS = {"another_guest": 409, "hub_key": 409, "removed_key": 409, "too_many": 409, "store_unreadable": 503}
 
 
 class GuestCredentialBody(BaseModel):
