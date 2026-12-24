@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core.app_state import get_orch
@@ -67,7 +67,7 @@ async def tts_endpoint(req: TTSRequest):
         # Warm the optional voice stack off the event loop first (see
         # `_voice_engines`). After it, this import is a sys.modules hit.
         await _voice_engines()
-        from core.voice.tts import TTSEngine, local_voice_kind, tts_available
+        from core.voice.tts import TTSEngine, local_voice_kind, take_clip, tts_available
         if not await asyncio.to_thread(tts_available):
             return JSONResponse({"error": NO_TTS}, status_code=503)
         from agents.core.settings_db import get_value
@@ -92,8 +92,10 @@ async def tts_endpoint(req: TTSRequest):
                 if not ready.ok:
                     return JSONResponse({"error": "named TTS provider unavailable"}, status_code=503)
             return JSONResponse({"error": "TTS synthesis failed"}, status_code=500)
-        return FileResponse(
-            audio_path,
+        # Read whole and deleted before the answer starts, so a client that leaves
+        # mid-download cannot leave the clip behind.
+        return Response(
+            await take_clip(audio_path),
             media_type=_media_type(audio_path),
             headers={"Cache-Control": "no-cache"},
         )
@@ -129,7 +131,7 @@ async def tts_stream_endpoint(req: TTSRequest):
     import json as _json
 
     await _voice_engines()  # heavy import off the loop; see `_voice_engines`
-    from core.voice.tts import TTSEngine, tts_available
+    from core.voice.tts import TTSEngine, take_clip, tts_available
 
     if not _tts_stream_enabled():
         return JSONResponse(
@@ -150,9 +152,9 @@ async def tts_stream_endpoint(req: TTSRequest):
                 audio = b""
                 if path:
                     try:
-                        # Offload the per-chunk disk read so reading one sentence's
-                        # audio doesn't block the event loop mid-stream (audit A4).
-                        audio = await asyncio.to_thread(Path(path).read_bytes)
+                        # Read off the event loop (audit A4) and deleted before the
+                        # frame is sent: a client can leave at any frame.
+                        audio = await take_clip(path)
                     except Exception:
                         logger.warning("tts/stream: cannot read chunk %s", path)
                         audio = b""

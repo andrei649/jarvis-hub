@@ -11,7 +11,7 @@ from agents.core.paths import data_path
 
 from . import listening
 from .stt import STTEngine
-from .tts import TTSEngine
+from .tts import TTSEngine, discard_clip
 from .wake_word import WakeWordDetector
 
 logger = logging.getLogger("jarvis.voice")
@@ -134,15 +134,21 @@ class VoicePipeline:
             return None
 
     async def _play_audio(self, path: str):
+        """Play a clip from the TTS engine, then delete it (it is played once)."""
         try:
             import pygame
             pygame.mixer.init()
             pygame.mixer.music.load(path)
             pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy():
-                await asyncio.sleep(0.1)
+            try:
+                while pygame.mixer.music.get_busy():
+                    await asyncio.sleep(0.1)
+            finally:
+                pygame.mixer.music.unload()   # Windows cannot delete a file the mixer holds
         except Exception as e:
             logger.error(f"Playback error: {e}")
+        finally:
+            discard_clip(path)
 
 
 TEMP_DIR = data_path("audio")

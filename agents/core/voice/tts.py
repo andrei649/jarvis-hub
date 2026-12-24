@@ -21,12 +21,14 @@ a command sends the text), and availability reports say so.
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 import sys
 import tempfile
+import uuid
 from pathlib import Path
-from typing import AsyncIterator, Callable, Optional
+from typing import AsyncIterator, Callable, Iterator, Optional
 
 from . import local_providers
 from .sentence_stream import split_sentences
@@ -47,6 +49,43 @@ except ImportError:
     HAS_KOKORO = False
 
 TEMP_DIR = Path(tempfile.gettempdir()) / "cabinet_tts"
+
+
+@contextlib.contextmanager
+def _new_clip(engine: str, suffix: str) -> Iterator[Path]:
+    """The path one synthesis writes its clip to. The name is never shared: whoever plays
+    a clip deletes it, and two requests for the same sentence can run at once. A synthesis
+    that fails or is cancelled part-way leaves no half-written clip."""
+    path = TEMP_DIR / f"response_{engine}_{uuid.uuid4().hex}{suffix}"
+    try:
+        yield path
+    except BaseException:
+        discard_clip(path)
+        raise
+
+
+def discard_clip(path) -> None:
+    """Delete a clip from :meth:`TTSEngine.speak`; one that is already gone is fine."""
+    with contextlib.suppress(OSError):
+        Path(path).unlink()
+
+
+def _read_and_discard(path) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    finally:
+        discard_clip(path)
+
+
+async def take_clip(path) -> bytes:
+    """The bytes of a clip from :meth:`TTSEngine.speak`, whose file is deleted with the read
+    (off the event loop), also when the read fails or the caller goes away during it."""
+    try:
+        return await asyncio.to_thread(_read_and_discard, path)
+    except asyncio.CancelledError:
+        # The worker may never have started; if it did, it deletes the file itself.
+        discard_clip(path)
+        raise
 
 PERSONA_VOICE_CONSENT_CATEGORY = "voice"
 PERSONA_VOICE_CONSENT_KEY = "persona_voice_consent"
@@ -281,7 +320,8 @@ class TTSEngine:
         return for_speech(text, lang=speech_lang(lang, v, default=self.default_lang))
 
     async def speak(self, text: str, voice: str = None, lang: str = None) -> Optional[str]:
-        """Synthesize speech, return path to audio file, or None.
+        """Synthesize speech, return path to audio file, or None. The file is the caller's
+        to delete (:func:`take_clip`, :func:`discard_clip`).
 
         Every caller's text is normalised first (H526, :func:`speech_text.for_speech`:
         no reasoning, code, markup, emoji or unread symbols); nothing left to say is no
@@ -438,7 +478,6 @@ class TTSEngine:
         import os
         url = os.environ.get("XTTS_SERVER_URL", "http://localhost:8020/api/tts")
         speaker_wav = os.environ.get("XTTS_SPEAKER_WAV", "data/voice_clone/andrei.wav")
-        out_path = TEMP_DIR / f"response_xtts_{abs(hash(text))}.wav"
         
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -448,7 +487,8 @@ class TTSEngine:
                     "language": "ro" if "ro" in voice.lower() else "en"
                 })
                 if resp.status_code == 200:
-                    out_path.write_bytes(resp.content)
+                    with _new_clip("xtts", ".wav") as out_path:
+                        out_path.write_bytes(resp.content)
                     logger.info(f"XTTS Cloned Voice TTS saved: {out_path}")
                     return str(out_path)
                 logger.warning(f"XTTS server returned status code {resp.status_code}")
@@ -473,7 +513,6 @@ class TTSEngine:
             if len(parts) > 1 and parts[1]:
                 voice_id = parts[1]
                 
-        out_path = TEMP_DIR / f"response_eleven_{abs(hash(text))}.mp3"
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
         
         try:
@@ -490,7 +529,8 @@ class TTSEngine:
                     "Content-Type": "application/json"
                 })
                 if resp.status_code == 200:
-                    out_path.write_bytes(resp.content)
+                    with _new_clip("eleven", ".mp3") as out_path:
+                        out_path.write_bytes(resp.content)
                     logger.info(f"ElevenLabs TTS saved: {out_path}")
                     return str(out_path)
                 logger.warning(f"ElevenLabs API returned status code {resp.status_code}: {resp.text}")
@@ -526,7 +566,6 @@ class TTSEngine:
 
         model = os.environ.get("FISH_AUDIO_MODEL", "s1")
         url = os.environ.get("FISH_AUDIO_URL", "https://api.fish.audio/v1/tts")
-        out_path = TEMP_DIR / f"response_fish_{abs(hash(text))}.mp3"
         payload: dict = {"text": text, "format": "mp3"}
         if reference_id:
             payload["reference_id"] = reference_id
@@ -539,7 +578,8 @@ class TTSEngine:
                     "model": model,
                 })
                 if resp.status_code == 200:
-                    out_path.write_bytes(resp.content)
+                    with _new_clip("fish", ".mp3") as out_path:
+                        out_path.write_bytes(resp.content)
                     logger.info(f"Fish Audio TTS saved: {out_path}")
                     return str(out_path)
                 logger.warning(f"Fish Audio API returned status code {resp.status_code}")
@@ -548,10 +588,10 @@ class TTSEngine:
         return None
 
     async def _speak_edge(self, text: str, voice: str) -> str:
-        out_path = TEMP_DIR / f"response_{abs(hash(text))}.mp3"
         try:
-            communicate = edge_tts.Communicate(text, voice)
-            await communicate.save(str(out_path))
+            with _new_clip("edge", ".mp3") as out_path:
+                communicate = edge_tts.Communicate(text, voice)
+                await communicate.save(str(out_path))
             logger.info(f"TTS saved: {out_path}")
             return str(out_path)
         except Exception as e:
@@ -559,10 +599,10 @@ class TTSEngine:
             return None
 
     async def _speak_kokoro(self, text: str, voice: str) -> str:
-        out_path = TEMP_DIR / f"response_{abs(hash(text))}.wav"
         try:
             import kokoro_tts as kokoro
-            kokoro.tts(text, voice=voice, output=out_path)
+            with _new_clip("kokoro", ".wav") as out_path:
+                kokoro.tts(text, voice=voice, output=out_path)
             return str(out_path)
         except Exception as e:
             logger.error(f"Kokoro TTS error: {e}")
