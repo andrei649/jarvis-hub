@@ -1939,7 +1939,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "desktop_plan",
             "gated": False,
             "description": (
-                "Plan an allowlisted desktop launch/OS action/recording; never executes it."
+                "Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it."
             ),
             "input_schema": {
                 "type": "object",

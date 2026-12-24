@@ -159,6 +159,14 @@ coordinate-only actuation. `locate` searches the bounded Windows UI Automation s
 before considering an explicitly injected, provenance-marked **local** VLM locator. There is
 no cloud VLM client in the driver.
 
+`POST /api/desktop/plan` and the `desktop_plan` tool turn a request into one step. A `launch` or
+`screenshot` step can be sent to `/api/desktop/run` or `desktop_run` exactly as it was returned. A
+launch always waits for your approval. A screenshot runs at once from the route and waits for
+approval from the tool, which puts every call on a card. Volume, brightness, media keys, screen lock, display sleep and
+screen recording are answered with `no desktop driver performs ... yet`. The hub does not pass
+`app_launchers` to its own driver yet, so an approved launch ends in `app_not_allowlisted` on
+Windows and in `unsupported_action` on macOS and Linux.
+
 Accessibility output, typed text, local grounding output, and screenshot bytes are capped.
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are
 lazy, so standard CI and default Jarvis startup require neither `pywinauto` nor Pillow. Raw

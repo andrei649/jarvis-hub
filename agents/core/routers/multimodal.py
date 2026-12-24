@@ -308,9 +308,9 @@ async def desktop_plan(body: DesktopPlanBody):
     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
     answer from this surface, not a transport error.
 
-    A returned step is **not** directly postable to `/api/desktop/run`; see
-    `desktop_control.plan` for why, and the pinned gap in
-    `tests/test_desktop_control.py`.
+    A returned step can be sent to `/api/desktop/run` unchanged, where a launch
+    waits for approval. An allowlisted action that no desktop driver performs yet
+    is refused with that reason.
     """
     from agents.core.desktop_control import plan
 

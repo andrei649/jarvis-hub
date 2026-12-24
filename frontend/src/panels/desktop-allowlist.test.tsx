@@ -8,9 +8,10 @@
        list, which would keep saying "read-only" after the backend changed its mind;
      * a key missing from the payload rendered as zero rows instead of "not in payload".
 
-   Plus the standing product claim: nothing here is runnable. `/api/desktop/run` refuses
-   every step this vocabulary plans (tests/test_desktop_control.py:194), so the panel must
-   never offer a launch/mute/record control. */
+     * an entry no driver performs shown as if the pack would plan it.
+
+   Plus the standing product claim: nothing here is runnable from the Console, so the panel
+   must never offer a launch/mute/record control. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -24,7 +25,11 @@ const REAL = {
     'screenshot', 'sleep_display', 'volume_mute', 'volume_set'],
   read_only: ['screenshot'],
   recording: ['start', 'stop'],
+  no_driver: ['brightness_set', 'lock_screen', 'media_next', 'media_playpause', 'media_prev',
+    'sleep_display', 'start', 'stop', 'volume_mute', 'volume_set'],
 };
+/* As if every OS action were performed, so the read-only/approval tags can be read. */
+const PERFORMED = { ...REAL, no_driver: [] };
 
 const ok = (payload) => ({ ok: true, status: 200, json: async () => payload });
 
@@ -71,8 +76,23 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
     expect(screen.queryByText(/^launch$/i)).toBeNull();
   });
 
-  it('tags os_actions from the payload read_only list — screenshot read-only, volume_set approval-gated', async () => {
+  it('says which entries are refused because no driver performs them yet', async () => {
     mockFetch(ok(REAL));
+    render(<DesktopAllowlistPanel />);
+
+    await waitFor(() => expect(screen.getByText('screenshot')).toBeTruthy());
+    REAL.no_driver.forEach((k) => {
+      expect(tagOn(k)).toContain('no driver performs it yet');
+      expect(tagOn(k)).not.toContain('requires approval');
+    });
+    expect(tagOn('screenshot')).toContain('read-only');
+    expect(tagOn('screenshot')).not.toContain('no driver');
+    expect(tagOn('browser')).not.toContain('no driver');
+    expect(document.body.textContent).not.toContain('not postable');
+  });
+
+  it('tags os_actions from the payload read_only list — screenshot read-only, volume_set approval-gated', async () => {
+    mockFetch(ok(PERFORMED));
     render(<DesktopAllowlistPanel />);
 
     await waitFor(() => expect(screen.getByText('screenshot')).toBeTruthy());
@@ -83,7 +103,7 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
   });
 
   it('reads read_only rather than guessing it: a payload where volume_set is read-only flips both tags', async () => {
-    mockFetch(ok({ ...REAL, read_only: ['volume_set'] }));
+    mockFetch(ok({ ...PERFORMED, read_only: ['volume_set'] }));
     render(<DesktopAllowlistPanel />);
 
     await waitFor(() => expect(screen.getByText('volume_set')).toBeTruthy());

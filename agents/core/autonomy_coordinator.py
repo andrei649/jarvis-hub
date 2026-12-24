@@ -1566,7 +1566,7 @@ class AutonomyCoordinator:
         server.register_tool(
             "desktop_plan",
             _rpc_desktop_plan,
-            description="Plan an allowlisted desktop launch/OS action/recording; never executes it.",
+            description="Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it.",
             input_schema={
                 "type": "object",
                 "properties": {
