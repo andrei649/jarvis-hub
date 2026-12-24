@@ -276,10 +276,10 @@ class ScheduledText:
         Only that refusal moves a message: anything less certain stays with the owner."""
         try:
             return await self._attempt(row, destination)
-        except _OriginGone:
+        except _OriginGone as exc:
             moved = self._to_home(row, destination)
             if moved is None:
-                raise
+                raise RuntimeError(str(exc)) from exc      # the owner reads the error's type too
         return await self._attempt(moved, self._live(moved, recovery=recovery))
 
     def _to_home(self, row, origin):

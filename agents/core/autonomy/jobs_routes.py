@@ -10,7 +10,9 @@ A delivery list holds channel names, the owner's ``#names`` and two routing word
   made is included. The owner's ``#names`` are chats, not channels, and are not.
 
 Each :class:`Route` becomes one delivery receipt. A later send of that receipt reads the
-place again through what was recorded (:func:`place`), so it reaches that place or none.
+place again through what was recorded (:func:`place`), so it reaches that place or none. One
+exception is written into the receipt first: when Telegram proves the chat that asked is gone,
+the run, or the message quiet hours held, goes to the home channel. The owner's retry does not.
 """
 
 from __future__ import annotations

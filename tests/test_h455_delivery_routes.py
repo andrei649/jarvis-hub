@@ -369,6 +369,45 @@ async def test_a_message_held_through_quiet_hours_keeps_the_route_it_was_given(r
     assert (sent["status"], sent["route"]) == ("sent", held["route"])
 
 
+async def test_a_held_message_whose_topic_is_gone_by_morning_goes_home_once_and_says_so(rig, monkeypatch):
+    night = {"on": True}
+    orch, telegram, jobs = rig({"channels.directory": HOME}, quiet=lambda: night["on"])
+    await say(orch, "/remind every day at 9 | stand-up", topic=12)
+    await jobs.fire(armed(jobs).id)
+    arrived = []
+
+    async def gone(text, **kwargs):
+        if kwargs["chat_id"] == OWNER_CHAT:
+            note_send_failure(status=400, description="Bad Request: message thread not found")
+            return False
+        arrived.append((text, kwargs))
+        return True
+
+    monkeypatch.setattr(telegram, "send", gone)
+    night["on"] = False
+    assert await jobs.flush_held() == 1
+    assert arrived == [("stand-up", {"chat_id": -555, "message_thread_id": 3})]
+    [row] = receipts(orch, monkeypatch)
+    assert (row["status"], row["resolved_from"]) == ("sent", "origin_fallback_home")
+
+
+async def test_a_refused_origin_with_no_usable_home_fails_in_words_for_the_owner(rig, monkeypatch):
+    orch, telegram, jobs = rig()
+    await say(orch, "/remind every day at 9 | stand-up", topic=12)
+    directory(orch, {"home": {"channel": "telegram", "chat_id": 0}})
+
+    async def gone(_text, **_kwargs):
+        note_send_failure(status=403)
+        return False
+
+    monkeypatch.setattr(telegram, "send", gone)
+    run = await jobs.fire(armed(jobs).id)
+    assert run.status == "failed" and "telegram refused the message" in run.error
+    assert "_OriginGone" not in run.error + run.summary
+    [row] = receipts(orch, monkeypatch)
+    assert (row["status"], row["resolved_from"], row["can_retry"]) == ("unsent", "origin", True)
+
+
 async def test_default_and_named_destinations_record_their_route_too(rig, monkeypatch):
     orch, _telegram, jobs = rig({"channels.directory": {"dev": {"channel": "telegram", "chat_id": GROUP,
                                                                 "thread_id": 7}}})
