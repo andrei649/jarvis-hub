@@ -369,11 +369,26 @@ def _active_child(conn: sqlite3.Connection, task_id: str) -> bool:
     ).fetchone() is not None
 
 
+#: Folders a program fills again by itself: when git ignores them, they do not keep a card's tree.
+_CACHES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules"})
+
+
+def _holds_files_of_its_own(path: Path) -> bool:
+    """H053 — whether the tree has a file git's removal would delete for good: a changed or untracked
+    one, one git ignores (a worker's result, a local setting) and one ``git status`` does not mention."""
+    try:
+        state = worktrees.tree_state(path)
+        ignored = [name for name in state["ignored"] if _CACHES.isdisjoint(name.split("/"))]
+        return bool(state["tracked_changes"] or state["untracked"] or ignored or worktrees.hidden_files(path))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return True
+
+
 def _clean_worktree(repo: Path, path: Path) -> bool:
     # Pinned donor rule: preserve when dirty or any commit is unreachable from
     # all remote-tracking refs; without remote refs compare against local trunk.
     status = _git_out(path, "status", "--porcelain")
-    if status is None or status:
+    if status is None or status or _holds_files_of_its_own(path):
         return False
     remotes = _git_out(path, "for-each-ref", "--format=%(refname)", "refs/remotes")
     if remotes is None:

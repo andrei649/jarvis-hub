@@ -201,7 +201,7 @@ def _landed(row: dict) -> str:
             worktrees.SQUASH_MERGED: f" — merged into {trunk} as one commit",
             worktrees.NOT_MERGED: f" — not merged into {trunk}"}.get(row.get("merged"), "")
     if row.get("merged") == worktrees.NOT_MERGED and row.get("unpushed") == 0:
-        said += "; its commits are on the remote"
+        said += "; its commits are on the remote, as last fetched"
     if row.get("removed") and row.get("branch_deleted") is False:
         said += f"; the branch {row['branch']} is kept"
     return said

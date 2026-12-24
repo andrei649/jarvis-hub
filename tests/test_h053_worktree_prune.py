@@ -661,3 +661,43 @@ async def test_merged_branches_without_a_tree_go_only_when_asked_and_only_when_m
     reply = await _prune(repo, "prune --branches --apply")
     assert "- branch nerva/old: removable — merged into main — removed" in reply
     assert _branches(repo) == {"main", "nerva/open", "wt/card", "mine"}
+
+
+# ── what git does not mention is not lost either ─────────────────────────────────
+
+@pytest.mark.parametrize("hidden", ["assume-unchanged", "skip-worktree", "submodule"])
+async def test_files_that_git_status_does_not_mention_keep_a_merged_tree(owned, hidden):
+    repo = _repo(owned)
+    if hidden == "submodule":                    # a submodule nobody fetched: an empty folder to git
+        head = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},lib")
+        _git(repo, *IDENTITY, "commit", "-q", "-m", "a submodule")
+    tree = _tree(repo, "quiet")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge feature", "nerva/quiet")
+    assert "removable (" in _tree_line(await _prune(repo), "quiet")
+    if hidden == "submodule":
+        (tree / "lib").mkdir(exist_ok=True)
+        mine = tree / "lib" / "mine.txt"
+    else:
+        _git(tree, "update-index", f"--{hidden}", "app.py")
+        mine = tree / "app.py"
+    mine.write_bytes(b"my own words\n")
+    (tree / "notes.txt").write_bytes(b"a note\n")
+    status = _git(tree, "status", "--porcelain")
+    assert "mine" not in status and "app.py" not in status, "git says nothing about it"
+    for args in ("prune", "prune --apply"):
+        assert "keep (files_hidden_from_git)" in _tree_line(await _prune(repo, args), "quiet")
+    assert mine.read_bytes() == b"my own words\n" and (tree / "notes.txt").is_file()
+    assert not (owned / "archive").exists()
+
+
+async def test_a_branch_whose_remote_copy_is_gone_unnoticed_is_never_deleted_with_its_tree(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "pushed")
+    _commit(tree, "wip.py", b"wip = 1\n")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/pushed")
+    _git(remote, "branch", "-q", "-D", "nerva/pushed")               # and nobody has fetched since
+    line = _tree_line(await _prune(repo, "prune --apply"), "pushed")
+    assert "removed" in line and "the branch nerva/pushed is kept" in line and not tree.exists()
+    assert _git(repo, "show", "nerva/pushed:wip.py") == "wip = 1"

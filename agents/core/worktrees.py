@@ -81,6 +81,8 @@ logger = logging.getLogger("jarvis.worktrees")
 
 GIT_TIMEOUT = 15.0
 GIT_OUTPUT = 256_000
+#: The same for the list of every tracked file, which is long in a large project.
+GIT_INDEX_OUTPUT = 64_000_000
 #: Where a repository's managed trees live (Hermes's layout).
 TREES_DIR = ".worktrees"
 #: Branches that are never removed, whatever their state (fnmatch patterns).
@@ -416,6 +418,28 @@ def tree_state(path: Path | str, *, base: str | None = None) -> dict[str, Any]:
     return {"tracked_changes": tracked, "untracked": untracked, "ignored": ignored, "unpushed": unpushed}
 
 
+def hidden_files(path: Path | str) -> list[str]:
+    """H053 — what is on disk in the tree and ``git status`` does not report: a tracked file git was
+    told to leave alone (``--assume-unchanged``, ``--skip-worktree``), and what lies in a submodule's
+    folder. git's own removal deletes both without a word."""
+    listed = run_git(path, "ls-files", "-z", "-s", "-v", limit=GIT_INDEX_OUTPUT)
+    if listed.returncode:
+        raise RuntimeError("git ls-files failed")
+    found = []
+    for entry in listed.stdout.split("\0"):
+        head, _, name = entry.partition("\t")
+        tag, mode = head[:1], head[2:8]
+        if not name or (tag == "H" and mode != "160000"):
+            continue
+        place = Path(path) / name
+        if mode == "160000":
+            if place.is_dir() and any(place.iterdir()):
+                found.append(name)
+        elif (tag.islower() or tag == "S") and os.path.lexists(place):
+            found.append(name)
+    return found
+
+
 def _trunks(path: Path | str) -> list[str]:
     """The branches work is merged into: main, master or trunk here, and the remote's default one."""
     here = next((ref for ref in ("refs/heads/main", "refs/heads/master", "refs/heads/trunk")
@@ -569,6 +593,7 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
         return verdict("keep", "kanban_managed")
     try:
         state = tree_state(path, base=base)
+        hidden = hidden_files(path)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return verdict("keep", "state_unreadable")
     row["tracked_changes"] = len(state["tracked_changes"])
@@ -580,6 +605,8 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
     if state["ignored"]:
         # git's own removal deletes ignored files; scratch is never deleted, so keep it.
         return verdict("keep", "ignored_files")
+    if hidden:
+        return verdict("keep", "files_hidden_from_git")
     if base is None:
         row["merged"], row["trunk"] = merge_state(path)
     if state["unpushed"] != 0 and row.get("merged") not in LANDED:
@@ -753,6 +780,8 @@ def _still_clean(path: Path, *, base: str | None = None) -> bool:
     was classified (an edit, an untracked or ignored file, a commit) keeps it."""
     try:
         state = tree_state(path, base=base)
+        if hidden_files(path):
+            return False
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
     return (not state["tracked_changes"] and not state["untracked"] and not state["ignored"]
@@ -807,8 +836,11 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
     _drop_bindings(tree_path)
     branch = tree.branch
     if branch and branch.startswith(GENERATED_PREFIXES):
-        deleted = run_git(repo, "branch", "-d", branch, mutate=True)
-        out["branch_deleted"] = deleted.returncode == 0
+        # git's safe delete also takes a branch that only its remote copy holds, by what was last
+        # fetched: that copy may be gone, and this branch then is the last one.
+        kept = base is None and row["merged"] != MERGED
+        out["branch_deleted"] = (not kept and
+                                 run_git(repo, "branch", "-d", branch, mutate=True).returncode == 0)
     return out
 
 

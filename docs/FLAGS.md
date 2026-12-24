@@ -1897,10 +1897,17 @@ that no tree uses, and with `--apply` deletes the merged ones. Untracked files a
 earlier one. A tree whose untracked files cannot be archived is kept, and the preview already
 says so on its line: an untracked folder holds its own git repository (`nested_repository`),
 or there are more than 5,000 untracked files (`scratch_too_many_files`) or more than 64 MiB
-of them (`scratch_too_large`). `--apply` also keeps a tree, with the reason on its line, when
-an untracked file changes after it was archived (`scratch_kept`: the changed file stays in
+of them (`scratch_too_large`). A tree is also kept when it holds files `git status` does not
+mention and git would delete (`files_hidden_from_git`): a tracked file marked
+`--assume-unchanged` or `--skip-worktree`, or files in a submodule's folder. A tree that is not
+merged but whose commits are on the remote goes without its branch. `--apply` also keeps a
+tree, with the reason on its line, when an untracked file changes after it was archived (`scratch_kept`: the changed file stays in
 the tree, the earlier copy stays in the archive), or when the tree gained an edit, a commit,
 or a new untracked or git-ignored file after it was checked (`changed_since_classified`).
+
+The board's own cleanup of a finished Kanban card's tree archives nothing, so a changed,
+untracked, git-ignored or unmentioned file keeps the tree. Ignored caches that a program makes
+again (`__pycache__`, `node_modules`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) do not.
 
 Each line also says who holds the tree (D23). `held by conversation <id>` is a chat that moved
 into it with `/worktree new`; an archived chat still holds its tree. When that chat was deleted
