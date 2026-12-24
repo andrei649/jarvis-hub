@@ -426,7 +426,10 @@ async def test_the_daily_read_is_off_until_the_owner_turns_it_on_and_then_comes_
     assert (await tick())["ok"] and model_catalog.window("openrouter", NOVA) == READS
     assert (await tick())["reason"] == "fresh" and len(nova.asked) == 2
     days_later(monkeypatch, 3.5)
-    assert (await tick())["reason"] == "waiting"                  # the clock jumped: a day has not passed
+    later = model_catalog.time.monotonic() + model_catalog.RETRY_SECONDS + 60
+    with monkeypatch.context() as patch:                          # the clock jumped, and a day has not passed:
+        patch.setattr(model_catalog, "time", SimpleNamespace(monotonic=lambda: later))
+        assert (await tick())["reason"] == "waiting"              # longer than after a failed read
     wait_is_over()
     assert (await tick())["ok"] and len(nova.asked) == 3
     # A list dated in the future, from a clock that was wrong, is read again and not trusted for a year.
