@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextlib import nullcontext
 from typing import Optional
 
 from .action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
@@ -23,6 +24,7 @@ from .automation_contracts import contract_denial
 from .autonomy.remediation import HOST_CONTROL_CONTRACT, HOST_CONTROL_CONTRACT_KIND
 from .kernel import Action, Verdict, kernel_enabled
 from .kernel.binding import make_action_kernel
+from .kernel.unattended import through_door
 from .security.types import SecurityEvent, SecurityEventType
 
 _LLM_PREFIX_RE = re.compile(
@@ -216,20 +218,23 @@ def authorize_local_model_lifecycle(
         return "Action Kernel is unavailable for local model lifecycle control"
     origin = DEFAULT_ACTION_ORIGIN if channel == "mcp" else current_action_origin()
     try:
-        decision = kernel(Action(
-            kind=HOST_CONTROL_CONTRACT_KIND,
-            agent="jarvis",
-            title=f"{contract_action} {model or ''}".strip(),
-            payload={
-                "provider": provider,
-                "action": contract_action,
-                "model": model or "",
-                "target": model or provider,
-                "risk_tier": 1,
-                "reversible": True,
-            },
-            origin=origin,
-        ))
+        # H676: over MCP the transport verified who asks for this one command, so the door the
+        # client came through does not hold it (the origin above says the same).
+        with through_door("") if channel == "mcp" else nullcontext():
+            decision = kernel(Action(
+                kind=HOST_CONTROL_CONTRACT_KIND,
+                agent="jarvis",
+                title=f"{contract_action} {model or ''}".strip(),
+                payload={
+                    "provider": provider,
+                    "action": contract_action,
+                    "model": model or "",
+                    "target": model or provider,
+                    "risk_tier": 1,
+                    "reversible": True,
+                },
+                origin=origin,
+            ))
     except Exception:
         return "Action Kernel is unavailable for local model lifecycle control"
     if decision.verdict is Verdict.QUEUE:

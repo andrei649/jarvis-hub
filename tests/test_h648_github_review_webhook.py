@@ -188,7 +188,7 @@ def test_a_pull_request_becomes_one_draft_and_nothing_is_posted(hub):
     assert reply.json()["delivery"] == {"channel": "github_review", "ok": True, "draft": card["id"],
                                         "waits_for": "approval"}
     assert "pay.py" not in reply.text, "the sender never reads the review"
-    assert card["kind"] == "writeback.github.review_pull" and card["title"].endswith(f"{REPO}#12")
+    assert card["kind"] == "writeback.github.review_pull" and f"{REPO}#12" in card["title"]
     assert card["payload"]["fields"] == {"repo": REPO, "pull": "12", "commit": HEAD, "body": REVIEW}
     assert OWNER_TOKEN not in json.dumps(card)
     hub.client.portal.call(hub.orch.autonomy.tick)

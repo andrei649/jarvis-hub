@@ -131,6 +131,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         reset_action_origin,
     )
     from agents.core.commands import Principal
+    from agents.core.kernel.unattended import through_door
     from agents.core.observability.tool_events import turn_listener
     from agents.core.orchestrator import (
         NO_MODEL_REPLY,
@@ -154,7 +155,9 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         listening = turn_listener(on_tool) if on_tool is not None else nullcontext()
         # H435: an owner key's turn runs under the ``web`` channel's rules; the conversation
         # still says which door it came through.
-        with turn_usage_scope() as collector, listening, through("openai_api"):
+        # H676: a program holds the key, so nobody is there to answer an approval card.
+        door = through_door("api-guest" if speaker.inbound else "api-owner")
+        with turn_usage_scope() as collector, listening, through("openai_api"), door:
             async with _lease(orch, session_id) as acquired:
                 if not acquired:
                     raise HubBusy() if refusal_reply(TURN_BUSY_REPLY) == TURN_CAPACITY_REPLY else TurnBusy()

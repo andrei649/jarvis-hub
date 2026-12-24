@@ -300,6 +300,7 @@ def member_turn(member: dict):
         reset_action_origin,
     )
     from agents.core.commands import Principal
+    from agents.core.kernel.unattended import through_door
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
     principal = Principal(channel=ROOM_PEER_CHANNEL, sender=str(member.get("principal") or ""),
@@ -307,7 +308,8 @@ def member_turn(member: dict):
     p_token = bind_turn_principal(principal)
     o_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        yield
+        with through_door("room-peer"):      # H676: nobody on this hub is there to answer
+            yield
     finally:
         reset_action_origin(o_token)
         reset_turn_principal(p_token)
@@ -316,14 +318,20 @@ def member_turn(member: dict):
 @contextlib.contextmanager
 def refusals_named():
     """A card the approval queue refuses is a named reason, not a server error."""
-    from agents.core.autonomy.queue import TaskNotSignable, TaskQueueError, intake_refusal
+    from agents.core.autonomy.queue import (
+        TaskNotSignable,
+        TaskQueueError,
+        UnattendedRefused,
+        intake_refusal,
+    )
 
     try:
         yield
     except TaskQueueError as exc:
         logger.warning("room peer card refused", exc_info=True)
         raise RoomPeerError(intake_refusal(exc)["reason"],
-                            422 if isinstance(exc, TaskNotSignable) else 503) from None
+                            422 if isinstance(exc, TaskNotSignable)
+                            else 403 if isinstance(exc, UnattendedRefused) else 503) from None
 
 
 def withdraw_queued_task(queue: Any, task_id: int, reason: str) -> bool:
@@ -1106,6 +1114,8 @@ class RoomPeerService:
             self._state.save()
             grant = self._issue_grant(member)
         from agents.core.autonomy.irreversible import card_title
+        from agents.core.autonomy.queue import UnattendedRefused
+        from agents.core.kernel.unattended import through_door
 
         key_fp = fingerprint(member_key)
         room = self._room(member["room_id"]) or {}
@@ -1113,19 +1123,22 @@ class RoomPeerService:
                  f"'{room.get('name', member['room_id'])}': its machine's key fingerprint is "
                  f"{key_fp} — compare it with the one the member's hub shows before approving")
         try:
-            task_id = self._enqueue("jarvis", CONFIRM_KIND, card_title(title),
-                                    payload={"membership_id": mid, "room_id": member["room_id"],
-                                             "member_id": member["member_id"],
-                                             "key_fingerprint": key_fp, "member_hub": member_hub,
-                                             "target": member["room_id"]},
-                                    risk_tier=3, autonomy_level="ask", origin="generated")
-        except Exception:
+            with through_door("room-peer"):      # H676: the other machine asks, not the owner
+                task_id = self._enqueue("jarvis", CONFIRM_KIND, card_title(title),
+                                        payload={"membership_id": mid, "room_id": member["room_id"],
+                                                 "member_id": member["member_id"],
+                                                 "key_fingerprint": key_fp, "member_hub": member_hub,
+                                                 "target": member["room_id"]},
+                                        risk_tier=3, autonomy_level="ask", origin="generated")
+        except Exception as exc:
             logger.warning("room peer confirmation card not raised", exc_info=True)
+            closed = isinstance(exc, UnattendedRefused)
+            reason = UnattendedRefused.REASON if closed else "approval_queue_unavailable"
             with self._lock:
                 member["status"] = "refused"
-                member["refused_reason"] = "approval_queue_unavailable"
+                member["refused_reason"] = reason
                 self._state.save()
-            raise RoomPeerError("approval_queue_unavailable", 503) from None
+            raise RoomPeerError(reason, 403 if closed else 503) from None
         with self._lock:
             member["confirm_task_id"] = task_id
             self._state.save()

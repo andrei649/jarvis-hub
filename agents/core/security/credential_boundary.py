@@ -643,6 +643,7 @@ class CredentialBoundary:
         here (:data:`BINDABLE_METHODS`)."""
         from agents.core.action_origin import current_action_origin
         from agents.core.kernel import Action, Verdict
+        from agents.core.kernel.unattended import check_only
 
         origin = current_action_origin()
 
@@ -650,10 +651,11 @@ class CredentialBoundary:
             kernel = self._authorizer()
             if kernel is None:
                 return "governance_unavailable"
-            decision = kernel(Action(
-                kind="plugin.egress", agent=agent, title=f"credentialed request {method} {host}",
-                payload={"plugin": plugin, "method": method, "host": host, "risk_tier": 2},
-                origin=origin))
+            with check_only():      # it never files a card: what needs one is refused below
+                decision = kernel(Action(
+                    kind="plugin.egress", agent=agent, title=f"credentialed request {method} {host}",
+                    payload={"plugin": plugin, "method": method, "host": host, "risk_tier": 2},
+                    origin=origin))
             if decision.verdict is Verdict.GRANT or (
                     decision.verdict is Verdict.QUEUE and method in READ_METHODS
                     and str(decision.reason or "").startswith(_TAINT_ONLY)):

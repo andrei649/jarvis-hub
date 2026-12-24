@@ -535,6 +535,7 @@ async def outside_session(orch: Any, *, channel: str, who: str, beside: bool = F
     With *beside* a caller that is a program (a webhook) does not wait for itself: while one
     delivery is answered, the next gets a conversation next to it."""
     from . import orchestrator as runtime
+    from .kernel.unattended import through_channel
     from .turn_runtime import refusal_reply
 
     memory = getattr(orch, "memory", None)
@@ -547,19 +548,20 @@ async def outside_session(orch: Any, *, channel: str, who: str, beside: bool = F
     outside = _outside.set(channel)
     session, shared = runtime._active_session.set(sid), runtime._session_is_shared.set(False)
     try:
-        if not kept:
-            yield sid                            # a stand-in hub without session memory
-        elif one_turn:
-            async with lease(sid) as acquired:
-                if not acquired:
-                    raise OutsideRefused(refusal_reply(runtime.TURN_BUSY_REPLY))
-                await _opened(orch, sid)
-                yield sid
-        else:
-            async with lease(sid, max_wait=_OPENING_SECONDS) as acquired:     # no answer, so no place
-                if acquired:                     # else a turn is running on it, and it is open
+        with through_channel(channel):           # H676: whatever starts in here came through it
+            if not kept:
+                yield sid                        # a stand-in hub without session memory
+            elif one_turn:
+                async with lease(sid) as acquired:
+                    if not acquired:
+                        raise OutsideRefused(refusal_reply(runtime.TURN_BUSY_REPLY))
                     await _opened(orch, sid)
-            yield sid
+                    yield sid
+            else:
+                async with lease(sid, max_wait=_OPENING_SECONDS) as acquired:     # no answer, so no place
+                    if acquired:                 # else a turn is running on it, and it is open
+                        await _opened(orch, sid)
+                yield sid
     finally:
         runtime._session_is_shared.reset(shared)
         runtime._active_session.reset(session)

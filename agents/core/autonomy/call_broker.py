@@ -316,9 +316,11 @@ class CallBroker:
             task_id = self._enqueue(agent or self.agent, self.KIND, title, payload=payload,
                                     risk_tier=_RISK_TIER, autonomy_level=autonomy_level,
                                     origin="generated")
-        except Exception:
+        except Exception as exc:
+            from .queue import broker_refusal
+
             logger.warning("call enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed"}
+            return {"ok": False, **broker_refusal(exc)}
         self._record("call.request", f"{provider}:{to}", to=to)
         return {"ok": True, "queued": True, "task_id": task_id, "kind": self.KIND,
                 "title": title, "preview": preview}

@@ -209,9 +209,11 @@ class NodeMesh:
             task_id = self._enqueue(self.agent, KIND, title, payload=task_payload,
                                     risk_tier=_RISK_TIER, autonomy_level=autonomy_level,
                                     origin="generated")
-        except Exception:
+        except Exception as exc:
+            from .autonomy.queue import broker_refusal
+
             logger.warning("node dispatch enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed"}
+            return {"ok": False, **broker_refusal(exc)}
         self._record("node.dispatch", node_id, capability=capability)
         return {"ok": True, "queued": True, "task_id": task_id, "kind": KIND,
                 "preview": preview}

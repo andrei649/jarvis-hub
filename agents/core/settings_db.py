@@ -409,6 +409,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="security",key="data_training_role_ack", value={}, label="Audited model role acknowledgments", kind="json"),
     dict(category="security",key="website_blocklist", value={"enabled": False, "domains": [], "shared_files": []},
          label="Owner website blocklist: JSON enabled, domains and shared_files; URL-taking tools refuse matches", kind="json"),
+    # H676: agents/core/kernel/unattended.py names the doors; nothing here can approve.
+    dict(category="security",key="unattended_policy", value={}, label="What becomes of a request that needs approval when nobody is there to answer it: JSON {\"webhook\": \"deny\"}. queue = a card waits for you (default), deny = refused at once. Doors: webhook, widget, api-guest, mcp-guest, room-peer, a2a, job-task, job-script, job-url-monitor; and your own work: api-owner, mcp-owner, job-turn, heartbeat, loop, board", kind="json"),
     # H645: the same restrictions for programs the hub starts (agents/core/security/child_network.py).
     dict(category="security",key="child_network_hosts", value=[],               label="The only hosts these programs may reach: commands on this machine, scripts, hooks, local MCP servers, pulled tests (host names or *.example.com; empty = every host your website blocklist leaves)", kind="tags"),
     dict(category="security",key="child_network_open", value=[],                label="Programs that start with this machine's own network although you restrict where Nerva may connect (as the refusal names them: terminal:local-host, terminal:NAME for an SSH machine, mcp:NAME, hooks, code, lsp, oracle, second-brain, drive-sync, hermes; neither list applies to them; empty = none)", kind="tags"),
@@ -2217,6 +2219,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("security", "website_blocklist"):
             from .security.website_policy import configuration_problem
             err = configuration_problem(value)
+        if err is None and (cat, key) == ("security", "unattended_policy"):
+            from .kernel.unattended import policy_problem as unattended_problem
+            err = unattended_problem(value)
         if err is None and (cat, key) == ("mcp", "servers"):
             err = _mcp_servers_problem(value)
         if err is None and (cat, key) == ("context", "memory_trim"):

@@ -31,7 +31,7 @@ from .budget import BudgetDimension, BudgetLedger, BudgetLimits, LoopDetector
 from .flags import kernel_enabled
 from .metrics import KERNEL_METRICS
 from .unattended import QUEUE as _UNATTENDED_QUEUE
-from .unattended import unattended_door
+from .unattended import bound_door, is_check_only, unattended_door, with_policy
 
 # NOTE: autonomy.policy / autonomy.dry_run are imported lazily inside authorize()
 # — importing them at module top would pull the whole autonomy package (observer,
@@ -146,6 +146,7 @@ def authorize(action: Action,
               loop_detector: LoopDetector | None = None,
               now: float | None = None,
               approval_check: Callable[[Action], bool] | None = None,
+              unattended_policy: Callable[[], object] | None = None,
               _non_consuming: bool = False) -> Decision:
     """Mediate a privileged *action*. Composes the existing nucleus + policy + audit.
 
@@ -250,16 +251,19 @@ def authorize(action: Action,
     pdec = policy.decide({**(action.payload or {}), "kind": action.kind, "agent": action.agent})
     tier = int(pdec.tier)
     # 3a) Unattended origins (H676, ``kernel/unattended.py``) — nobody is there to answer
-    #     a request from the scheduler's doors. A ``deny`` door is refused before any card
-    #     exists; a ``queue`` door is never granted on the policy alone. A sealed receipt
-    #     (a recorded approval of that exact task) is decided below, unchanged.
-    door = unattended_door(action.origin)
-    if door is not None and door.disposition != _UNATTENDED_QUEUE:
-        decision = Decision(Verdict.DENY, reason=door.reason, tier=tier)
-    elif pdec.outcome in (ACT, NOTIFY) and door is not None:
+    #     a request from the scheduler's doors, or from one the turn came through. A name
+    #     that is no door is refused before any card exists; a scheduler door is never
+    #     granted on the policy alone (3c for the others). A sealed receipt (a recorded
+    #     approval of that exact task) is decided below, unchanged.
+    label_door, turn_door = unattended_door(action.origin), bound_door()
+    refused = next((found for found in (label_door, turn_door)
+                    if found is not None and found.disposition != _UNATTENDED_QUEUE), None)
+    if refused is not None:
+        decision = Decision(Verdict.DENY, reason=refused.reason, tier=tier)
+    elif pdec.outcome in (ACT, NOTIFY) and label_door is not None:
         card = preview_task({"kind": action.kind, "title": action.title,
                              "payload": action.payload, "risk_tier": tier})
-        decision = Decision(Verdict.QUEUE, reason=f"{door.reason}; {pdec.reason}",
+        decision = Decision(Verdict.QUEUE, reason=f"{label_door.reason}; {pdec.reason}",
                             tier=tier, card=card)
     elif pdec.outcome in (ACT, NOTIFY):
         decision = Decision(Verdict.GRANT, reason=pdec.reason, tier=tier)
@@ -387,6 +391,21 @@ def authorize(action: Action,
                              "payload": action.payload, "risk_tier": tier})
         decision = Decision(Verdict.QUEUE, reason=f"tainted-source escalation ({why}); {pdec.reason}",
                             tier=tier, card=card)
+
+    # 3c) The door the turn came through (H676). What the policy alone granted to an outside
+    #     caller waits for a person; then the owner's choice: what would wait is refused
+    #     instead at a door set to ``deny``. A check that never files a card is left alone.
+    if (decision.verdict is Verdict.GRANT and pdec.outcome in (ACT, NOTIFY)
+            and turn_door is not None and not turn_door.own_work):
+        card = preview_task({"kind": action.kind, "title": action.title,
+                             "payload": action.payload, "risk_tier": tier})
+        decision = Decision(Verdict.QUEUE, reason=f"{turn_door.reason}; {pdec.reason}", tier=tier, card=card)
+    if decision.verdict is Verdict.QUEUE and not is_check_only():
+        for found in (label_door, turn_door):
+            chosen = with_policy(found, unattended_policy)
+            if chosen is not None and chosen.disposition != _UNATTENDED_QUEUE:
+                decision = Decision(Verdict.DENY, reason=chosen.reason, tier=tier)
+                break
 
     # 4) Audit — always.
     if not _non_consuming:

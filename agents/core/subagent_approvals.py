@@ -57,7 +57,11 @@ def standing() -> dict[str, Any]:
     """Who and where the sub-agent in flight works for, as its continuation must find it.
     Only a turn at an operator surface keeps its principal. One that came in from outside
     continues as an outside turn nobody vouches for (a guest's); any other as the hub's own."""
-    from .action_origin import OPERATOR_TURN_CHANNELS, current_action_origin
+    from .action_origin import (
+        OPERATOR_TURN_CHANNELS,
+        current_action_origin,
+        current_unattended_door,
+    )
     from .autonomy.mode import current_room
     from .orchestrator import current_principal
     from .tool_profiles import SURFACE_INBOUND, classify_turn
@@ -69,6 +73,7 @@ def standing() -> dict[str, Any]:
         if who.channel in OPERATOR_TURN_CHANNELS else None,
         "inbound": classify_turn(who, current_action_origin()).surface == SURFACE_INBOUND,
         "room": current_room(),
+        "door": current_unattended_door(),
     }
 
 
@@ -78,6 +83,7 @@ def as_before(kept: Mapping[str, Any]) -> Iterator[None]:
     from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
     from .autonomy.mode import room_scope
     from .commands import Principal
+    from .kernel.unattended import through_door
     from .orchestrator import bind_turn_principal, reset_turn_principal
     from .security.taint import TAINTED_RECALL_ORIGIN
 
@@ -90,6 +96,7 @@ def as_before(kept: Mapping[str, Any]) -> Iterator[None]:
         stack.callback(reset_action_origin, bind_action_origin(
             INBOUND_ACTION_ORIGIN if kept.get("inbound") is not False else TAINTED_RECALL_ORIGIN))
         stack.enter_context(room_scope(kept.get("room")))
+        stack.enter_context(through_door(str(kept.get("door") or "")))     # H676: it still came that way
         yield
 
 

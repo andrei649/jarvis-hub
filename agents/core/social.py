@@ -364,9 +364,11 @@ class SocialBroker:
             task_id = self._enqueue(agent or self.agent, kind, title, payload=payload,
                                     risk_tier=_RISK_TIER, autonomy_level=autonomy_level,
                                     origin="generated")
-        except Exception:
+        except Exception as exc:
+            from .autonomy.queue import broker_refusal
+
             logger.warning("social enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed", "kind": kind}
+            return {"ok": False, **broker_refusal(exc), "kind": kind}
 
         self._record("social.request", f"{platform}.{action}", target=human)
         return {"ok": True, "queued": True, "task_id": task_id, "kind": kind,

@@ -62,6 +62,7 @@ from .action_origin import (
     origin_for_channel,
     reset_action_origin,
 )
+from .kernel.unattended import through_channel, through_door
 from .turn_approvals import bind_turn_approvals, reset_turn_approvals
 from .turn_outcome import (measure_turn_latency, record_turn_completion,
                            record_agent_observation, record_synthesis_observation,
@@ -1330,6 +1331,9 @@ class Orchestrator:
             # halt engaged after boot never reached the tick until restart.
             kill_switch=self.kill_switch,
         )
+        # H676: queue or refuse, per door nobody answers at; read again at every request.
+        from .kernel.binding import unattended_policy
+        self.autonomy.unattended_policy = unattended_policy(self)
         # H34.2: owner desk-presence. Default 'unknown' (fail-calm) until a host
         # daemon reports; when 'away', decision cards additionally escalate to the
         # governed channels (autonomy_coordinator.wire → AwayNotifier).
@@ -2791,6 +2795,7 @@ class Orchestrator:
             pending_scope.enter_context(turn_key.ensure(
                 channel, kwargs.get("client_id" if channel == "web" else "chat_id") or "default",
                 sender=kwargs.get("sender"), topic=kwargs.get("message_thread_id")))
+            pending_scope.enter_context(through_channel(channel))      # H676
             pending_scope.enter_context(own_message(
                 text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"
@@ -4475,7 +4480,9 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, receipt_scope(), session_runtime.turn_scope(channel) as choices:
+            # H676: a webhook, a visitor or an API client is a door nobody answers at.
+            with (compaction_scope(state), steer_scope, receipt_scope(), through_channel(channel),
+                  session_runtime.turn_scope(channel) as choices):
                 reply = await turn()
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
@@ -8473,7 +8480,8 @@ class Orchestrator:
         if agent and agent.has_heartbeat:
             if agent._heartbeat_config is None:
                 agent._heartbeat_config = self.heartbeat_scheduler._heartbeat_configs.get(agent_id, {})
-            return await agent.run_heartbeat(orchestrator=self)
+            with through_door("heartbeat"):      # H676: nobody is there to answer an approval
+                return await agent.run_heartbeat(orchestrator=self)
         return None
 
     def promote_bench_agent(self, bench_id: str) -> bool:

@@ -59,7 +59,7 @@ from . import project_context
 from .action_origin import INBOUND_ACTION_ORIGIN, current_action_origin
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.consent_registration import trusted_registration_key
-from .autonomy.queue import TaskNotSignable
+from .autonomy.queue import TaskNotSignable, UnattendedRefused
 from .capability_manifests import RISK_LEVELS, RollbackContract
 from .security.quarantine import (
     IRREVERSIBLE_DEFAULT,
@@ -1136,6 +1136,8 @@ class ToolRPCServer:
                     return refused(exc.reason)
                 except TaskNotSignable as exc:
                     return refused("request_cannot_be_signed", detail=str(exc))
+                except UnattendedRefused as exc:   # H676: the model reads why, and what to do instead
+                    return refused(UnattendedRefused.REASON, detail=str(exc))
                 except Exception:
                     logger.warning("tool-rpc bound intake failed", exc_info=True)
                     return refused("enqueue_failed")
@@ -1228,6 +1230,8 @@ class ToolRPCServer:
                         attempt.task_id = task_id
             except TaskNotSignable as exc:
                 return refused("request_cannot_be_signed", detail=str(exc))
+            except UnattendedRefused as exc:
+                return refused(UnattendedRefused.REASON, detail=str(exc))
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")

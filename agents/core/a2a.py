@@ -591,7 +591,8 @@ class A2ARegistry(JsonStore):
     # ── Inbound tasks (verified → pending; NEVER executed here) ───────────────
 
     def receive_task(self, peer_id: str, raw_body: Union[bytes, str], signature: str, *,
-                     timestamp: Optional[str] = None, nonce: Optional[str] = None) -> dict:
+                     timestamp: Optional[str] = None, nonce: Optional[str] = None,
+                     closed: bool = False) -> dict:
         """Accept a signed task from an allowlisted peer into the pending inbox.
 
         Fails closed: disabled service, unknown peer, or bad signature all raise.
@@ -602,6 +603,9 @@ class A2ARegistry(JsonStore):
         ``replayed`` before it can spend the peer's rate limit, turn cap or inbox room. A
         peer's own retry of the same task goes through ``Idempotency-Key``, which answers
         with the first receipt before this point.
+
+        *closed* (H676): the owner refuses what would wait for them from another agent
+        (``security.unattended_policy``), so an authenticated task is refused, not kept.
         """
         if not a2a_enabled():
             raise PermissionError("A2A is disabled (set JARVIS_A2A_ENABLED to enable)")
@@ -620,6 +624,8 @@ class A2ARegistry(JsonStore):
             if not nonce and sum(1 for row in seen if not row[2] and row[3:] == [peer_id]) >= MAX_SEEN:
                 raise A2ARefused("timestamp_required", 403)
         self._admit(peer_id)
+        if closed:
+            raise A2ARefused("unattended_origin_denied", 403)
         try:
             payload = json.loads(raw_body if isinstance(raw_body, str) else raw_body.decode("utf-8"))
         except (ValueError, TypeError, AttributeError, RecursionError) as exc:

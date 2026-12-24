@@ -86,6 +86,7 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
         # Deferred: the orchestrator may import this runner while composing its
         # coordinator, before these context variables are defined.
         from agents.core.autonomy_coordinator import _APPROVED_TASK
+        from agents.core.kernel.unattended import through_door
         from agents.core.orchestrator import (
             _active_session,
             _session_is_shared,
@@ -107,6 +108,7 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
             stack.enter_context(session_scope(session_id))
             stack.callback(reset_turn_principal, bind_turn_principal(Principal(channel="internal")))
             stack.callback(reset_action_origin, bind_action_origin("generated"))
+            stack.enter_context(through_door("board"))      # H676: nobody watches a board task run
             reset(_selection, None)
             reset(_reasoning, None)
             stack.enter_context(request_overrides_scope(None))

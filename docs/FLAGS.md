@@ -2570,6 +2570,49 @@ and get no limit from this setting. A value that cannot be read counts as `0`.
 A tool card whose asker stopped waiting because the hub restarted expires at once: there is
 nothing left to act on the answer.
 
+### `security.unattended_policy` (default `{}`) — H676
+
+What becomes of a request that needs approval when it came through a door where nobody can
+answer it. A JSON object: `{"webhook": "deny", "widget": "deny"}`. For each door:
+
+- `queue` (the default for every door): one card waits in the Decision Inbox. Nothing runs until
+  someone decides it, and a card with a time limit expires as a denial.
+- `deny`: the request is refused at once, no card is made, and the refusal leaves an audit row.
+  The model or the program that asked is told so.
+
+There is no third value: nothing here can approve a request.
+
+| Door | Who comes through it |
+|---|---|
+| `webhook` | a webhook delivery: its agent, its workflow, its pull-request review |
+| `widget` | a visitor of a website that embeds the chat widget |
+| `api-guest` | a client of the OpenAI-compatible API with a guest key |
+| `mcp-guest` | an MCP client without your own credential |
+| `room-peer` | a member of one of your rooms on another hub, and its request to join |
+| `a2a` | another agent (A2A); its task waits in the A2A inbox, not in the Decision Inbox |
+| `job-task`, `job-script`, `job-url-monitor` | a scheduled job's `task` action, script or watched address |
+| `api-owner`, `mcp-owner` | an API or MCP client that holds your own key |
+| `job-turn`, `heartbeat`, `loop`, `board` | your own scheduled prompts, heartbeats, `/loop` and board tasks |
+
+For the first seven rows the approval mode alone never approves a request, whatever it is set to.
+The last two rows are your own work: what your approval mode lets through without asking still runs,
+and `deny` refuses only what would have waited for you, also when a standing permission (a command
+rule or a timed permission for file edits) would have covered it.
+
+At most 50 undecided cards of one door wait at a time for `webhook`, `widget`, `api-guest`,
+`mcp-guest` and `room-peer`; the next request is refused until you answer some. Requests that arrive
+at the same moment can go slightly over. A2A keeps its own limits.
+
+A card you approved still runs after you set its door to `deny`. A stored value that cannot be read
+refuses at every door. A guest or a webhook is offered no approval-bound tool in the first place
+([H301](#h301--what-each-channel-is-offered)); this setting decides about what still asks: a
+workflow step, a plugin or a write-back. Telegram is no such door, because your decision cards
+arrive there: what someone else asks for in a Telegram chat waits as a card. Nerva's own watchers (the log scanner, learning) propose
+cards on their own account and are not covered.
+
+**Cost/benefit:** `deny` on a door that strangers can reach keeps them out of your inbox; it also
+means you never see what they asked for, except in the audit log.
+
 ### `autonomy.telegram_tool_cards`
 
 Default off. On, a waiting tool card is announced in the owner's Telegram chat, inside the

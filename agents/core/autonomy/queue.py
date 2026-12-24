@@ -283,6 +283,8 @@ def intake_refusal(exc: Exception) -> dict:
     ``detail``: the words a route or a card shows instead of a bare "not queued"."""
     if isinstance(exc, TaskNotSignable):
         return {"reason": "request_cannot_be_signed", "detail": str(exc)}
+    if isinstance(exc, UnattendedRefused):
+        return {"reason": UnattendedRefused.REASON, "detail": str(exc)}
     if isinstance(exc, TaskQueueError):
         return {"reason": "approval_queue_refused", "detail": str(exc)}
     return {"reason": "enqueue_failed"}
@@ -290,6 +292,19 @@ def intake_refusal(exc: Exception) -> dict:
 
 class TaskNotSignable(TaskQueueError):
     """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
+
+
+class UnattendedRefused(TaskQueueError):
+    """H676: the request came through a door nobody answers at, and that door refuses instead
+    of queueing (``kernel/unattended.py``). Raised before anything is stored."""
+
+    REASON = "unattended_origin_denied"
+
+
+def broker_refusal(exc: Exception) -> dict:
+    """What a broker answers when its card was not queued: ``enqueue_failed``, or the door's
+    own refusal with its reason (H676)."""
+    return intake_refusal(exc) if isinstance(exc, UnattendedRefused) else {"reason": "enqueue_failed"}
 
 
 class EditHoldsMask(TaskQueueError):
@@ -1429,6 +1444,8 @@ class TaskQueue:
                      "global": str(context["global"]), "by_mode": context["by_mode"] is True}
             if context.get("recalled") is True:
                 clean["recalled"] = True
+            if isinstance(context.get("door"), str) and context["door"]:
+                clean["door"] = context["door"][:32]      # H676: the unattended door it came through
             delegated = context.get("delegated")
             if isinstance(delegated, dict):
                 # H400 review (M2): a sub-agent asked. Bounded strings only.
@@ -1458,6 +1475,15 @@ class TaskQueue:
             return sum(1 for row in found if row.get("recalled") is True and row.get("mode") == "off")
         except Exception:
             return 0
+
+    def waiting_from_door(self, door: str) -> int:
+        """H676 — how many undecided cards came through the unattended door *door*."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.context FROM task_ask_context c JOIN tasks t ON t.id = c.task_id "
+                "WHERE t.status IN ('blocked', 'proposed', 'deferred') AND instr(c.context, ?) > 0",
+                (json.dumps({"door": door})[1:-1],)).fetchall()
+        return sum(1 for row in rows if json.loads(row[0]).get("door") == door)
 
     def ask_context(self, task_id: int) -> dict | None:
         """The context :meth:`record_ask_context` stored for *task_id*, or None."""

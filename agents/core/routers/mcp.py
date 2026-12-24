@@ -2161,8 +2161,10 @@ async def mcp_server_rpc(message: dict, request: Request):
         return nocache_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
             "code": UNSUPPORTED_PROTOCOL_VERSION, "message": "Unsupported protocol version",
             "data": {"supported": list(HANDSHAKE_VERSIONS), "requested": version[:64]}}}, status_code=400)
+    from agents.core.kernel.unattended import through_door
     from agents.core.mcp.inbox_tools import transport_owner
-    with transport_owner(owner):
+    # H676: a program is on the line, not a person who could answer an approval card.
+    with transport_owner(owner), through_door("mcp-owner" if owner else "mcp-guest"):
         response = await w._build_mcp_server().handle(message, identity=identity)
     # JSON-RPC notifications produce no response body.
     return nocache_json(response) if response is not None else Response(status_code=202)

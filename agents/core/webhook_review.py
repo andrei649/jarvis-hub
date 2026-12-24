@@ -341,6 +341,7 @@ async def review(orch: Any, hook: dict, pull: PullRequest) -> str:
     :class:`ReviewFailed` when no review came out."""
     from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
     from .channels.outbound_safety import is_silence
+    from .kernel.unattended import through_door
     from .security.taint import TaintedStr
 
     agent = str(hook.get("target") or "")
@@ -349,6 +350,7 @@ async def review(orch: Any, hook: dict, pull: PullRequest) -> str:
     children = getattr(orch, "subagents", None)
     if children is None:
         raise ReviewFailed("sub-agents are not available on this hub", 503)
+    _draft_would_be_refused(orch, agent)
     try:
         diff, whole = await fetch_diff(orch, pull)
     except DiffUnavailable as exc:
@@ -360,8 +362,9 @@ async def review(orch: Any, hook: dict, pull: PullRequest) -> str:
     origin = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
         # read_only with no folder: the child is offered no tool at all.
-        out = await children.spawn(task, agent=agent, parent="webhook", read_only=True, kind="review",
-                                   outside=True)
+        with through_door("webhook"):
+            out = await children.spawn(task, agent=agent, parent="webhook", read_only=True, kind="review",
+                                       outside=True)
     finally:
         reset_action_origin(origin)
     if not out.get("ok"):
@@ -377,20 +380,38 @@ async def review(orch: Any, hook: dict, pull: PullRequest) -> str:
     return review_text(reply, whole)
 
 
+def _draft_would_be_refused(orch: Any, agent: str) -> None:
+    """H676: with webhooks set to refuse what would wait for the owner, no draft can be made,
+    so no review runs and the sender hears why."""
+    from .autonomy.queue import UnattendedRefused
+    from .kernel.unattended import through_door
+
+    ask = getattr(getattr(orch, "autonomy", None), "refuse_at_closed_door", None)
+    if not callable(ask):
+        return
+    try:
+        with through_door("webhook"):
+            ask(agent, f"writeback.github.{ACTION}")
+    except UnattendedRefused as exc:
+        raise ReviewFailed(str(exc), 503) from None
+
+
 def draft(orch: Any, hook_id: str, pull: PullRequest, text: str, agent: str) -> int:
     """Queue *text* as a card the owner decides on, and answer its task id. The request is
     made as an inbound action, which no policy, autonomy level or approval mode may run
     without that decision."""
     from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+    from .kernel.unattended import through_door
 
     broker = getattr(orch, "writeback", None)
     if broker is None:
         raise ReviewFailed("governed write-back is not available on this hub", 503)
     origin = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        out = broker.request("github", ACTION, {"repo": pull.repo, "pull": pull.number,
-                                                "commit": pull.head, "body": text},
-                             agent=agent, source=f"webhook:{hook_id}")
+        with through_door("webhook"):      # H676
+            out = broker.request("github", ACTION, {"repo": pull.repo, "pull": pull.number,
+                                                    "commit": pull.head, "body": text},
+                                 agent=agent, source=f"webhook:{hook_id}")
     finally:
         reset_action_origin(origin)
     if not out.get("ok") or not out.get("queued"):

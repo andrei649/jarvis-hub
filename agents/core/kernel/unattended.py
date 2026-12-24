@@ -1,23 +1,28 @@
 """Unattended origins (H676) — what a request becomes when nobody is there to answer it.
 
-The scheduler files requests at whatever hour a job is due, with no operator present.
-Each of its doors binds an origin label of its own, and this module is the one
-definition of what a request from each door becomes:
+A webhook, a website visitor, an API client or the scheduler can ask for something that needs
+a permission at an hour when no operator is present. This module is the one definition of
+what a request from each such door becomes:
 
-* ``queue`` — one blocked card in the Decision Inbox. The risk policy, the autonomy
-  mode, a worker tick and the level the producer asked for never approve it. A decision
-  moves it: the owner's, or that of a standing policy the owner enabled beforehand. One
-  such policy decides with nobody present: with Smart approvals on
-  (``JARVIS_SMART_APPROVALS``), the approval judge can approve a scheduled script's run
-  while no one is there. A job's ``task`` action carries an untrusted label, so the judge
-  can deny a terminal command from that door and never approve one.
-* ``deny`` — refused where it is made, with an audit row. Nothing is queued and nothing
-  runs. The governed intake reads the label wherever the request carries it, passed by
-  its caller or bound on the context, so a bound untrusted origin (``inbound``) never
-  turns it into a card.
+* ``queue`` — one blocked card in the Decision Inbox. A decision moves it: the owner's, or
+  that of a standing policy the owner enabled beforehand. One such policy decides with nobody
+  present: with Smart approvals on (``JARVIS_SMART_APPROVALS``), the approval judge can
+  approve a scheduled script's run, or a command the owner's own work asked for, while no one
+  is there. It never approves a request with an untrusted label, which every outside door and
+  a job's ``task`` action carry.
+* ``deny`` — refused where it is made, with an audit row. Nothing is queued and nothing runs,
+  and the refusal says what to change (:data:`SETTING`).
 
-Neither disposition is granted by the policy alone. A card no one decides waits in the
-inbox, and a card with a deadline expires as a denial (H487).
+Neither is a permission. A card no one decides waits in the inbox, and a card with a deadline
+expires as a denial (H487). The owner chooses per door with ``security.unattended_policy``
+(``{"webhook": "deny"}``); a door that is not named there keeps ``queue``. A stored value
+that cannot be read refuses at every door.
+
+Two ways to know the door
+-------------------------
+
+**The scheduler's labels.** The scheduler files requests itself and names its door in the
+origin label (:data:`UNATTENDED_DOORS`):
 
 =====================================  =====================================  =======
 Door                                   Origin label                           Becomes
@@ -28,29 +33,61 @@ a URL monitor's request (one per hop)  ``job-script:<job>:<run>:hop:<hop>``   qu
 any other label with those prefixes    (names no door the scheduler has)      deny
 =====================================  =====================================  =======
 
-Both front doors read this table: the Action Kernel (``kernel.authorize``) and the
-governed intake (``AutonomyWorker.govern_enqueue`` and ``submit``), so it holds with the
-Action Kernel flag off, its default. It only tightens. An approval already recorded for
-that exact task (a sealed receipt: the owner's, or the Smart-approvals judge's) is
-untouched, and a label that is not in the table is decided exactly as before.
+**The door bound on the turn.** Everything else is a model turn or a call that a door
+started, and the plain origin cannot tell those apart (the owner's own Telegram is
+``inbound`` too). The entry point binds its name with :func:`through_door`
+(:data:`TURN_DOORS`):
 
-Not in this table: the model turns these doors start. Tool profiles govern them. A
-scheduled job's turn is offered no approval-bound tool unless the owner turns on
-``llm.internal_actuation``, and then each such call becomes a queued card. A
-script-wake turn and a webhook delivery are inbound turns with no principal: they are
-never offered one. Webhook, API and room doors bind the plain ``inbound`` label, which
-an owner chatting from Telegram binds too, so they cannot be told apart here.
+* *Outside callers*: ``webhook``, ``api-guest``, ``widget``, ``room-peer``, ``a2a``, ``mcp-guest``.
+  Like the scheduler's labels they are held: the risk policy, the autonomy mode, a worker
+  tick and the level the producer asked for never approve such a request. At most
+  :data:`MAX_WAITING` cards of one of these doors wait at once; past that a request is
+  refused, so a stranger cannot fill the inbox.
+* *The owner's own work with nobody watching* (``own_work``): ``mcp-owner``, ``api-owner``,
+  ``job-turn``, ``heartbeat``, ``loop``, ``board``. What the owner's own policy lets through without asking
+  still goes through; only a request that would wait for an answer is queued or refused.
+
+A door name that is not in the table is refused.
+
+Both front doors read this module: the Action Kernel (``kernel.authorize``) and the governed
+intake (``AutonomyWorker.govern_enqueue`` and ``submit``), so it holds with the Action Kernel
+flag off, its default. It only tightens. An approval already recorded for that exact task (a
+sealed receipt: the owner's, or the Smart-approvals judge's) is untouched, and an approved
+task runs outside the door that asked for it.
+
+Which tools a turn is *offered* is a separate, earlier gate (tool profiles): a guest's turn
+and an internal turn are offered no approval-bound tool unless the owner opened that.
+A chat channel (Telegram) is no unattended door: the owner's decision cards arrive there.
+The hub's own watchers (log scanner, learning, transcript watcher) propose cards on their own
+account; they answer no caller and are not in this table.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 
-__all__ = ["QUEUE", "DENY", "UnattendedDoor", "UNATTENDED_DOORS", "unattended_door"]
+from ..action_origin import (
+    bind_unattended_door,
+    current_unattended_door,
+    reset_unattended_door,
+)
+
+__all__ = ["CHANNEL_DOORS", "DENY", "FULL", "MAX_WAITING", "QUEUE", "SETTING", "TURN_DOORS", "UNATTENDED_DOORS",
+           "UnattendedDoor", "bound_door", "check_only", "door_title", "is_check_only", "named_door",
+           "policy_problem", "through_channel", "through_door", "unattended_door", "with_policy"]
 
 QUEUE = "queue"
 DENY = "deny"
+
+#: The owner's choice per door, ``{door name: "queue" | "deny"}``.
+SETTING = "security.unattended_policy"
+
+#: How many undecided cards one outside door may have in the inbox before it is refused.
+MAX_WAITING = 50
 
 #: Label prefixes only the scheduler binds. A label that starts with one of them and
 #: does not match a door below exactly is refused: it names no door the scheduler has.
@@ -64,11 +101,16 @@ class UnattendedDoor:
     name: str
     description: str
     disposition: str
+    #: The owner's own work: what the policy grants without asking stands.
+    own_work: bool = False
+    #: Why the disposition is not the table's own ("" when it is).
+    why: str = ""
 
     @property
     def reason(self) -> str:
         """What the audit row and the approval card say about this door."""
-        return f"unattended origin ({self.description}) → {self.disposition}"
+        because = f", {self.why}" if self.why else ""
+        return f"unattended origin ({self.description}) → {self.disposition}{because}"
 
 
 #: Each door with the exact shape of the label it binds (``fullmatch``), most specific
@@ -82,15 +124,41 @@ UNATTENDED_DOORS: tuple[tuple[re.Pattern[str], UnattendedDoor], ...] = (
      UnattendedDoor("job-script", "a scheduled script's run", QUEUE)),
 )
 
+#: The doors an entry point binds by name (:func:`through_door`).
+TURN_DOORS: dict[str, UnattendedDoor] = {door.name: door for door in (
+    UnattendedDoor("webhook", "a webhook delivery", QUEUE),
+    UnattendedDoor("api-guest", "an API client with a guest key", QUEUE),
+    UnattendedDoor("widget", "a website visitor", QUEUE),
+    UnattendedDoor("room-peer", "a remote room member", QUEUE),
+    UnattendedDoor("a2a", "another agent (A2A)", QUEUE),
+    UnattendedDoor("mcp-guest", "an MCP client that is not yours", QUEUE),
+    UnattendedDoor("mcp-owner", "an MCP client with your credential", QUEUE, own_work=True),
+    UnattendedDoor("api-owner", "an API client with your key", QUEUE, own_work=True),
+    UnattendedDoor("job-turn", "a scheduled job", QUEUE, own_work=True),
+    UnattendedDoor("heartbeat", "a heartbeat", QUEUE, own_work=True),
+    UnattendedDoor("loop", "a repeating chat loop", QUEUE, own_work=True),
+    UnattendedDoor("board", "a board task", QUEUE, own_work=True),
+)}
+
+#: The door a turn's channel names, for an entry point that only passes its channel on.
+CHANNEL_DOORS = {"webhook": "webhook", "widget": "widget", "openai_api": "api-guest", "mcp": "mcp-guest",
+                 "room_peer": "room-peer", "a2a": "a2a", "job": "job-turn"}
+
 _UNKNOWN_SCHEDULER_LABEL = UnattendedDoor(
     "unknown", "a scheduler label that names no scheduler door", DENY,
 )
+_UNKNOWN_DOOR = UnattendedDoor("unknown", "a door that is not in the table", DENY)
+
+#: How a refusal for a full door ends (:data:`MAX_WAITING`).
+FULL = f"because {MAX_WAITING} of its requests already wait for an answer"
+_CHOSEN = f"as {SETTING} says"
+_UNREADABLE = f"because {SETTING} cannot be read"
 
 
 def unattended_door(origin: object) -> UnattendedDoor | None:
-    """The door *origin* names, or ``None`` when it names no unattended door.
+    """The scheduler door *origin* names, or ``None`` when it names none.
 
-    ``None`` means this table has nothing to say, and the ordinary gates decide as
+    ``None`` means the label has nothing to say, and the ordinary gates decide as
     before. A label carrying a scheduler prefix in any letter case, with surrounding
     whitespace, or in a shape no door binds, is the deny door: it fails closed.
     """
@@ -105,3 +173,110 @@ def unattended_door(origin: object) -> UnattendedDoor | None:
         if pattern.fullmatch(label):
             return door
     return _UNKNOWN_SCHEDULER_LABEL
+
+
+# ── the door bound on the turn ───────────────────────────────────────────────
+
+def named_door(name: str) -> UnattendedDoor | None:
+    """The turn door called *name*; ``None`` for no name, the deny door for an unknown one."""
+    return TURN_DOORS.get(name, _UNKNOWN_DOOR) if name else None
+
+
+def bound_door() -> UnattendedDoor | None:
+    """The door the current turn or call came through, or ``None``: an operator is there."""
+    return named_door(current_unattended_door())
+
+
+@contextmanager
+def through_door(name: str) -> Iterator[None]:
+    """Run the block as coming through the door *name*.
+
+    An outside door stays over whatever it starts, so a webhook's workflow step is still the
+    webhook's. ``""`` takes the door off, for work a decision has already released.
+    """
+    outer = bound_door()
+    if name and outer is not None and not outer.own_work:
+        yield
+        return
+    token = bind_unattended_door(name)
+    try:
+        yield
+    finally:
+        reset_unattended_door(token)
+
+
+@contextmanager
+def through_channel(channel: str | None) -> Iterator[None]:
+    """:func:`through_door` for the door *channel* names, for a turn whose entry point bound
+    none. A door the entry point bound says more (whose key it was), so it stays."""
+    name = CHANNEL_DOORS.get(str(channel or "").strip().lower())
+    if name is None or bound_door() is not None:
+        yield
+        return
+    with through_door(name):
+        yield
+
+
+def door_title(title: str, door: UnattendedDoor | None, limit: int = 512) -> str:
+    """*title* as the card shows it: which door asked, for a door a turn bound (a room
+    member's card names the member already). A title with no room left for it is not cut.
+    Applying it twice changes nothing."""
+    if door is None or door.name not in TURN_DOORS or door.name == "room-peer":
+        return title
+    suffix = f" — asked by {door.description}"
+    return title if title.endswith(suffix) or len(title) + len(suffix) > limit else title + suffix
+
+
+# ── the owner's choice ───────────────────────────────────────────────────────
+
+def policy_problem(value: object) -> str | None:
+    """Why *value* is no valid :data:`SETTING`, or ``None``."""
+    names = [door.name for _pattern, door in UNATTENDED_DOORS] + list(TURN_DOORS)
+    if not isinstance(value, Mapping):
+        return 'unattended_policy: expected JSON {"door": "queue" or "deny"}'
+    unknown = [str(name)[:40] for name in value if name not in names]
+    if unknown:
+        return f"unattended_policy: {', '.join(unknown[:3])} is no door; the doors are {', '.join(names)}"
+    odd = [name for name, choice in value.items() if choice not in (QUEUE, DENY)]
+    if odd:
+        return (f'unattended_policy: {odd[0]} must be "queue" (wait for you) or "deny" (refuse); '
+                "nothing here can approve a request")
+    return None
+
+
+def with_policy(door: UnattendedDoor | None, source: Callable[[], object] | None) -> UnattendedDoor | None:
+    """*door* with the owner's choice applied. *source* reads the stored setting (``None``
+    when there is none). A value that cannot be read or is malformed refuses."""
+    if door is None or door.disposition != QUEUE or source is None:
+        return door
+    try:
+        stored = source()
+    except Exception:  # noqa: BLE001 — an unreadable policy refuses, it never queues by guess
+        return replace(door, disposition=DENY, why=_UNREADABLE)
+    if stored is None:
+        return door
+    if policy_problem(stored) is not None:
+        return replace(door, disposition=DENY, why=_UNREADABLE)
+    return replace(door, disposition=DENY, why=_CHOSEN) if stored.get(door.name) == DENY else door
+
+
+# ── checks that never file a card ────────────────────────────────────────────
+
+_check_only: ContextVar[bool] = ContextVar("jarvis_kernel_check_only", default=False)
+
+
+@contextmanager
+def check_only() -> Iterator[None]:
+    """Ask the kernel about something that would never become a card (a page a tool reads, or a
+    task that was approved already): its caller lets a ``queue`` verdict pass or refuses it
+    itself, so there is no request for the owner's ``deny`` to refuse. Every other gate holds
+    as usual, and the governed intake is not affected."""
+    token = _check_only.set(True)
+    try:
+        yield
+    finally:
+        _check_only.reset(token)
+
+
+def is_check_only() -> bool:
+    return _check_only.get()

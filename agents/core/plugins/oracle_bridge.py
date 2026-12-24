@@ -461,9 +461,11 @@ class OracleBridgePlugin:
                         origin="external",
                     )
                     out["task_id"] = task_id
-                except Exception:
+                except Exception as exc:
+                    from ..autonomy.queue import broker_refusal
+
                     logger.warning("repo-sync enqueue failed", exc_info=True)
-                    out["reason"] = "enqueue_failed"
+                    out.update(broker_refusal(exc))
             return out
         return None
 

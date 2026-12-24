@@ -161,6 +161,13 @@ def _desktop_driver_actions() -> tuple[str, frozenset]:
     return seen[1], seen[2]
 
 
+def _refuse_at_closed_door(worker, actor: str, kind: str) -> None:
+    """H676: at a door the owner set to refuse, say so before the Action Kernel's shorter no."""
+    refuse = getattr(worker, 'refuse_at_closed_door', None)
+    if callable(refuse):
+        refuse(actor, kind)
+
+
 def _desktop_run_overrides() -> dict:
     """H296 — desktop_run names the step actions both its validator (the table
     ``validate_desktop_run_args`` checks) and this host's driver accept, or says why
@@ -1534,6 +1541,7 @@ class AutonomyCoordinator:
             title = delegated_title("Tool 'terminal_run' via RPC")
             payload = {'tool': 'terminal_run', 'target': 'terminal_run', 'args': dict(args),
                        **child_adapter.payload(child)}
+            _refuse_at_closed_door(worker, actor, 'toolrpc.terminal_run')
             # Production worker intake owns the bridge and creates one exact
             # typed Action; do not leave a broad tool.rpc decision for that CAS.
             if action_kernel is not None and kernel_enabled():
@@ -1835,6 +1843,7 @@ class AutonomyCoordinator:
             title = delegated_title(title)
             payload = {'tool': name, 'target': name, 'args': dict(args),
                        **dict(labels or {}), **child_adapter.payload(child)}
+            _refuse_at_closed_door(worker, actor, 'toolrpc.' + name)
             if action_kernel is not None and kernel_enabled():
                 decision = action_kernel(Action(kind='toolrpc.' + name, agent=actor,
                                                 title=title, payload=payload))

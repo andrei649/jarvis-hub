@@ -40,6 +40,15 @@ def _reachable(request: Request) -> bool:
     return a2a_listener.answers_on_the_hub(origin_host(request), arrived_at, _get_a2a_registry)
 
 
+def _door_closed() -> bool:
+    """H676: whether the owner refuses what would wait for them from another agent."""
+    from agents.core.app_state import get_orch
+    from agents.core.kernel.binding import unattended_policy
+    from agents.core.kernel.unattended import DENY, named_door, with_policy
+
+    return with_policy(named_door("a2a"), unattended_policy(get_orch())).disposition == DENY
+
+
 async def _peers_changed() -> None:
     from agents.core import a2a_listener
 
@@ -172,7 +181,8 @@ async def a2a_receive_task(request: Request):
         if started.replay is not None:
             return idempotency.replayed(started.replay.ref or {})
     try:
-        receipt = registry.receive_task(peer_id, raw, signature, timestamp=stamp, nonce=nonce)
+        receipt = registry.receive_task(peer_id, raw, signature, timestamp=stamp, nonce=nonce,
+                                        closed=_door_closed())
     except PermissionError as exc:
         if started.claim is not None:
             started.claim.release()

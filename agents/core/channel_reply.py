@@ -374,9 +374,11 @@ class ChannelReplyBroker:
                 autonomy_level=autonomy_level,
                 origin=origin,
             )
-        except Exception:
+        except Exception as exc:
+            from .autonomy.queue import broker_refusal
+
             logger.warning("channel reply enqueue failed", exc_info=True)
-            return {"ok": False, "reason": "enqueue_failed", "kind": CHANNEL_REPLY_TASK_KIND}
+            return {"ok": False, **broker_refusal(exc), "kind": CHANNEL_REPLY_TASK_KIND}
         self._record("channel_reply.request", thread["channel"], thread_id=thread_id)
         return {"ok": True, "queued": True, "task_id": task_id,
                 "kind": CHANNEL_REPLY_TASK_KIND, "title": title, "preview": preview}

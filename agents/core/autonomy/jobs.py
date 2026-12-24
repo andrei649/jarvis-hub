@@ -2890,6 +2890,7 @@ class JobRunner:
         if not callable(detailed) and not callable(process):
             raise RuntimeError("no model path is available for ask jobs")
         from ..job_toolsets import toolset_scope
+        from ..kernel.unattended import through_door
         from ..llm.howard_model import refresh_for
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
@@ -2902,7 +2903,7 @@ class JobRunner:
         # authorized as tainted; what this turn reads decides how its own reply is kept.
         with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
-              loaded_source_taint(foreign), turn_reads_scope() as reads,
+              loaded_source_taint(foreign), turn_reads_scope() as reads, through_door("job-turn"),
               owner_search_scope(str(job.action.get("prompt") or ""),
                                  today=datetime.fromtimestamp(self._now(), self.scheduler_timezone()))):
             if selection is not None:

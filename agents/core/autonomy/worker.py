@@ -56,6 +56,7 @@ from .queue import (
     TaskQueue,
     TaskQueueError,
     TaskStatus,
+    UnattendedRefused,
 )
 
 logger = logging.getLogger("jarvis.autonomy.worker")
@@ -782,6 +783,8 @@ class InterruptBudget:
 class AutonomyWorker:
     #: H065 — seconds a new ASK waits for the owner before it expires, or None: no limit.
     approval_expiry: Optional[Callable[[], float | None]] = None
+    #: H676 — reads the owner's choice per unattended door (``kernel/unattended.py``).
+    unattended_policy: Optional[Callable[[], object]] = None
 
     def __init__(
         self,
@@ -1290,27 +1293,68 @@ class AutonomyWorker:
         return explicit or "generated"
 
     def _unattended_intake(self, origin: str, *, claimed: object = None, agent: str, kind: str):
-        """H676 — the door this request comes through (``kernel/unattended.py``), or ``None``.
+        """H676 — the door this request comes through (``kernel/unattended.py``) with the
+        owner's choice for it, or ``None``.
 
         Every label the request carries is read: *origin*, the one it is filed under; the
-        label its caller passed (*claimed*); and the origin bound on the context. A bound
-        or passed untrusted origin (``inbound``) can take the filing's place for taint
-        marking, but it never hides a label that names no door: a ``deny`` door in any of
-        them is refused here, before anything is persisted, with an audit row. The caller
-        forces every other door to ``ask``, so the policy alone never approves it.
+        label its caller passed (*claimed*); and the origin bound on the context. Then the
+        door bound on the turn. A bound or passed untrusted origin (``inbound``) can take the
+        filing's place for taint marking, but it never hides a label that names no door: a
+        ``deny`` in any of them is refused here, before anything is persisted, with an audit
+        row. The caller forces every held door to ``ask``, so the policy alone never approves
+        it; the owner's own work is refused only once it is known to need an answer
+        (:meth:`_refuse_unanswerable`).
         """
-        from ..kernel.unattended import QUEUE, unattended_door
+        from ..kernel.unattended import (
+            DENY,
+            FULL,
+            MAX_WAITING,
+            QUEUE,
+            TURN_DOORS,
+            bound_door,
+            unattended_door,
+            with_policy,
+        )
 
         try:
             bound = current_action_origin()
         except Exception:
             bound = None
-        doors = [(label, door) for label in (origin, claimed, bound)
-                 if (door := unattended_door(label)) is not None]
-        refused = next(((label, door) for label, door in doors if door.disposition != QUEUE), None)
-        if refused is None:
-            return doors[0][1] if doors else None
-        label, door = refused
+        doors = [(label, with_policy(door, self.unattended_policy)) for label, door in (
+            *((label, unattended_door(label)) for label in (origin, claimed, bound)),
+            (bound, bound_door())) if door is not None]
+        for label, door in doors:
+            if door.disposition != QUEUE and not door.own_work:
+                self._refuse_unattended(door, label, origin, agent=agent, kind=kind)
+        for label, door in doors:
+            if door.name in TURN_DOORS and not door.own_work and self._waiting_from(door.name) >= MAX_WAITING:
+                self._refuse_unattended(replace(door, disposition=DENY, why=FULL), label, origin,
+                                        agent=agent, kind=kind)
+        return next((door for _label, door in doors if not door.own_work), doors[0][1] if doors else None)
+
+    def _waiting_from(self, door: str) -> int:
+        waiting = getattr(self.queue, "waiting_from_door", None)
+        return waiting(door) if callable(waiting) else 0
+
+    def _refuse_unanswerable(self, door, effective: str, origin: str, *, agent: str, kind: str) -> None:
+        """H676: refuse what would wait for an answer (*effective* is ``ask``) at a door the
+        owner set to ``deny``. Before anything is persisted."""
+        from ..kernel.unattended import QUEUE
+
+        if effective == ASK and door is not None and door.disposition != QUEUE:
+            self._refuse_unattended(door, origin, origin, agent=agent, kind=kind)
+
+    def refuse_at_closed_door(self, agent: str, kind: str) -> None:
+        """H676: raise the refusal a request of *kind* would get at the door the current turn
+        came through, when the owner set that door to ``deny``; else nothing. For a caller that
+        would otherwise do work first, or hear only that the kernel refused."""
+        from ..kernel.unattended import bound_door, with_policy
+
+        origin = current_action_origin()
+        self._refuse_unanswerable(with_policy(bound_door(), self.unattended_policy), ASK, origin,
+                                  agent=agent, kind=kind)
+
+    def _refuse_unattended(self, door, label, origin: str, *, agent: str, kind: str) -> None:
         if self.audit:
             try:
                 self.audit.log("autonomy.unattended.refused", {
@@ -1319,7 +1363,8 @@ class AutonomyWorker:
                 })
             except Exception:
                 logger.warning("Autonomy audit log failed for an unattended refusal", exc_info=True)
-        raise TaskQueueError(f"{door.reason}: refused, nothing was queued")
+        raise UnattendedRefused(f"{door.reason}: refused, nothing was queued. "
+                                "Go on without this action, or find a way that needs no approval.")
 
     def _mark_payload_for_origin(self, payload: dict | None, origin: str) -> tuple[dict, bool]:
         # This legacy caller-controlled marker has no authority and must never
@@ -1432,8 +1477,14 @@ class AutonomyWorker:
             return title, None
         return (delegated_title(title), delegated) if delegated else (title, None)   # the action first
 
+    @staticmethod
+    def _door_title(title: str, door) -> str:
+        from ..kernel.unattended import door_title
+
+        return door_title(title, door)
+
     def _record_ask_context(self, task: Task, decision=None, *, recalled: bool = False,
-                            delegated: Optional[dict] = None) -> None:
+                            delegated: Optional[dict] = None, door=None) -> None:
         """H484 — remember, for the approval card, the mode this task was held under and
         whether the mode itself (not its risk tier or a floor) is why it asks."""
         try:
@@ -1450,11 +1501,15 @@ class AutonomyWorker:
                 and str(getattr(decision, "reason", "")).startswith(MODE_REASON))
             context = {"mode": mode, "source": source, "global": overall, "by_mode": by_mode,
                        "recalled": recalled}
+            if door is not None:
+                context["door"] = door.name
             if delegated:
                 context["delegated"] = delegated
             elif recalled:
                 kept = getattr(self.queue, "ask_context", None)
                 earlier = kept(task.id) if callable(kept) else None
+                if isinstance(earlier, dict) and earlier.get("door"):
+                    context["door"] = earlier["door"]
                 if isinstance(earlier, dict) and isinstance(earlier.get("delegated"), dict):
                     context["delegated"] = earlier["delegated"]   # a recall keeps who asked
             record(task.id, context)
@@ -1691,6 +1746,7 @@ class AutonomyWorker:
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         asked_title = title
         title, delegated = self._delegated_title(title)
+        title = self._door_title(title, unattended)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
         classification = self.queue.classify_mediation(kind)
@@ -1723,7 +1779,8 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._strictest_level(autonomy_level, decision.outcome)
-        if must_ask or unattended is not None:   # H676: never approved on the policy alone
+        held = unattended is not None and not unattended.own_work
+        if must_ask or held:   # H676: never approved on the policy alone
             effective = ASK
         effective = self._force_ask_for_taint(effective, tainted)
         if mediated:
@@ -1735,6 +1792,7 @@ class AutonomyWorker:
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
         deadline = self._ask_deadline(effective)
         if mediated:
             task_id = self._classified_mediated_enqueue(
@@ -1775,8 +1833,8 @@ class AutonomyWorker:
             decision="needs-approval",
             expected_status=TaskStatus.PROPOSED,
         )
-        self._record_ask_context(task, decision, delegated=delegated)
-        if (unattended is None and not tainted and not must_ask and not delegated
+        self._record_ask_context(task, decision, delegated=delegated, door=unattended)
+        if (not held and not tainted and not must_ask and not delegated
                 and (self._allowed_by_chat_edits(task) or self._allowed_by_command_rule(task))):
             return task_id
         # Metadata cannot turn a successfully persisted ask into enqueue_failed.
@@ -1921,6 +1979,7 @@ class AutonomyWorker:
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         asked_title = title
         title, delegated = self._delegated_title(title)
+        title = self._door_title(title, unattended)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
         classification = self.queue.classify_mediation(kind)
@@ -1958,7 +2017,8 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._force_ask_for_taint(decision.outcome, tainted)
-        if must_ask or unattended is not None:   # H676: never approved on the policy alone
+        held = unattended is not None and not unattended.own_work
+        if must_ask or held:   # H676: never approved on the policy alone
             effective = ASK
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
@@ -1969,6 +2029,7 @@ class AutonomyWorker:
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
         deadline = self._ask_deadline(effective, approval_deadline_at)
         if mediated:
             task_id = self._classified_mediated_enqueue(
@@ -2011,7 +2072,7 @@ class AutonomyWorker:
             decided_by="policy",
             decision="needs-approval",
         )
-        self._record_ask_context(task, decision, delegated=delegated)
+        self._record_ask_context(task, decision, delegated=delegated, door=unattended)
         if grouping_context is not None and type(self.policy) is AutonomyPolicy:
             policy = {key: getattr(self.policy, key) for key in (
                 'mode', 'agent_modes', 'cap_per_action', 'daily_ceiling',
@@ -2861,12 +2922,17 @@ class AutonomyWorker:
         if self.executor is None:
             # No executor wired → no-op success so the loop is observable.
             return {"status": "noop", "note": "no executor configured"}
-        if self.queue.mediation_mode == "off":
-            return await self.executor(task)
-        dispatch_task = TaskQueue.detach_execution_task(task)
-        if dispatch_task is None:
-            raise TaskQueueError("could not snapshot execution task")
-        return await self.executor(dispatch_task)
+        from ..kernel.unattended import check_only, through_door
+
+        # H676: a decision released this task, so it runs outside the door that asked for it,
+        # and the kernel's checks on the way are of that approved action, not a new request.
+        with through_door(""), check_only():
+            if self.queue.mediation_mode == "off":
+                return await self.executor(task)
+            dispatch_task = TaskQueue.detach_execution_task(task)
+            if dispatch_task is None:
+                raise TaskQueueError("could not snapshot execution task")
+            return await self.executor(dispatch_task)
 
     def _settle_spend(self, task: Task) -> None:
         amount = task.payload.get("amount") if task.payload else None
