@@ -181,6 +181,22 @@ seconds (deleting many files one by one) opens it. A request over the signed-car
 as for every mediated kind: a card accepted later than that is quarantined, nothing runs,
 and the request has to be made again.
 
+A desktop plan and a spoken message are cards of their own kind, `toolrpc.desktop_run` and
+`toolrpc.speak`, under the contracts of the effect they have: `desktop.step` and
+`media.present`. Each runs once, in the worker's own pass, and only after a person's accept:
+an accept written by the policy, the smart reviewer or another program moves and says
+nothing. A tool request over the signed-card bound is answered `request_cannot_be_signed`.
+Every desktop step also crosses the kernel by itself, so the loop breaker counts it: the
+eleventh step within 60 seconds is refused and opens the breaker. The steps before it have
+run by then.
+
+`ambient.decision` only records what a monitor noticed. `ambient.action` is refused when it
+runs, because the hub binds no silent action.
+
+`tests/test_mediate_desktop_and_speak_cards.py` reads every call that queues a task from the
+source and fails when one can propose a kind without a classification. The kinds that are
+still refused are listed there by name (`STILL_REFUSED`).
+
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
 can rewrite the entire runtime data directory. A genuinely external transparency

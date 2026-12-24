@@ -850,6 +850,26 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             ("tech_scout.finding", "a web result found by the technology scout"),
         )
     },
+    "ambient.decision": _action(
+        "ambient.decision",
+        "Show the owner what an ambient monitor noticed. Running it does nothing else.",
+        risk="read_only",
+        supports=("record",),
+        rollback=RollbackContract(
+            mode="none",
+            description="The card changes nothing but its own row, so there is nothing to roll back.",
+        ),
+        implementation="agents.core.ambient.execution:register_ambient_refusal_handlers",
+    ),
+    "ambient.action": _action(
+        "ambient.action",
+        "Run the action the owner bound to an ambient monitor. The hub refuses it while none is bound.",
+        rollback=RollbackContract(
+            mode="none",
+            description="The hub binds no silent action, so an accepted row is refused and nothing changes.",
+        ),
+        implementation="agents.core.ambient.execution:register_ambient_refusal_handlers",
+    ),
     # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
     **{
         _kind: CapabilityManifest(

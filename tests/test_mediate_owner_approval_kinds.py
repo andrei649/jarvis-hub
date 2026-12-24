@@ -343,7 +343,7 @@ def test_a_request_nested_too_deep_to_sign_says_so(owner, levels):
     for _ in range(levels):
         nested = {"in": nested}
     asked = irreversible.enqueue(owner.orch, "files.delete", title="Card", payload=nested, preview={})
-    assert "pending" in asked if levels < 5 else asked["refused"] == "request_cannot_be_signed"
+    assert "pending" in asked if levels < 6 else asked["refused"] == "request_cannot_be_signed"
     assert len(asked.get("detail", "")) <= 200          # the extension route cuts there
 
 

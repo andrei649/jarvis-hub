@@ -201,6 +201,8 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.file_patch": "file.write",
             "toolrpc.file_delete": "file.write",
             "toolrpc.browser_run": "browser.step",
+            "toolrpc.desktop_run": "desktop.step",
+            "toolrpc.speak": "media.present",
         }.get(kind, kind)
         mediation = classify(registry_kind)
         if mediation is Mediation.KERNEL:
@@ -260,6 +262,10 @@ _TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 
 class TaskQueueError(Exception):
     """Raised on an illegal state transition."""
+
+
+class TaskNotSignable(TaskQueueError):
+    """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
 
 
 class HubUpdateActive(TaskQueueError):

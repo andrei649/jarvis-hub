@@ -1076,6 +1076,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "monitor.log_trend",
         "monitor.log_daily",
         "tech_scout.finding",
+        "ambient.decision",
+        "ambient.action",
     }:
         # A governed autonomy task proposal crosses the injected kernel
         # before it can reach the queue. The task is never dispatched here, so

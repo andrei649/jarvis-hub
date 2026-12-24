@@ -71,6 +71,8 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
     "toolrpc.speak",
     "toolrpc.browser_run",
 })
+#: Seen on the owner's screen or heard in the house: only a person's accept runs these.
+_PERSON_ACCEPTED_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.speak"})
 
 logger = logging.getLogger("jarvis.orchestrator")
 # Hermes absorption 5a — rows one research task hands back from the web search plugin.
@@ -940,7 +942,14 @@ class AutonomyCoordinator:
                         and queue.validate_mediated_execution(task, fingerprint))
                 except Exception:
                     return False
-            if persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} and queue.mediation_mode != 'off':
+            if persisted.kind in _PERSON_ACCEPTED_KINDS:
+                from .autonomy.worker import MACHINE_DECIDERS
+
+                if str(persisted.decided_by or "").strip().lower() in MACHINE_DECIDERS:
+                    return False
+            if (persisted.kind in _PERSON_ACCEPTED_KINDS | {
+                    'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'}
+                    and queue.mediation_mode != 'off'):
                 worker = getattr(self._orch, 'autonomy', None)
                 if queue.mediation_mode != 'enforce' or getattr(worker, 'queue', None) is not queue:
                     return False

@@ -105,8 +105,6 @@ def _apply_for(kind: str) -> Apply | None:
 TITLE_MAX = 512
 #: Room the task's other signed fields (title, receipt, ids) take next to the payload.
 _SIGNED_FIELDS_BYTES = 4096
-_CANNOT_BE_SIGNED = ("this request does not fit on a signed approval card (too long, too deeply nested, or not "
-                     "valid Unicode text); nothing was changed. Shorten it and ask again")
 
 
 def card_title(text: str, limit: int = TITLE_MAX) -> str:
@@ -137,6 +135,7 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -
     ``detail`` for the owner) — never a write."""
     if kind not in kinds():
         return {"refused": "unknown_kind"}
+    from .mediation import CANNOT_BE_SIGNED
     from .queue import HubRestartActive, HubRestartReplay, HubUpdateActive
 
     worker = getattr(orch, "autonomy", None) if orch is not None else None
@@ -146,7 +145,7 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -
     card = {**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview}
     if getattr(getattr(worker, "queue", None), "mediation_mode", "off") == "enforce" and not _signable(card):
         logger.warning("a %s request does not fit on a signed card", kind)
-        return {"refused": "request_cannot_be_signed", "detail": _CANNOT_BE_SIGNED}
+        return {"refused": "request_cannot_be_signed", "detail": CANNOT_BE_SIGNED}
     try:
         task_id = govern(
             agent="owner", kind=kind, title=card_title(title), payload=card,

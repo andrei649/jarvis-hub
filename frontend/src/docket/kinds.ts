@@ -38,6 +38,8 @@ const SENTENCES = {
   'monitor.log_trend': ['Records the hourly log trend.', 'Înregistrează tendința din jurnal pe ultima oră.'],
   'monitor.log_daily': ['Records the daily log digest.', 'Înregistrează rezumatul zilnic al jurnalului.'],
   'tech_scout.finding': ['Records a web result that the technology scout found.', 'Înregistrează un rezultat web găsit de cercetașul tehnologic.'],
+  'ambient.decision': ['Shows what an ambient monitor noticed.', 'Arată ce a observat un monitor ambiental.'],
+  'ambient.action': ['Runs the action bound to an ambient monitor.', 'Rulează acțiunea legată de un monitor ambiental.'],
   draft_email: ['Drafts an email.', 'Redactează un e-mail.'],
   research_market: ['Researches a market.', 'Cercetează o piață.'],
   'channel.reply': ['Replies in a channel.', 'Răspunde pe un canal.'],

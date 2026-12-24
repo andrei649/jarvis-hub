@@ -482,7 +482,7 @@ Unblocks: the Google row and the mail and calendar answers in chat. The checks t
 <a id="step-dra-59"></a>
 ### DRA-59 - you accept or refuse enforced task mediation
 
-30 minutes, after the fix that makes the enforce mode accept every kind of task that real code queues. Until then it still refuses some ordinary requests, such as an approved desktop step, a spoken message or an image. Health alerts and the file delete of step 4 are accepted.
+30 minutes, after the fix that makes the enforce mode accept every kind of task that real code queues. Until then it still refuses some ordinary requests, such as some cloud images and videos, a meeting turned into tasks, a message to a named channel or an MCP tool that needs approval. Health alerts, a desktop step, a spoken message and the file delete of step 4 are accepted.
 
 Why this is yours: your September 1 decision keeps the mode off and leaves gate B7 open. Turning it on for daily use is a safety decision.
 

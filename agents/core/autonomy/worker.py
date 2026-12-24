@@ -27,6 +27,7 @@ import time
 import uuid
 from collections import Counter
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Awaitable, Callable, Optional
 
@@ -35,8 +36,10 @@ from ..ambient.policy import AttentionDeliveryBroker, AttentionLedger
 from ..security import taint
 from . import irreversible
 from .mediation import (
+    CANNOT_BE_SIGNED,
     DetachedHMACSigner,
     ReceiptExpectation,
+    canonical_digest,
     issue_intake_evidence,
     issue_receipt,
 )
@@ -47,6 +50,7 @@ from .queue import (
     MAX_ATTEMPTS,
     MediationStateUnavailable,
     Task,
+    TaskNotSignable,
     TaskQueue,
     TaskQueueError,
     TaskStatus,
@@ -1019,29 +1023,36 @@ class AutonomyWorker:
         return decision
 
     def _action_and_decision_for_enqueue(
-        self, *, agent: str, kind: str, title: str, payload: dict, origin: str
+        self, *, agent: str, kind: str, title: str, payload: dict, origin: str,
+        asked_title: str | None = None,
     ):
+        """The finalized action and its kernel decision. *asked_title* is the title a broker
+        put to the kernel before :meth:`_delegated_title` added who asked: its decision is
+        taken under that title and bound to the finalized one."""
         from ..kernel import kernel_enabled
         from ..kernel.binding import MediationDecisionMismatch
 
         kernel = self._mediation_kernel
         consume = getattr(kernel, "take_intake_evidence", None)
+        asked_title = title if asked_title is None else asked_title
         try:
             if not kernel_enabled():
                 if callable(consume):
-                    consume(agent=agent, kind=kind, title=title, payload=payload, origin=origin)
+                    consume(agent=agent, kind=kind, title=asked_title, payload=payload, origin=origin)
                 action = self._kernel_action(agent, kind, title, payload, origin)
                 return action, None
             if callable(consume):
                 pending = consume(
                     agent=agent,
                     kind=kind,
-                    title=title,
+                    title=asked_title,
                     payload=payload,
                     origin=origin,
                 )
                 if pending is not None:
                     action, decision = pending
+                    if title != asked_title:
+                        action = replace(action, title=title)
                     return action, self._validated_kernel_decision(decision)
         except MediationDecisionMismatch as exc:
             self.queue.record_mediation_refusal(kind)
@@ -1096,6 +1107,16 @@ class AutonomyWorker:
         if decision.verdict is Verdict.DENY:
             self.queue.record_mediation_refusal(action.kind)
             raise TaskQueueError(f"kernel denied classified task: {decision.reason or 'denied'}")
+        try:
+            # The queue signs exactly these fields; a task over its bounds is named as such.
+            canonical_digest(self.queue._task_binding(
+                agent=action.agent, kind=action.kind, title=action.title, origin=action.origin,
+                scope=action.scope, payload=payload, effective_tier=risk_tier,
+                policy_revision=self.queue.mediation_policy_revision, enqueue_revision=1,
+            ))
+        except ValueError as exc:
+            self.queue.record_mediation_refusal(action.kind)
+            raise TaskNotSignable(CANNOT_BE_SIGNED) from exc
         now_ms = self._mediation_clock_ms()
         enqueue_id = str(uuid.uuid4())
         expectation = ReceiptExpectation(
@@ -1545,6 +1566,7 @@ class AutonomyWorker:
         """
         claimed, origin = origin, self._effective_origin(origin)
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
+        asked_title = title
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1564,7 +1586,8 @@ class AutonomyWorker:
             )
         if mediated or self._mediation_kernel is not None:
             action, kernel_decision = self._action_and_decision_for_enqueue(
-                agent=agent, kind=kind, title=title, payload=payload, origin=origin
+                agent=agent, kind=kind, title=title, payload=payload, origin=origin,
+                asked_title=asked_title,
             )
         try:
             decision, tier, must_ask = self._policy_decision(
@@ -1771,6 +1794,7 @@ class AutonomyWorker:
         """Propose a task, gate it through the policy, and route it."""
         claimed, origin = origin, self._effective_origin(origin)
         unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
+        asked_title = title
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1796,6 +1820,7 @@ class AutonomyWorker:
                 title=title,
                 payload=payload,
                 origin=origin,
+                asked_title=asked_title,
             )
         try:
             decision, tier, must_ask = self._policy_decision(
