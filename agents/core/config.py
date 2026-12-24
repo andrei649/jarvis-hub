@@ -77,6 +77,8 @@ class JarvisConfig:
         self.general: dict = {}
         self.plugins: dict = {}
         self.bench: dict = {}
+        #: H498: {agent id: what the administrator pinned over these files, and from which file}.
+        self.pinned: dict[str, dict] = {}
         self._has_good_config = False
         self._load()
 
@@ -123,6 +125,9 @@ class JarvisConfig:
                 from .agent_roster import merge_rows
 
                 merged_rows = merge_rows(agent_rows)
+            from . import managed_agents
+
+            merged_rows, pinned = managed_agents.over(merged_rows)
             agents = {}
             for agent_id, agent_data in merged_rows.items():
                 agents[agent_id] = AgentConfig({**agent_data, "id": agent_id})
@@ -136,6 +141,7 @@ class JarvisConfig:
             raise RuntimeError(f"Config {target_path} is unreadable; refusing startup") from exc
 
         self.agents = agents
+        self.pinned = pinned
         self.general = data.get("general", {}) or {}
         self.plugins = data.get("plugins", {}) or {}
         self.bench = {} if public_profile else (data.get("bench", {}) or {})

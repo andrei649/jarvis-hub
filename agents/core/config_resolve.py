@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 MASK = "••••••"
-AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "name")
+AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "tools", "name")
 #: G1 — what a pin its declaration refuses means for the value readers get (the managed
 #: layer's ``note``): in a process that read a valid pin before the change, that pin stays
 #: in force (``settings_db._pinned_value``); a process that never read one cannot know
@@ -203,8 +203,8 @@ def _plain(name: str, width: int = 128) -> str:
 
 
 def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
-    """An agent's field as the registry (agents.yaml under the owner's roster) declares it, and
-    H260's own model and switch over it (``llm.agent_overrides``)."""
+    """An agent's field as the registry (agents.yaml under the owner's roster) declares it, the
+    administrator's pin over it (H498), and H260's own model and switch (``llm.agent_overrides``)."""
     from agents.core import agent_overrides, settings_db
     from agents.core.config import JarvisConfig
 
@@ -218,6 +218,11 @@ def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
     layers = [{"plane": "agents.yaml", "source": str(config.path), "value": value}]
     answer = {"name": f"agents.{agent_id}.{field}", "kind": "agent", "value": value,
               "supplied_by": "agents.yaml", "layers": layers}
+    pin = config.pinned.get(agent_id) or {}
+    if field in pin.get("before", {}):
+        layers[0]["value"] = pin["before"][field]
+        layers.append({"plane": "managed", "source": pin["source"], "value": value})
+        answer["supplied_by"] = "managed"
     if field not in ("enabled", "model"):
         return answer
     try:

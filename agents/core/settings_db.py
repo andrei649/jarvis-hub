@@ -1544,6 +1544,10 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         return f"{key}: expected an integer between 10 and 3600 seconds"
     if key == "worktree_reclaim_max_age_hours" and (type(value) is not int or not 1 <= value <= 8760):
         return f"{key}: expected an integer between 1 and 8760 hours"
+    if key == "log_max_mb" and (type(value) is not int or not 1 <= value <= 10_000):
+        return f"{key}: expected a whole number of megabytes from 1 to 10000"
+    if key == "log_backups" and (type(value) is not int or not 0 <= value <= 1000):
+        return f"{key}: expected a whole number from 0 to 1000"
     if key == "task_max_seconds" and (type(value) is not int or not 1 <= value <= 86_400):
         return f"{key}: expected an integer between 1 and 86400 seconds"
     if key == "credential_bindings":

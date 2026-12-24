@@ -33,6 +33,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from .. import managed_agents
 from ..env_config import env_flag, env_str
 from . import cloud_spend, howard_model, local_turn, model_config
 from .base import (
@@ -121,9 +122,15 @@ HEAVY_KEYWORDS: frozenset[str] = frozenset(
 )
 
 # Feature flag: set JARVIS_AUTO_DEEP=0 or JARVIS_AUTO_DEEP=false to disable.
-# Default is ON (complexity-based escalation active). Import-time constant on
-# purpose — tests pin behavior via monkeypatch.setattr on this name.
-AUTO_DEEP_ENABLED: bool = env_flag("JARVIS_AUTO_DEEP", True)
+# Default is ON (complexity-based escalation active). None asks the environment on each call:
+# this module is imported while the hub's .env files and the administrator's pins are still
+# being read, so a value taken here would miss both. Tests set the name instead.
+AUTO_DEEP_ENABLED: bool | None = None
+
+
+def _auto_deep() -> bool:
+    return env_flag("JARVIS_AUTO_DEEP", True) if AUTO_DEEP_ENABLED is None else AUTO_DEEP_ENABLED
+
 
 # Agent policy constants
 POLICY_LOCAL = "local"
@@ -213,6 +220,17 @@ def _registry_approved_models() -> dict:
         return out
     except Exception:
         return {}
+
+
+def registry_policy(agent_id: str) -> str:
+    """The agent's ``llm_policy``: the administrator's pin (H498), else agents.yaml's, else ""."""
+    return managed_agents.pinned(agent_id, "llm_policy") or _registry_policies().get(agent_id, "")
+
+
+def registry_approved_models(agent_id: str) -> list[str]:
+    """The agent's ``approved_models``: the administrator's pin (H498), else agents.yaml's."""
+    pinned = managed_agents.pinned(agent_id, "approved_models")
+    return list(_registry_approved_models().get(agent_id, []) if pinned is None else pinned)
 
 
 class ModelNotApprovedError(PermissionError):
@@ -914,7 +932,7 @@ class HybridRouter(LLMRouter):
             return POLICY_CLOUD
         # agents.yaml is the canonical registry (ARCHITECTURE §3) — honor its
         # llm_policy before the in-code sets, which act as fallback defaults.
-        registry = _registry_policies().get(agent_id, "")
+        registry = registry_policy(agent_id)
         if registry in (POLICY_LOCAL, POLICY_CLAUDE, POLICY_CLOUD, POLICY_AUTO):
             return registry
         if agent_id in CLAUDE_AGENTS:
@@ -926,7 +944,7 @@ class HybridRouter(LLMRouter):
     # ── H23.2 model pinning / reproducibility ─────────────────────────────────
     def approved_models(self, agent_id: str) -> list[str]:
         """The agent's approved-model allowlist (empty = unrestricted)."""
-        return list(_registry_approved_models().get(agent_id, []))
+        return registry_approved_models(agent_id)
 
     def is_model_approved(self, agent_id: str, model: str) -> bool:
         """True if *model* is allowed for *agent_id* (an empty allowlist allows all)."""
@@ -1227,7 +1245,7 @@ class HybridRouter(LLMRouter):
         # This only applies here (token_count <= local threshold path) because
         # oversized prompts already spill to cloud via the branches below.
         if token_count <= self._local_max and self._local_available:
-            if AUTO_DEEP_ENABLED and self._deep_model_available() and is_heavy_request(prompt):
+            if _auto_deep() and self._deep_model_available() and is_heavy_request(prompt):
                 logger.debug(
                     "Complexity escalation: routing %s to deep slot (local-deep)", agent_id
                 )

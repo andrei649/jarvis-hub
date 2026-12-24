@@ -21,6 +21,11 @@ export function configRefusal(err: any): string {
   return typeof detail === 'string' && detail ? `not saved: ${detail}` : rosterRefusal(err);
 }
 
+/** What an administrator pinned for this agent (H498): "llm_policy: local · tools: none". */
+function pinnedWords(fields: Record<string, unknown>): string {
+  return Object.entries(fields).map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(', ') || 'none' : value}`).join(' · ');
+}
+
 /** Who set a value, and that it is inherited where the surface has none of its own. */
 export function whoSet(row: any, what: 'enabled' | 'model', words: Record<string, string>): string {
   const source = row[`${what}_source`];
@@ -89,6 +94,7 @@ export function AgentConfig({ id, onChanged = undefined }: { id: string; onChang
         {own.model && <button className="tool-btn" disabled={busy} onClick={() => save({ model: null }, 'model inherited')}>Inherit model</button>}
       </div>}
       {view.approved_models?.length > 0 && <div style={small}>Approved models: <span style={MONO}>{view.approved_models.join(', ')}</span></div>}
+      {view.managed && <div style={small}>🔒 managed by your administrator ({view.managed.source}): <span style={MONO}>{pinnedWords(view.managed.fields)}</span></div>}
       {note && <div role="status" style={{ ...small, color: 'var(--green)' }}>{note}</div>}
       {error && <div role="alert" style={{ ...small, color: 'var(--amber)' }}>{error}</div>}
       <table aria-label={`Settings of ${id} on every surface`} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--n-fs-meta)' }}>

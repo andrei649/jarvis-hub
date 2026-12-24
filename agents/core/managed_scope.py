@@ -587,6 +587,13 @@ def _schema_problems(settings: dict, sources: dict, pinned_env: dict) -> tuple[l
             source = sources.get((category, key), "")
             spec = settings_db._SPEC.get((category, key))
             if spec is None:
+                from . import managed_agents
+
+                if managed_agents.is_agent_pin(category, key, value):
+                    for found, into in zip(managed_agents.judge(key, expand(value, base), source),
+                                           (problems, details, warnings), strict=True):
+                        into.extend(found)
+                    continue
                 warnings.append(f"{source}: {category}.{key} is not a declared setting; it pins nothing")
                 continue
             whole = _merge(copy.deepcopy(spec.get("value")), expand(value, base))
@@ -616,6 +623,15 @@ ENV_BACKED: dict[tuple[str, str], str] = {
     # channels/outbound.py, autonomy/jobs_text.py, autonomy/jobs_media.py, scheduler_service.py
     ("autonomy", "owner_chat_id"): "AUTONOMY_OWNER_CHAT_ID",
     ("autonomy", "task_max_seconds"): "JARVIS_TASK_MAX_SECONDS",   # autonomy/executor.py
+    ("system", "log_max_mb"): "JARVIS_LOG_MAX_MB",             # log.py
+    ("system", "log_backups"): "JARVIS_LOG_BACKUPS",           # log.py
+    ("security", "sandbox_temp_dir"): "JARVIS_EXEC_TEMP_DIR",  # exec_cache.py
+}
+#: H498 — switches a set variable turns on whatever the setting says. A pin of ``False`` pins the
+#: variable empty; a pin of ``True`` leaves it, since the variable then only says where.
+#: ``(category, key) -> variable``.
+ENV_TURNS_ON: dict[tuple[str, str], str] = {
+    ("system", "log_to_file"): "JARVIS_LOG_FILE",              # log.py, log_tail.py: the log's path
 }
 #: H498 — the Channels panel's values (``{NAME: value}``), which the start places in the
 #: environment only where it left the name unset (``channel_config.apply_stored``): a pinned
@@ -625,8 +641,8 @@ CHANNEL_VALUES = ("channels", "config")
 
 def _env_backed(settings: dict, sources: dict, pinned_env: dict) -> tuple[dict, dict, list, list, list]:
     """``(variables, the file pinning each, problems, details, warnings)``: what the pins
-    of :data:`ENV_BACKED` settings and of :data:`CHANNEL_VALUES` leaves pin in the
-    environment. A ``${NAME}`` expands from what :func:`_schema_problems` judges with. A pin
+    of :data:`ENV_BACKED` and :data:`ENV_TURNS_ON` settings and of :data:`CHANNEL_VALUES`
+    leaves pin in the environment. A ``${NAME}`` expands from what :func:`_schema_problems` judges with. A pin
     its declaration refuses pins nothing (it is a problem there already); a channel value
     its field refuses is a problem, its reason (which can quote the value) in ``details``;
     a channel leaf that is a secret, or no channel field, pins nothing and is warned about."""
@@ -647,6 +663,11 @@ def _env_backed(settings: dict, sources: dict, pinned_env: dict) -> tuple[dict, 
         text = value if isinstance(value, str) else str(value) if type(value) is int else None
         if text is not None and not settings_db.validate_category(category, {key: value}, references=False):
             pins[variable] = text
+            where[variable] = sources.get((category, key), "")
+    for (category, key), variable in ENV_TURNS_ON.items():
+        values = settings.get(category)
+        if isinstance(values, dict) and key in values and expand(values[key], base) is False:
+            pins[variable] = ""
             where[variable] = sources.get((category, key), "")
     category, key = CHANNEL_VALUES
     values = settings.get(category)
@@ -946,7 +967,7 @@ def describe(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
 
 
 __all__ = [
-    "ADMINISTRATOR", "ANY", "CHANNEL_VALUES", "CONFIG_FILE", "DIR_ENV", "ENV_BACKED", "ENV_FILE", "MARKER_FILE",
+    "ADMINISTRATOR", "ANY", "CHANNEL_VALUES", "CONFIG_FILE", "DIR_ENV", "ENV_BACKED", "ENV_FILE", "ENV_TURNS_ON", "MARKER_FILE",
     "ManagedRefused", "ManagedUnreadable", "PROFILES_DIR", "Scope", "canonical_env", "check_env_write", "check_setting_write",
     "check_writable", "describe", "env_pins", "expand", "invalidate", "is_env_managed", "leaves",
     "managed_dir", "overlay", "pinned_setting_names", "process_environ", "same", "scope", "setting_pin",

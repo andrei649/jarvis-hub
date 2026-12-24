@@ -157,6 +157,13 @@ _STRADDLE_PATTERN_NAME = "straddling_secret"
 # floor ships enabled and only an operator's boot environment can lower it.
 _ENABLED = env_flag("JARVIS_LOG_REDACTION", True)
 
+
+def set_by_administrator(enabled: bool) -> None:
+    """The administrator's pin of ``JARVIS_LOG_REDACTION`` (H498), which the hub's load applies over
+    the boot environment. Nothing else moves the switch once this module is imported."""
+    global _ENABLED
+    _ENABLED = enabled
+
 # Shortest text any built-in SecretScanner pattern can match is 10 chars
 # (`pwd:"abcd"` / `pwd=abcdef` via `password_assignment`). Records shorter than
 # that cannot contain a built-in secret, so they skip the regex work entirely.

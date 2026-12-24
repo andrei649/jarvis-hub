@@ -60,6 +60,14 @@ describe('AgentConfig — H260', () => {
     expect(screen.getByText('big, small')).toBeTruthy();
   });
 
+  it('names what an administrator pinned for this agent, and the file (H498)', async () => {
+    routes['GET /api/admin/agents/friday/config'] = [200, { ...VIEW,
+      managed: { source: '/etc/nerva/config.yaml', fields: { llm_policy: 'local', approved_models: ['small'], tools: [] } } }];
+    render(<AgentConfig id="friday" />);
+    expect(await screen.findByText(/managed by your administrator \(\/etc\/nerva\/config\.yaml\)/)).toBeTruthy();
+    expect(screen.getByText('llm_policy: local · approved_models: small · tools: none')).toBeTruthy();
+  });
+
   it('saves a switch for one surface and a model for every surface, and takes them away again', async () => {
     const onChanged = vi.fn();
     render(<AgentConfig id="friday" onChanged={onChanged} />);

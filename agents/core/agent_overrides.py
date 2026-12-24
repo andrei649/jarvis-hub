@@ -139,14 +139,15 @@ def parse(value: object) -> dict[str, dict[str, Any]]:
 
 
 def approved_models(agent: str) -> list[str]:
-    from .llm.hybrid_router import _registry_approved_models
+    from .llm.hybrid_router import registry_approved_models
 
-    return list(_registry_approved_models().get(agent, []))
+    return registry_approved_models(agent)
 
 
 def refusal(agent: str, place: dict[str, Any]) -> AgentOverrideError | None:
     """Why *agent* may not have this override, whatever this hub can reach right now."""
-    from .llm.hybrid_router import CLOUD_ONLY_AGENTS, LOCAL_ONLY_AGENTS, _registry_policies
+    from . import managed_agents
+    from .llm.hybrid_router import CLOUD_ONLY_AGENTS, LOCAL_ONLY_AGENTS, registry_policy
     from .session_runtime import LOCAL_PROVIDERS
 
     if place.get("enabled") is False and agent == ALWAYS_ON:
@@ -159,7 +160,7 @@ def refusal(agent: str, place: dict[str, Any]) -> AgentOverrideError | None:
     local = choice["provider"] in LOCAL_PROVIDERS
     if agent == "howard":
         return AgentOverrideError("howard always works with his own local model", "model_not_approved")
-    if not local and (agent in LOCAL_ONLY_AGENTS or _registry_policies().get(agent) == "local"):
+    if not local and (agent in LOCAL_ONLY_AGENTS or registry_policy(agent) == "local"):
         return AgentOverrideError(f"{agent} works only on this machine, so {choice['provider']}:{name} "
                                   "is not approved for this agent", "model_not_approved")
     if local and agent in CLOUD_ONLY_AGENTS:
@@ -168,7 +169,9 @@ def refusal(agent: str, place: dict[str, Any]) -> AgentOverrideError | None:
     approved = approved_models(agent)
     sent = name.removeprefix("google/") if choice["provider"] == "gemini" else name
     if approved and sent not in approved:
-        return AgentOverrideError(f"{sent} is not on the approved models of {agent} (agents.yaml): "
+        pins, source = managed_agents.pins(agent)
+        by = f"set by your administrator in {source}" if "approved_models" in pins else "agents.yaml"
+        return AgentOverrideError(f"{sent} is not on the approved models of {agent} ({by}): "
                                   + ", ".join(approved), "model_not_approved", approved=approved)
     return None
 
@@ -267,7 +270,7 @@ def refusal_here(owner: Any, agent: str, surface: str) -> str | None:
 def narrow(orch: Any, intent: Any, surface: str) -> tuple[Any, str | None]:
     """``(intent, refusal)``: the routed *intent* without the agents that are off here."""
     from . import session_runtime
-    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, _registry_policies
+    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, registry_policy
     from .router import Intent
 
     wanted = list(intent.target_agents or [])
@@ -280,7 +283,7 @@ def narrow(orch: Any, intent: Any, surface: str) -> tuple[Any, str | None]:
         return Intent(on, is_general=intent.is_general, context=intent.context,
                       confidence=intent.confidence), None
     private = [agent for agent in wanted
-               if agent in LOCAL_ONLY_AGENTS or _registry_policies().get(agent) == "local"]
+               if agent in LOCAL_ONLY_AGENTS or registry_policy(agent) == "local"]
     if private:
         session_runtime.hold_local(
             f"this message is for {private[0]} by its topic, who works only on this machine and is "
@@ -401,8 +404,10 @@ def _model_row(orch: Any, agent: str, surface: str) -> dict[str, Any]:
 def view(orch: Any, agent: str) -> dict[str, Any]:
     """What *agent* runs with on every surface: each value, who set it (``*_source``; the
     words are ``session_runtime.SOURCES``) and whether it is the row's own or inherited."""
+    from . import managed_agents
     from .session_runtime import SOURCES
 
+    pinned, pinned_in = managed_agents.pins(agent)
     table = table_of(orch)
     entry = (table or {}).get(agent) or {"channels": {}}
     everywhere = {name: value for name, value in entry.items() if name != "channels"}
@@ -426,6 +431,7 @@ def view(orch: Any, agent: str) -> dict[str, Any]:
             "own": {"model": label(everywhere), "enabled": everywhere.get("enabled"),
                     "role": everywhere.get("role"), "tier": everywhere.get("tier")},
             "approved_models": approved_models(agent), "surfaces": rows,
+            "managed": {"fields": pinned, "source": pinned_in} if pinned else None,
             "sources": {**SOURCES, "default": "on unless turned off", "invalid": "the setting is damaged"}}
 
 

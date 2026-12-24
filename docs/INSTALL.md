@@ -244,7 +244,9 @@ side effect ask.
 A few settings are read from an environment variable first, so that a host can point the hub
 somewhere else without a settings change: `llm.ollama_url` (`JARVIS_OLLAMA_URL`),
 `llm.lm_studio_url` (`JARVIS_LM_STUDIO_URL`), `autonomy.owner_chat_id`
-(`AUTONOMY_OWNER_CHAT_ID`), `autonomy.task_max_seconds` (`JARVIS_TASK_MAX_SECONDS`), and each
+(`AUTONOMY_OWNER_CHAT_ID`), `autonomy.task_max_seconds` (`JARVIS_TASK_MAX_SECONDS`),
+`system.log_max_mb` (`JARVIS_LOG_MAX_MB`), `system.log_backups` (`JARVIS_LOG_BACKUPS`),
+`security.sandbox_temp_dir` (`JARVIS_EXEC_TEMP_DIR`), and each
 Channels panel value under `channels.config`, whose name is its variable
 (`TELEGRAM_ALLOWED_USER_IDS`). Pinning one of these in `config.yaml`
 also pins its variable, as a line in the managed `.env` would. The owner's shell and `.env`
@@ -254,10 +256,34 @@ a quoted, comma-separated string (`TELEGRAM_ALLOWED_USER_IDS: '111,222'`). If a 
 is not one its field accepts, or the managed `.env` pins the same variable to a different
 value, the managed configuration counts as unreadable (see "Fail closed" below). A secret
 under `channels.config` pins nothing and is only warned about: pin the bot token in the
-managed `.env`. The log file settings (`system.log_to_file`, `log_max_mb`, `log_backups`) are
-not covered yet. To hold them, also pin `JARVIS_LOG_FILE`, `JARVIS_LOG_MAX_MB` and
-`JARVIS_LOG_BACKUPS` in the managed `.env` (an empty `JARVIS_LOG_FILE=` leaves the choice to
-`system.log_to_file`).
+managed `.env`. Pinning `system.log_to_file: false` also empties `JARVIS_LOG_FILE`, which would
+otherwise turn the log file on. With `true` the owner may still say where the file is.
+
+An agent's fields in `agents.yaml` are pinned under its id:
+
+```yaml
+agents:
+  vision:
+    llm_policy: local                  # auto, claude, cloud or local
+    approved_models: ["qwen3:30b"]     # an empty list: no limit
+    tools: [file_read, session_search] # names or patterns; an empty list: none
+  friday:
+    status: retired                    # or active
+```
+
+`plugins`, `channel` and `name` work the same way. The pin lies over `agents.yaml` and over
+agents the owner created or renamed, and waits for an agent that does not exist yet.
+`llm_policy` and `approved_models` hold from the next message, the other fields from the next
+start. An agent's own model and its on/off switch are the setting `llm.agent_overrides`: pin
+`llm: {agent_overrides: {vision: {enabled: false}}}`. A pin cannot loosen what Nerva fixes:
+Frigga, Ultron and Howard stay on this computer, and a pin that says otherwise is treated like
+an unreadable file, as is one that makes Athena local, who answers only through a cloud model.
+
+The hub applies the managed `.env` before it reads anything it keeps for the whole run, when it
+is started with `serve.py`, as every Nerva launcher does. If you start it as `uvicorn
+agents.web:app` and pin a value that way of starting has already read (`JARVIS_CSP`,
+`JARVIS_CORS_ORIGINS`, `JARVIS_RATE_LIMIT`, `JARVIS_ROOT_PATH`, `NEO4J_*`), it refuses to start and
+names the value.
 
 What the owner sees: the HUD's Settings shows a pinned value with "🔒 managed by your
 administrator" and no edit box; `nerva config list` marks it; `nerva config managed` lists
@@ -265,7 +291,7 @@ what is pinned and from which file (environment names only, never a value); the 
 keys card and `GET /api/admin/env/sources` name the managed layer. A write that would change
 a pin is refused, naming the file: the settings save answers 409, `nerva config set|unset`
 exits 1 with "… is managed by your administrator (/etc/nerva/config.yaml) and cannot be
-changed", the approval-mode switch (also `/approvals` in chat), the local model switch, MCP
+changed", renaming, retiring or restoring an agent answers 409 where that field is pinned, the approval-mode switch (also `/approvals` in chat), the local model switch, MCP
 server add and remove (`mcp.servers`) and the Integrations panel are refused, and every refusal
 is in the audit log. An import, a reset and an undo leave pinned settings out and list them
 under `managed`. Managed mode also refuses custom endpoints, signed provider selection and

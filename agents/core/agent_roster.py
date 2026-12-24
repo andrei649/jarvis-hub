@@ -181,6 +181,13 @@ def _refuse_in_safe_mode() -> None:
         raise SoulEditError("safe_mode", 409, detail="the owner's roster is not read in safe mode")
 
 
+def _refuse_pinned(ident: str, field: str, value: Any) -> None:
+    """H498: raises ``ManagedRefused`` (a 409 naming the file) where an administrator pinned *field*."""
+    from .managed_agents import check_write
+
+    check_write(ident, field, value)
+
+
 def clean_name(raw: Any) -> str:
     """*raw* as a display name: whitespace collapsed, 1-NAME_CHARS printable characters."""
     name = " ".join(raw.split()) if isinstance(raw, str) else ""
@@ -397,7 +404,7 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
     has, or too many created agents; 404 an unknown template; 413/422 a persona the SOUL guard refuses, a bad name,
     id or tier; 503 an unreadable roster. Blocking I/O: call it off the event loop.
     """
-    from . import soul_edit
+    from . import managed_agents, soul_edit
     from .agent_templates import (
         BLANK,
         ROSTER_TIERS,
@@ -419,6 +426,8 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
             raise SoulEditError("unknown_template", 404, template=key[:64])
         config = build_agent_config(key, name=display, overrides={"id": wanted} if wanted else {})
     ident = new_agent_id(display, wanted)
+    _refuse_pinned(ident, "status", "active")
+    _refuse_pinned(ident, "name", display)
     _check_new_id(orch, ident)
     _refuse_taken_name(_registry(orch), display, ident)
     roster_tier = str(tier or "").strip().lower() or ROSTER_TIERS.get(key, "foundation")
@@ -456,7 +465,8 @@ def create(orch: Any, *, name: Any, template: Any = "", agent_id: Any = "", tier
         revision = _revise(entry, "create", name=display, now=now, template=key)
         entries[ident] = entry
         _write(data)
-        cfg = AgentConfig({**_overlay_row(ident, entry, None), "id": ident})
+        row = managed_agents.over({ident: _overlay_row(ident, entry, None)})[0][ident]
+        cfg = AgentConfig({**row, "id": ident})
         target, _where = soul_edit.overlay_path(ident)
         made_folder = not target.parent.exists()
         try:
@@ -495,6 +505,7 @@ def rename(orch: Any, agent_id: Any, name: Any) -> dict:
     before = cfg.name
     if display == before:
         return {"agent": describe(orch, ident, _entry_quiet(ident)), "changed": False, "audited": False}
+    _refuse_pinned(ident, "name", display)
     _refuse_taken_name(registry, display, ident)
     now = time.time()
     with _LOCK:
@@ -530,6 +541,7 @@ def retire(orch: Any, agent_id: Any, *, confirm: Any = None, reason: Any = "") -
     if ident in PROTECTED:
         raise SoulEditError("protected", 409, agent=ident,
                             detail="every turn no other agent takes goes to this agent")
+    _refuse_pinned(ident, "status", "retired")
     kept = _kept(orch, ident)
     if str(confirm or "").strip().lower() != ident:
         raise SoulEditError("retire_unconfirmed", 400, would_retire={
@@ -562,6 +574,7 @@ def restore(orch: Any, agent_id: Any) -> dict:
     cfg = _registry(orch)[ident]
     if cfg.status != "retired":
         raise SoulEditError("not_retired", 409, agent=ident)
+    _refuse_pinned(ident, "status", "active")
     now = time.time()
     with _LOCK:
         data = read()
