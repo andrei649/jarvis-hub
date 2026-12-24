@@ -6408,6 +6408,9 @@ def _memory_held_lines(record: Mapping[str, Any]) -> list[str]:
 
     lines = [f"{said('id')} · {said('origin')} · {said('status')} · {said('reason')}"
              + (" · from content you did not write" if record.get("tainted") else "")]
+    # In full: the file is what tells the owner whose words these are.
+    lines += [f"  from {_plain(item.get('source'))}: {_plain(item.get('file'), _MEMORY_HELD_CHARS)}"
+              for item in record.get("imported") or [] if isinstance(item, Mapping)]
     for op in record.get("operations") or []:
         if not isinstance(op, Mapping):
             continue
@@ -6461,6 +6464,8 @@ def _memory_review(ns: argparse.Namespace, client: Any, ctx: Context, as_json: b
                     else f"{_plain(ns.proposal)}: rejected; nothing was written")
             return EXIT_OK
         why = told or f": {_plain(reply.get('reason') or reply.get('status') or 'unknown')}"
+        if proposal.get("imported") and outcomes and set(outcomes) <= {"memory_off", "refused"}:
+            why += "; the fact still waits under a new ID (nerva memory pending)"
         ctx.err.write(f"{_plain(ns.proposal)}: {ns.action} did not take effect{why}\n")
         return EXIT_FAILED
     body = client.get("/api/memory/proposals")
@@ -6482,6 +6487,11 @@ def _memory_review(ns: argparse.Namespace, client: Any, ctx: Context, as_json: b
     for record in body["pending"]:
         for line in _memory_held_lines(record) if isinstance(record, Mapping) else ():
             ctx.say(line)
+    imports = body.get("imports") if isinstance(body.get("imports"), Mapping) else {}
+    if imports.get("error"):
+        ctx.say("what `nerva import` queued could not be read now (imports/imports.db in this profile's data folder)")
+    elif imports.get("waiting"):
+        ctx.say(f"{_plain(imports['waiting'])} more imported fact(s) wait; they are listed as you decide these")
     if body["pending"]:
         ctx.say("decide with: nerva memory approve <id> | nerva memory reject <id>")
     return EXIT_OK

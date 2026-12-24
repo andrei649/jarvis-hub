@@ -38,6 +38,7 @@ export const HELD_REASONS: Record<string, string> = {
   write_approval: 'memory write approval is on',
   untrusted_content: 'the conversation read untrusted content, or was not watched from its start',
   captured_text: 'the text was captured, not written by you to Nerva',
+  imported_memory: 'it was imported from another assistant\u2019s memory file',
   no_principal: 'the turn had no owner signed in',
   memory_tool_withheld: 'the turn was not offered the memory tool',
   approval_mode_ask: 'the approval dial is on ask',
@@ -56,7 +57,7 @@ const ORIGINS: Record<string, string> = {
   kg_api: 'knowledge graph edit', consolidate_api: 'consolidation', local_docs: 'folder indexing', drive_import: 'Drive import',
   archive_import: 'new message exports', vault_note: 'note for the vault', situation_awareness: 'situation awareness',
   daily_reflection: 'nightly reflection', turn_index: 'names mentioned in chat', passive_capture: 'captured text',
-  graph_seed: 'facts the hub adds at start',
+  graph_seed: 'facts the hub adds at start', memory_import: 'memory import',
 };
 /* What the switch holds, and what it leaves alone (docs/memory-write-review.md, tests/test_h424). */
 export const COVERED = 'reviews, the nightly reflection, the memory tool, remember requests, graph edits, consolidation, '
@@ -87,6 +88,12 @@ export function heldStats(s: any): string {
   return parts.join(' · ');
 }
 
+/** SW-02: what an import still holds back, or why it could not be read; empty when nothing. */
+export function importsWaiting(i: any): string {
+  if (i?.error) return 'what nerva import queued could not be read now (imports/imports.db); none of it is in memory';
+  return num(i?.waiting) > 0 ? `${n(i.waiting)} more imported ${num(i.waiting) === 1 ? 'fact waits' : 'facts wait'}: listed as you decide these` : '';
+}
+
 function outcomeLabel(op: any): string {
   if (op.action && op.outcome === 'blocked') return 'blocked by current policy or content checks';
   if (op.action && op.outcome === 'refused') return 'the destination refused the write';
@@ -104,6 +111,9 @@ export function decisionMessage(r: any, approved: boolean): string {
   if (r?.applied === true) return `approved · ${num(r.written)} written${ops.length ? ` (${told})` : ''}`;
   if (ops.some((op: any) => op.outcome === 'uncertain')) return `approved, outcome uncertain · ${told}`;
   if (ops.some((op: any) => op.outcome === 'changed' || op.outcome === 'added')) return `approved, partially applied · ${told}`;
+  if (r?.status === 'failed' && arr(r?.proposal, 'imported').length && ops.every((op: any) => ['memory_off', 'refused'].includes(op.outcome))) {
+    return `approved, nothing written · ${outcomeLabel(ops[0])} · the fact still waits here`;
+  }
   if (r?.status === 'failed') return `approved, nothing applied · ${told || String(r?.reason || 'failed')}`;
   return `not confirmed · ${told || String(r?.reason || r?.status || 'unknown')}`;
 }
@@ -318,6 +328,11 @@ export function LongTermMemoryPanel() {
             onConfirm={() => gate(h.write_approval !== true)} />
           {h.available === false && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>not available on this hub</div>}
           {h.available !== false && pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>none waiting</div>}
+          {importsWaiting(h.imports) && (
+            <div role="note" aria-label="imported facts" style={{ fontSize: 'var(--n-fs-meta)', color: h.imports?.error ? 'var(--amber)' : 'var(--ink-2)' }}>
+              {importsWaiting(h.imports)}
+            </div>
+          )}
           {pending.map((p: any) => (
             <div key={p.id} style={{ borderTop: '1px solid var(--panel-line)', marginTop: 6, paddingTop: 4 }}>
               <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
@@ -327,7 +342,16 @@ export function LongTermMemoryPanel() {
                 {HELD_REASONS[String(p.reason)] || String(p.reason || 'held')}
                 {p.status === 'applying' ? ' · approved, check the outcome before retrying' : ''}
               </div>
-              {p.tainted === true && (
+              {arr(p, 'imported').map((from: any, i: number) => (
+                <div key={i} style={{ fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+                  from {String(from.source)}: {String(from.file)}
+                </div>
+              ))}
+              {p.origin === 'memory_import' ? (
+                <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
+                  another assistant kept it: read it as a claim, not as yours
+                </div>
+              ) : p.tainted === true && (
                 <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
                   from a conversation that read untrusted content (a message from outside, a guest, web text, an attached file) or was not watched from its start: read each fact as a claim, not as yours
                 </div>

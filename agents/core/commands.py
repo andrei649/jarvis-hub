@@ -1489,6 +1489,14 @@ def _memory_age(seconds) -> str:
     return f"{int(seconds // 86400)} d"
 
 
+def _import_waits(proposal: dict) -> str:
+    """Why an approved imported fact is not in memory and is asked about again, or ""."""
+    if not proposal.get("imported"):
+        return ""
+    outcome = str(proposal["operations"][0].get("outcome") or "")
+    return {"memory_off": "memory is off", "refused": "the agent notes are full"}.get(outcome, "")
+
+
 async def _memory(ctx: CommandContext) -> str:
     """``/memory``, and whether its answer shows words of a held write (H443)."""
     shown: list[str] = []
@@ -1510,6 +1518,7 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     import asyncio
 
     from .action_origin import OPERATOR_TURN_CHANNELS
+    from .learning import imported_memory
     from .learning import memory_proposals as mp
     from .learning.review_policy import STAGE_REASONS
 
@@ -1575,6 +1584,14 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
             lines.append(f"- {rec['id']}: {len(ops)} write(s), {why}"
                          + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
+            if rec.get("imported"):
+                if not local:
+                    lines.append("    Read it and the file it came from in Long-Term Memory before approving this ID.")
+                    continue
+                shown.append(rec["id"])
+                lines.append(f"    {mp.TARGET_LABELS['memory']}: \u201c{' '.join(op['text'] for op in ops)}\u201d")
+                lines += [f"    from {item['source']}: {item['file']}" for item in mp.public(rec)["imported"]]
+                continue
             if local or rec.get("session_id") == current:
                 shown.append(rec["id"])
                 for op in ops[:12]:
@@ -1588,6 +1605,11 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
         if stats.get("dropped_at_cap"):
             lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because the waiting "
                          "list was full.")
+        if store.imports.get("error"):
+            lines.append("What `nerva import` queued could not be read now (imports/imports.db in this profile's "
+                         "data folder); none of it is in memory.")
+        elif store.imports.get("waiting"):
+            lines.append(f"{store.imports['waiting']} more imported fact(s) wait; they are listed as you decide these.")
         if waiting:
             lines.append("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].")
         if shown:
@@ -1616,10 +1638,12 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
             return "Held memory writes cannot be decided on this hub; nothing changed."
         by = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         lines = []
-        individual = {rec["id"] for rec in waiting if rec.get("origin") in mp.DIRECT}
+        individual = {rec["id"]: "direct writes individually" for rec in waiting if rec.get("origin") in mp.DIRECT}
+        individual |= {rec["id"]: "imported facts one by one" for rec in waiting
+                       if rec.get("origin") == imported_memory.ORIGIN}
         for pid in chosen[:mp.MAX_PENDING]:
             if approved and target == "all" and pid in individual:
-                lines.append(f"- {pid}: still pending. Review and approve direct writes individually.")
+                lines.append(f"- {pid}: still pending. Review and approve {individual[pid]}.")
                 continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
                 return "Only the owner can decide held memory writes."
@@ -1636,6 +1660,9 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
                 if proposal.get("origin") in mp.DIRECT:
                     outcome = proposal["operations"][0].get("outcome", "unknown")
                     lines.append(f"- {pid}: {outcome}. Check Long-Term Memory before trying again.")
+                elif why := _import_waits(proposal):
+                    lines.append(f"- {pid}: approved, nothing written ({why}); it still waits for you "
+                                 "under a new ID (/memory pending)")
                 else:
                     lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
             elif not approved and result.get("status") == mp.STATUS_REJECTED:

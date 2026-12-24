@@ -76,7 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from ..persistence import JsonStore
-from . import held_writes
+from . import held_writes, imported_memory
 
 logger = logging.getLogger("jarvis.learning.memory_proposals")
 
@@ -418,6 +418,11 @@ class MemoryProposalStore(JsonStore):
         self._needs_trim = False
         #: Held writes refused because the waiting list was full for them.
         self._dropped = 0
+        #: SW-02: one pass over the import file at a time, what the last one left waiting
+        #: there, and when a forget closed the lines queued until then.
+        self.imports_lock = threading.Lock()
+        self.imports: dict = {"waiting": 0}
+        self.forgot_at = 0.0
         #: The clean list as an admission is saving it (shown only once it is on disk),
         #: and the sessions a revocation is taking off it meanwhile.
         self._saving_clean: dict[str, float] | None = None
@@ -880,15 +885,16 @@ class MemoryProposalStore(JsonStore):
     # ── proposals ────────────────────────────────────────────────────────────
 
     def propose(self, operations: Any, *, origin: str, session_id: str, reason: str,
-                tainted: bool = False) -> dict | None:
+                tainted: bool = False, imported: list[dict] | None = None) -> dict | None:
         """Record a held write. Returns the record (an identical pending one when there is
         one), or None when there is nothing to hold or no room for it (:data:`MAX_PENDING`,
-        :data:`MAX_UNTRUSTED`).
+        :data:`MAX_UNTRUSTED`). *imported*: the rows of the import file it decides, with the
+        file each came from (``imported_memory.offer``); one without room stays there.
         Saved before it returns; a record that cannot be saved raises and is not kept."""
         ops = clean_operations(operations)
         if not ops or origin in DIRECT:
             return None
-        return self._propose(ops, origin, session_id, reason, tainted)
+        return self._propose(ops, origin, session_id, reason, tainted, imported=imported)
 
     def propose_all(self, operations: Any, queue: Any, *, origin: str, session_id: str, reason: str,
                     tainted: bool = False) -> tuple[list[dict], int]:
@@ -979,7 +985,7 @@ class MemoryProposalStore(JsonStore):
                 or len(rec.get("operations") or []) >= MAX_OPERATIONS
                 or self._now() - float(rec.get("ts") or 0.0) >= COLLECT_FOR_S)
 
-    def _propose(self, ops, origin, session_id, reason, tainted, *, direct=None):
+    def _propose(self, ops, origin, session_id, reason, tainted, *, direct=None, imported=None):
         with self._lock:
             pending = [rec for rec in self._items.values() if rec.get("status") == STATUS_PENDING]
             for rec in pending:
@@ -987,9 +993,11 @@ class MemoryProposalStore(JsonStore):
                     prior = rec.get("direct")
                     if prior and rec["id"] == _direct_id(origin, ops, {**direct, "nonce": prior["nonce"]}):
                         return _copy(rec)
-                elif rec.get("operations") == ops:
+                elif rec.get("operations") == ops and imported in (None, rec.get("imported")):
                     return _copy(rec)
             if self._no_room(origin, tainted, per_writer=direct is not None and bool(tainted)):
+                if imported is not None:
+                    return None                     # not lost: it stays in the import file
                 # Counted and saved, so the owner is told how many were not kept.
                 self._dropped += 1
                 try:
@@ -1007,6 +1015,8 @@ class MemoryProposalStore(JsonStore):
                    "ts": self._now()}
             if direct is not None:
                 rec["direct"] = direct
+            if imported is not None:
+                rec["imported"] = deepcopy(imported)
             self._items[pid] = rec
             self._trim_locked()
             try:
@@ -1323,7 +1333,8 @@ class MemoryProposalStore(JsonStore):
         callers run it off the event loop."""
         with self._swap_lock:
             self._clean = {}
-        with self._apply_lock, self._lock:
+        with self.imports_lock, self._apply_lock, self._lock:
+            self.forgot_at = self._now()
             count = len(self._items)
             cards = [rec.get("card") for rec in self._items.values()
                      if rec.get("status") in (STATUS_PENDING, STATUS_APPLYING) and rec.get("card")]
@@ -1375,6 +1386,9 @@ def _sane(key: str, rec: Any) -> dict | None:
             damaged = True
     if not isinstance(rec.get("operations"), list):
         damaged = True
+    if ("imported" in rec or rec.get("origin") == imported_memory.ORIGIN) \
+            and not imported_memory.valid_origins(rec.get("imported")):
+        damaged = True                    # the owner could not see where it came from
     out = {**rec, "id": key, "operations": ops}
     open_or_unknown = out.get("status") in (STATUS_PENDING, STATUS_APPLYING) or out.get("status") not in _KNOWN_STATUSES
     if (damaged or not ops) and open_or_unknown or out.get("status") not in _KNOWN_STATUSES:
@@ -1421,9 +1435,10 @@ def card_summary(rec: dict) -> str:
            held_writes.SEED_ORIGIN: "Start-up facts",
            held_writes.TURN_ORIGIN: "Conversation indexing",
            held_writes.SITUATION_ORIGIN: "Situation awareness",
+           imported_memory.ORIGIN: "Memory import",
            held_writes.CAPTURE_ORIGIN: "Captured text"}.get(rec.get("origin"), "Background review")
     line = f"{who} proposes {count} memory write{'s' if count != 1 else ''}"
-    if rec.get("tainted") and rec.get("origin") != held_writes.CAPTURE_ORIGIN:
+    if rec.get("tainted") and rec.get("origin") not in (held_writes.CAPTURE_ORIGIN, imported_memory.ORIGIN):
         line += " from a conversation that read untrusted content or was not watched from its start"
     return line + " (read them in Long-Term Memory before deciding)"
 
@@ -1441,6 +1456,8 @@ def public(rec: dict | None) -> dict | None:
             "operations": [{"target": op.get("target"), "text": op.get("text"),
                             **({"outcome": op["outcome"]} if op.get("outcome") else {})}
                            for op in ops if isinstance(op, dict)]}
+    if imported_memory.valid_origins(rec.get("imported")):
+        result["imported"] = [{"source": item["source"], "file": item["file"]} for item in rec["imported"]]
     if "direct" in rec:
         result["operations"] = []
         if rec["direct"].get("actor"):
@@ -1455,6 +1472,23 @@ def public(rec: dict | None) -> dict | None:
             if rec.get(field):
                 result[field] = rec[field]
     return result
+
+
+def _put_whole(ring: Any, texts: list[str]) -> str:
+    """Add the entries of one imported line to *ring*, all or none. A locked ring or a hand
+    edit that cannot be taken raises, as ``ring.put`` does."""
+    ring.sync_from_disk()
+    for _attempt in range(3):
+        held = ring.list()
+        fresh = [text for text in texts if text not in held]
+        if not fresh:
+            return "duplicate"
+        after = [*held, *fresh]
+        if len(after) > ring.cap or (ring.char_budget is not None and ring.chars(after) > ring.char_budget):
+            return "refused"
+        if ring.compare_and_set(held, after):
+            return "added"
+    raise RuntimeError("the agent notes kept changing")
 
 
 def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool],
@@ -1492,7 +1526,18 @@ def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool]
             module = None
         written: dict[str, int] = {}
         silent: set[str] = set()
-        for index, op in enumerate(rec.get("operations") or []):
+        ops = rec.get("operations") or []
+        if rec.get("imported") and len(ops) > 1:
+            ring = getattr(module, TARGETS["memory"], None) if module is not None else None
+            texts = [op["text"] for op in ops]
+            whole = ("memory_off" if ring is None else "blocked" if detect(" ".join(texts))
+                     else _put_whole(ring, texts))
+            for index, op in enumerate(ops):
+                note(index, whole)
+                op["outcome"] = whole
+            if whole == "added":
+                written["memory"] = len(ops)
+        for index, op in enumerate(ops):
             if op.get("outcome") in _FINAL or op.get("target") in silent:
                 continue
             if op.get("target") in held_writes.LABELS:

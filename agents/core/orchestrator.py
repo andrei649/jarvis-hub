@@ -1936,8 +1936,11 @@ class Orchestrator:
             from .learning.direct_memory import settle_off_loop
             apply = self._memory_proposal_apply(asyncio.get_running_loop())
             if proposal_id is not None:
-                return await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
-            return await settle_off_loop(store.settle, queue, apply)
+                settled = await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
+            else:
+                settled = await settle_off_loop(store.settle, queue, apply)
+            await self._offer_imported_memory(store)
+            return settled
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1952,9 +1955,11 @@ class Orchestrator:
             return {"ok": False, "reason": "unavailable"}
         try:
             from .learning.direct_memory import settle_off_loop
-            return await settle_off_loop(
+            decided = await settle_off_loop(
                 store.decide, str(proposal_id), bool(approved), getattr(self, "action_approvals", None),
                 self._memory_proposal_apply(asyncio.get_running_loop()), by=by, reason=reason)
+            await self._offer_imported_memory(store)
+            return decided
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1962,6 +1967,16 @@ class Orchestrator:
             # the next settle (the list, a restart) brings the proposal to it.
             logger.warning("memory proposal %s could not be decided now", proposal_id, exc_info=True)
             return {"ok": False, "reason": "unavailable"}
+
+    async def _offer_imported_memory(self, store) -> None:
+        """SW-02 — what ``nerva import`` queued joins the held memory writes, and what the owner
+        decided about it is written back. Never raises: a decision already made stands."""
+        from .learning import imported_memory
+        from .learning.direct_memory import settle_off_loop
+        try:
+            await settle_off_loop(imported_memory.offer, store, getattr(self, "action_approvals", None))
+        except Exception:
+            logger.warning("imported facts could not be offered for review", exc_info=True)
 
     def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None,
                       agents: tuple = ()):

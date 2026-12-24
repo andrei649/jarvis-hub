@@ -612,7 +612,7 @@ Why this is yours: the copy holds your private conversations. Agents work only o
    python scripts/nerva.py -p trial import apply --from hermes --home "$copy" --only skills,persona,memory
    Get-ChildItem "$data\imports", "$data\skills"
    ```
-   The new files must be listed. Skills wait for your review. The persona is only a preview file. Imported facts cannot be approved from any screen until an agent adds that.
+   The new files must be listed. Skills wait for your review. The persona is only a preview file. Each imported fact waits in **Memory**, then **Long-Term Memory**, once the profile runs (step 7). Approving one needs saved facts to be on: `python scripts/nerva.py -p trial config set cognition.enabled true`.
 7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. With the hub running, as here, the restore is an approval that you accept in another window. With the hub stopped, `python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --confirm RESTORE` restores at once and you can skip the approval and the restart below:
    ```powershell
    python scripts/nerva.py -p trial backup restore ARCHIVE_NAME

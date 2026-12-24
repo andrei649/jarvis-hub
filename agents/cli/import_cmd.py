@@ -163,6 +163,8 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
         ctx.say(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
         for section in sections:
             ctx.say(ni._summary_line(section, report["sections"].get(section)))
+    for line in ni.memory_lines(reports):
+        ctx.say(line)
     if line := ni.tokens_left_line(reports):
         ctx.say(line)
     if not apply:

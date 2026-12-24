@@ -783,15 +783,18 @@ async def test_the_recall_self_test_keeps_its_made_up_facts_out_of_the_owners_st
 
 
 async def test_facts_imported_on_the_command_line_are_queued_and_reach_no_store(graph_hub):  # noqa: F811
-    """`nerva import apply` fills a queue file; nothing in the hub reads it into memory."""
+    """`nerva import apply` fills a queue file; the hub only offers it for review
+    (tests/test_sw02_imported_memory_review.py), whatever the switch says."""
     from scripts import nerva_import
 
     fact = nerva_import.parse_memory_facts("- Name: Ana Test\n", "hermes", "MEMORY.md")[0]
-    waiting = nerva_import.PendingMemoryStore(graph_hub.tmp / "imports.db")
+    waiting = nerva_import.PendingMemoryStore(graph_hub.tmp / "imports" / "imports.db")
     assert waiting.enqueue(fact) and [row["status"] for row in waiting.list()] == [nerva_import.PENDING]
     readers = [file.relative_to(repo_root).as_posix() for file in (repo_root / "agents").rglob("*.py")
                if "PendingMemoryStore(" in file.read_text(encoding="utf-8")]
-    assert readers == ["agents/cli/import_cmd.py"]
+    assert sorted(readers) == ["agents/cli/import_cmd.py", "agents/core/learning/imported_memory.py"]
+    (record,) = _pending(graph_hub)
+    assert record["reason"] == "imported_memory" and record["status"] == "pending"
     assert graph_hub.graph.get_entity("Ana Test") is None and _rings(graph_hub) == ([], [])
 
 
@@ -822,6 +825,7 @@ WRITERS = {
     "agents/core/learning/direct_memory.py:write": APPLIED,
     "agents/core/learning/held_writes.py:_add_relation": APPLIED,
     "agents/core/learning/held_writes.py:write": APPLIED,
+    "agents/core/learning/memory_proposals.py:_put_whole": APPLIED,
     "agents/core/learning/memory_proposals.py:apply": APPLIED,
     "agents/core/local_docs.py:__init__": APPLIED,
     "agents/core/local_docs.py:index": APPLIED,
@@ -1061,6 +1065,10 @@ NOT_MEMORY = {
     "agents/core/routers/skills.py: getattr(orch, 'intent_log', None)",
     "agents/core/skills/curator_operations.py: entry['pending_archive_ids']",
     "agents/core/skills/curator_operations.py: state['leftovers']",
+    "agents/cli/client.py: had",
+    "agents/cli/trial.py: daily_trial",                                    # the log of a trial's days
+    "agents/core/chat_wire.py: _open_wires",
+    "agents/core/skills/package_scan.py: store",                           # what a skill scan found
     "agents/web.py: HTTP_METRICS",
     "agents/web.py: queue",
 }

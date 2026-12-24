@@ -26,9 +26,9 @@ What each foreign artefact becomes (and what it never becomes):
   ``SOUL.local.md`` — adopting a persona stays an owner edit.
 * **memory**   (MEMORY.md) → facts marked **tainted** (``security.taint``) that each
   cross the ``kg.write`` kernel kind through an *injected* authorizer. The default
-  authorizer only ever QUEUEs: facts land in a pending store the owner approves;
-  nothing self-authorizes a knowledge-graph write. Injection-flagged lines are
-  denied at the contract and reported, not queued.
+  authorizer only ever QUEUEs: facts land in ``data/imports/imports.db``, and the hub
+  asks the owner about each in its memory review (``learning/imported_memory.py``).
+  Injection-flagged lines are denied at the contract and reported, not queued.
 * **tokens**   (.env / openclaw.json / settings.json env) → ``SecretStore`` under the
   original name, never printed (reports carry a masked form only). Copied only when
   ``--only`` names ``tokens``; otherwise the report says how many were left behind.
@@ -51,8 +51,6 @@ import sqlite3
 import stat
 import sys
 import tempfile
-import threading
-import time
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -69,6 +67,13 @@ from agents.core.automation_contracts import (  # noqa: E402
     contract_denial,
     predicate,
 )
+from agents.core.learning.imported_memory import (  # noqa: E402, F401 - also this module's names for its callers
+    APPROVED,
+    KG_WRITE_KIND,
+    PENDING,
+    REJECTED,
+    PendingMemoryStore,
+)
 from agents.core.security import quarantine, taint  # noqa: E402
 from agents.core.skills.importer import (  # noqa: E402
     MIGRATION_SOURCES,
@@ -79,7 +84,6 @@ from agents.core.skills.importer import (  # noqa: E402
     rescan_imported,
 )
 
-KG_WRITE_KIND = "kg.write"
 SKILL_INSTALL_KIND = "skill.install"
 IMPORT_ORIGIN = "external"
 SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens")
@@ -87,7 +91,8 @@ SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens")
 DEFAULT_SECTIONS: tuple[str, ...] = ("skills", "persona", "memory")
 
 _MAX_FACTS_PER_FILE = 200
-_MAX_OBJECT_CHARS = 500
+#: A longer line could never be saved whole (``core_block.MEMORY_CHAR_BUDGET``): it is left out and counted.
+_MAX_OBJECT_CHARS = 2000
 _MAX_PERSONA_CHARS = 64 * 1024
 _PREDICATE_RE = re.compile(r"[^a-z0-9]+")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
@@ -244,6 +249,7 @@ class MemoryFact:
     source: str
     origin_file: str
     injection_flags: tuple[str, ...] = ()
+    line: str = ""                       # as written in the file, without its bullet
 
     def __post_init__(self) -> None:
         if self.source not in MIGRATION_SOURCES:
@@ -300,8 +306,14 @@ def _predicate_slug(key: str) -> str:
 def parse_memory_facts(text: str, source: str, origin_file: str = "") -> tuple[MemoryFact, ...]:
     """MEMORY.md → tainted facts. ``- Key: value`` becomes ``owner <key> value``;
     any other non-empty line (bullet or paragraph) becomes ``owner note <text>``.
-    Headings, code fences and blank lines are skipped; output is bounded."""
+    Headings, code fences, separators and blank lines are skipped; output is bounded."""
+    return _read_memory(text, source, origin_file)[0]
+
+
+def _read_memory(text: str, source: str, origin_file: str) -> tuple[tuple[MemoryFact, ...], int]:
+    """The facts of one MEMORY.md, and how many lines the bounds left out of them."""
     facts: list[MemoryFact] = []
+    left_out = 0
     in_fence = False
     for raw_line in (text or "").splitlines():
         line = raw_line.rstrip()
@@ -312,22 +324,23 @@ def parse_memory_facts(text: str, source: str, origin_file: str = "") -> tuple[M
             continue
         bullet = _BULLET_RE.match(line)
         body = (bullet.group(1) if bullet else line).strip()
-        if not body:
+        if not any(char.isalnum() for char in body):       # "§" between Hermes entries, "---"
             continue
         kv = _KV_RE.match(body)
         if kv and kv.group(2).strip():
             pred, obj = _predicate_slug(kv.group(1)), kv.group(2).strip()
         else:
             pred, obj = "note", body
-        obj = obj[:_MAX_OBJECT_CHARS]
+        if len(obj) > _MAX_OBJECT_CHARS or len(facts) >= _MAX_FACTS_PER_FILE:
+            left_out += 1
+            continue
         facts.append(MemoryFact(
             subject="owner", predicate=pred, object=obj, source=source,
             origin_file=origin_file,
-            injection_flags=tuple(quarantine.detect_injection(obj)),
+            # The whole line, the way the prompt block that would carry it is scanned.
+            injection_flags=tuple(quarantine.detect_injection_normalized(body)), line=body,
         ))
-        if len(facts) >= _MAX_FACTS_PER_FILE:
-            break
-    return tuple(facts)
+    return tuple(facts), left_out
 
 
 # ── tokens ───────────────────────────────────────────────────────────────────
@@ -508,96 +521,6 @@ def build_persona_preview(source: DetectedSource) -> PersonaPreview | None:
     )
 
 
-# ── pending memory store (owner approves before anything reaches the graph) ───
-
-PENDING = "pending"
-APPROVED = "approved"
-REJECTED = "rejected"
-_TRANSITIONS: dict[str, frozenset[str]] = {
-    PENDING: frozenset({APPROVED, REJECTED}),
-    APPROVED: frozenset(),
-    REJECTED: frozenset(),
-}
-_SCHEMA_VERSION = 1
-
-
-class PendingMemoryStore:
-    """SQLite (WAL) queue of imported facts awaiting owner approval.
-
-    Strict transition table (``pending → approved | rejected``; terminals never
-    exit), one ``threading.Lock`` per store, fingerprint-keyed (a fact is queued
-    once). Approval here records the owner's decision; the graph write itself is
-    whoever drains ``approved`` rows (HUD/route, integrator-wired).
-    """
-
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS pending_memory ("
-                " fingerprint TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,"
-                " subject TEXT NOT NULL, predicate TEXT NOT NULL, object TEXT NOT NULL,"
-                " origin_file TEXT NOT NULL, taint_source TEXT NOT NULL,"
-                " injection_flags TEXT NOT NULL, status TEXT NOT NULL,"
-                " created_at REAL NOT NULL, decided_at REAL)"
-            )
-            if int(conn.execute("PRAGMA user_version").fetchone()[0]) < _SCHEMA_VERSION:
-                conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def enqueue(self, fact: MemoryFact, now: float | None = None) -> bool:
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO pending_memory VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
-                (fact.fingerprint, KG_WRITE_KIND, fact.source, fact.subject, fact.predicate,
-                 fact.object, fact.origin_file, fact.taint_source,
-                 json.dumps(list(fact.injection_flags)), PENDING,
-                 time.time() if now is None else float(now)),
-            )
-            return cur.rowcount == 1
-
-    def list(self, status: str | None = None) -> list[dict]:
-        query = "SELECT * FROM pending_memory"
-        params: tuple = ()
-        if status is not None:
-            query += " WHERE status = ?"
-            params = (status,)
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(query + " ORDER BY created_at, fingerprint", params).fetchall()
-        out = []
-        for row in rows:
-            item = dict(row)
-            item["injection_flags"] = json.loads(item["injection_flags"])
-            item["metadata"] = taint.mark({}, item["taint_source"])
-            out.append(item)
-        return out
-
-    def transition(self, fingerprint: str, new_status: str, now: float | None = None) -> bool:
-        if new_status not in _TRANSITIONS:
-            raise ValueError(f"unknown status: {new_status!r}")
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT status FROM pending_memory WHERE fingerprint = ?", (fingerprint,)
-            ).fetchone()
-            if row is None or new_status not in _TRANSITIONS[row["status"]]:
-                return False
-            conn.execute(
-                "UPDATE pending_memory SET status = ?, decided_at = ? WHERE fingerprint = ?",
-                (new_status, time.time() if now is None else float(now), fingerprint),
-            )
-            return True
-
-    def count(self, status: str | None = None) -> int:
-        return len(self.list(status))
-
-
 # ── authorizer seam ──────────────────────────────────────────────────────────
 
 
@@ -734,18 +657,25 @@ class ImportRunner:
         self.update_skills = update_skills
         self.skill_backup_dir = skill_backup_dir
         self.approval_revoker = approval_revoker
+        #: Memory files with lines the last read left out: ``{file, lines}`` (``lines`` None: all of it).
+        self.memory_left_out: list[dict] = []
 
     # -- read side (shared by plan and apply; never writes) --
 
     def memory_facts(self) -> tuple[MemoryFact, ...]:
         facts: list[MemoryFact] = []
         seen: set[str] = set()
+        self.memory_left_out = []
         for path in self.source.memory_files:
             try:
                 text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
+                self.memory_left_out.append({"file": str(path), "lines": None})
                 continue
-            for fact in parse_memory_facts(text, self.source.source, str(path)):
+            found, left_out = _read_memory(text, self.source.source, str(path))
+            if left_out:
+                self.memory_left_out.append({"file": str(path), "lines": left_out})
+            for fact in found:
                 if fact.fingerprint not in seen:
                     seen.add(fact.fingerprint)
                     facts.append(fact)
@@ -847,10 +777,8 @@ class ImportRunner:
             if denial:
                 row.update(status="denied", reason=denial)
             elif dry_run:
-                pending = self.pending_store is not None and any(
-                    r["fingerprint"] == fact.fingerprint for r in self.pending_store.list()
-                )
-                row.update(status="already_pending" if pending else "would_queue", reason="")
+                known = self.pending_store.status(fact.fingerprint) if self.pending_store is not None else None
+                row.update(status=f"already_{known}" if known else "would_queue", reason="")
             else:
                 row.update(self._mediate(fact))
             out.append(row)
@@ -873,7 +801,8 @@ class ImportRunner:
         if self.pending_store is None:
             return {"status": "skipped", "reason": "pending_store_unset"}
         queued = self.pending_store.enqueue(fact)
-        return {"status": "queued" if queued else "already_pending", "reason": reason}
+        return {"status": "queued" if queued else f"already_{self.pending_store.status(fact.fingerprint)}",
+                "reason": reason}
 
     def _tokens(self, dry_run: bool) -> list[dict]:
         out = []
@@ -899,6 +828,7 @@ class ImportRunner:
             report["sections"]["persona"] = self._persona(dry_run)
         if "memory" in self.sections:
             report["sections"]["memory"] = self._memory(dry_run)
+            report["memory_left_out"] = self.memory_left_out
         if "tokens" in self.sections:
             report["sections"]["tokens"] = self._tokens(dry_run)
         else:
@@ -1121,6 +1051,24 @@ def tokens_left_line(reports: list[dict]) -> str:
     found = ", ".join(f"{name} {row['count']}" for name, row in left)
     return (f"  ({total} token{'' if total == 1 else 's'} left behind, not copied: {found}. To include them, "
             f"run the same command with {left[0][1]['include_with']})")
+
+
+def memory_lines(reports: list[dict]) -> list[str]:
+    """What a person has to know about the imported facts beyond their counts."""
+    out = []
+    for item in (item for report in reports for item in report.get("memory_left_out") or []):
+        if item["lines"] is None:
+            out.append(f"  ({item['file']} could not be read as text and was left out)")
+        else:
+            out.append(f"  ({item['lines']} line{'' if item['lines'] == 1 else 's'} of {item['file']} left out: "
+                       f"at most {_MAX_FACTS_PER_FILE} facts are read from a file, each up to {_MAX_OBJECT_CHARS} characters)")
+    waiting = sum(row.get("status") in ("queued", "already_pending")
+                  for report in reports for row in report["sections"].get("memory") or [])
+    if waiting:
+        out.append(f"  ({waiting} imported fact{' waits' if waiting == 1 else 's wait'} for you and "
+                   f"{'is' if waiting == 1 else 'are'} not in memory yet. With the hub running, decide each in "
+                   "Memory → Long-Term Memory, or with `nerva memory pending` for the same profile)")
+    return out
 
 
 def overwrite_needs_tokens(sections) -> str:
@@ -1607,6 +1555,8 @@ async def _main_async(args) -> int:
             report["sections"].get("skills"), applied_update=args.apply and args.update
         ):
             print(line)
+    for line in memory_lines(reports):
+        print(line)
     if line := tokens_left_line(reports):
         print(line)
     if not args.apply:

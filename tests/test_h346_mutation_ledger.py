@@ -1518,7 +1518,7 @@ _NOT_A_SKILL = {
     ("e2e_sync.py", "E2ESync._stage_candidate"): "the inbox of skills from another machine",
     ("e2e_sync.py", "_write_private_json"): "the inbox of skills from another machine",
     ("nerva_import.py", "ImportRunner._persona"): "the imported persona",
-    ("nerva_import.py", "PendingMemoryStore.__init__"): "the imported memories",
+    ("imported_memory.py", "PendingMemoryStore.__init__"): "the imported memories",
     ("nerva_import.py", "_copy_file_restricted"): "a copy of the folder that is imported from",
     ("nerva_import.py", "cleanup_source"): "the folder that is imported from",
     ("orchestrator.py", "Orchestrator.promote_bench_agent"): "an agent's folder",
