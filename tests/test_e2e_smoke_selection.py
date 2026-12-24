@@ -110,7 +110,8 @@ def test_every_other_run_keeps_the_full_suite(event, inputs):
     assert "npm run e2e:smoke" not in ran
     assert ran[0] == 'npm run e2e -- --project="$E2E_PROJECT"'
     assert [c.rsplit(" ", 1)[-1] for c in ran[1:]] == ["playwright.workspace.config.ts",
-                                                      "playwright.routing-consent.config.ts"]
+                                                      "playwright.routing-consent.config.ts",
+                                                      "playwright.memory-graph.config.ts"]
     assert len(projects(event, inputs)) == (4 if event == "schedule" else 1)
 
 
