@@ -433,6 +433,8 @@ def test_an_install_under_the_other_name_is_refused_while_the_first_service_exis
     # The way out it names works, and then the new name installs.
     step = f"service uninstall --name {old.removesuffix('.service')}"
     assert f"nerva {step}" in err
+    kept = f"--name {old.removesuffix('.service')}"
+    assert f"`nerva service install {kept}` updates its file" in err
     assert _service(units, "uninstall", name=old.removesuffix(".service"))[0] == 0
     assert _service(units, "install", name=new.removesuffix(".service"))[0] == 0
 
@@ -461,6 +463,7 @@ def test_another_checkouts_service_refuses_with_steps_that_fit_it(units):
     code, _out, err = _service(units, "install", name="nerva")
     assert code == 1 and "systemctl --user disable --now jarvis-hub" in err
     assert "nerva service uninstall" not in err, "that command refuses a file it did not write"
+    assert "To keep it, do nothing" in err and "updates its file" not in err, "nor would an install replace it"
 
 
 @_POSIX_SERVICE_UNIT
@@ -488,6 +491,7 @@ def test_a_host_with_both_services_is_refused_with_the_reason_until_one_is_named
     for action, name in (("install", "jarvis-hub"), ("install", "nerva"), ("uninstall", None)):
         code, _out, err = _service(units, action, name=name)
         assert code == 1 and "two hubs on one data folder" in err, action
+        assert "To keep it" not in err, "with both there, doing nothing keeps both"
         assert len(list(units.user.iterdir())) == 2
     code, out, _ = _service(units, "show")
     assert code == 0 and "two hub services" in out and JARVIS in out and NERVA in out

@@ -14372,6 +14372,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/{agent_id}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Picture
+         * @description H244 — the picture the owner gave this agent, as a data address: ``{agent, picture}``,
+         *     where ``picture`` is null for an agent without one.
+         */
+        get: operations["get_agent_picture_api_agents__agent_id__picture_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/agents/{agent_id}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Agent Picture
+         * @description H244 — give an agent a picture: a PNG, JPEG or WebP as a data address. The hub keeps a small
+         *     copy of its pixels only, under the agent's id, through a rename and a retirement.
+         */
+        put: operations["put_agent_picture_api_admin_agents__agent_id__picture_put"];
+        post?: never;
+        /**
+         * Delete Agent Picture
+         * @description H244 — take an agent's picture away; its glyph is shown again.
+         */
+        delete: operations["delete_agent_picture_api_admin_agents__agent_id__picture_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/opinions": {
         parameters: {
             query?: never;
@@ -21251,6 +21297,11 @@ export interface components {
         AgentOpinionsResponse: {
             /** Opinions */
             opinions: components["schemas"]["AgentOpinion"][];
+        };
+        /** AgentPictureBody */
+        AgentPictureBody: {
+            /** Data Url */
+            data_url: string;
         };
         /** AgentRenameBody */
         AgentRenameBody: {
@@ -49772,6 +49823,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_agent_picture_api_agents__agent_id__picture_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_agent_picture_api_admin_agents__agent_id__picture_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentPictureBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_agent_picture_api_admin_agents__agent_id__picture_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

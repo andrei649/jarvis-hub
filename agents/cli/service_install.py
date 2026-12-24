@@ -256,17 +256,25 @@ def _unit_named(kind: str, name: str | None) -> str | None:
     return f"{name}.service"
 
 
+def _written_here(unit, root: Path) -> bool:
+    """Whether ``nerva service`` of the checkout *root* wrote *unit* (an ``InstalledUnit``),
+    so that it also replaces and removes it."""
+    path = Path(unit.path)
+    if path != _target("systemd", unit.name):
+        return False
+    with contextlib.suppress(ServiceError, OSError):
+        return _ours(_read_existing(path) or b"", root, "systemd")
+    return False
+
+
 def _removal_step(unit, root: Path) -> str:
     """How the owner removes *unit* (an ``InstalledUnit``), as a step that works for it."""
     stem = _stem(unit.name)
     if unit.scope == "system":
         return (f"`sudo systemctl disable --now {stem}`, then remove {unit.path} "
                 "(deploy/systemd/README.md, \"Rename the services\")")
-    path = Path(unit.path)
-    if path == _target("systemd", unit.name):
-        with contextlib.suppress(ServiceError, OSError):
-            if _ours(_read_existing(path) or b"", root, "systemd"):
-                return f"`nerva service uninstall --name {stem}`"
+    if _written_here(unit, root):
+        return f"`nerva service uninstall --name {stem}`"
     return f"`systemctl --user disable --now {stem}`, then remove {unit.path}"
 
 
@@ -280,11 +288,13 @@ def _refuse_a_second_service(unit: str, root: Path) -> None:
     if beside:
         paths = " and ".join(other.path for other in beside)
         steps = "; ".join(_removal_step(other, root) for other in beside)
+        keep = ""
+        if all(other.name != unit for other in found):   # else doing nothing would keep both
+            keep = " To keep it, do nothing" + (
+                f"; `nerva service install --name {_stem(beside[0].name)}` updates its file"
+                if all(_written_here(other, root) for other in beside) else "") + "."
         raise ServiceError(f"the hub is a service already ({paths}), and {TWO_HUBS}. "
-                           f"Nothing was changed. To go on as {unit}, first remove the other: {steps}. "
-                           "To keep it, do nothing"
-                           + (f"; `--name {_stem(beside[0].name)}` updates its file"
-                              if all(other.scope == "user" for other in beside) else ""))
+                           f"Nothing was changed. To go on as {unit}, first remove the other: {steps}.{keep}")
     unread = [path for path in unreadable if not path.endswith(f"/{unit}")]
     if unread:
         raise ServiceError(f"could not tell whether {unread[0]} exists, and {TWO_HUBS}. Nothing was changed. "
