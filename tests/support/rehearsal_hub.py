@@ -135,7 +135,7 @@ class RehearsalHub:
         self._home = self.folder / "home"
         self._home.mkdir(parents=True)
         self._clone()
-        self._python = self._interpreter()
+        self.python = self._interpreter()
         self.data = Path(local_profiles.create({"JARVIS_HOME": str(self.folder / "data")}, profile)["data_root"])
         (self.data / ".env").write_text(
             f"JARVIS_ADMIN_TOKEN={self._token}\n"
@@ -209,7 +209,7 @@ class RehearsalHub:
 
     def run(self, *args: str, seconds: float = START_SECONDS) -> subprocess.CompletedProcess:
         """A Python program in the clone with the rehearsal's profile selected, until it ends."""
-        return subprocess.run([str(self._python), *args], cwd=self.checkout, env=self._environment(),  # nosec B603
+        return subprocess.run([str(self.python), *args], cwd=self.checkout, env=self._environment(),  # nosec B603
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=self._left(seconds), check=False)
 
@@ -228,7 +228,7 @@ class RehearsalHub:
         apart: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                                  else {"start_new_session": True})
         with self.log.open("ab") as log:
-            self._process = subprocess.Popen([str(self._python), *self._command(self.port)],  # nosec B603
+            self._process = subprocess.Popen([str(self.python), *self._command(self.port)],  # nosec B603
                                              cwd=self.folder, env=self._environment(), stdin=subprocess.DEVNULL,
                                              stdout=log, stderr=subprocess.STDOUT, **apart)
         seconds = self._left(START_SECONDS)

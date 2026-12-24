@@ -2,7 +2,8 @@
 
 ``python scripted_mcp_server.py <tools.json> <receipts.jsonl>``: the tools it lists are read
 when it starts, and every ``tools/call`` it receives is one line in the receipts file.
-Standard library only; it runs in the reduced environment Nerva gives a stdio server.
+Standard library only; it runs in the reduced environment Nerva gives a stdio server. It
+answers a ping, so a running hub's supervisor leaves it connected.
 """
 
 import json
@@ -28,6 +29,8 @@ def main() -> None:
             with receipts.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"tool": params.get("name"), "arguments": params.get("arguments")}) + "\n")
             result = {"content": [{"type": "text", "text": f"answer from {params.get('name')}"}]}
+        elif method == "ping":
+            result = {}
         else:
             result = None
         reply = {"jsonrpc": "2.0", "id": ident}

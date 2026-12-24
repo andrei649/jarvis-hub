@@ -52,6 +52,15 @@ The files are in `skill_ledger` in the data folder and are readable by your acco
 
 Later changes do not clear either report, and neither does dropping old entries. The comparison is as good as the audit log: someone who can also rewrite that log can hide a change, and once its retention has removed the rows, Nerva can no longer tell whether those lines were changed.
 
+## When the files of an approved skill change
+
+Your approval of a skill counts for the exact files you reviewed. When one of them changes outside Nerva, or a file is added, the skill is listed again under **Skills and procedures — pending review**, marked **changed since you approved it**. Open it to read the files as they are now, then approve or discard it.
+
+- The changed files are not used until you approve them. The skill is listed at once; the next message, or `/reload-skills`, also takes the copy out that was loaded before the change ([how that check works](#a-skill-is-checked-again-before-it-loads)).
+- An approval counts for the files that were on the screen. If they change once more before you press **Approve**, it is refused and you review them again.
+- If you put the approved files back, the skill is used again and the entry goes away, at the latest with the next message or `/reload-skills`.
+- This covers skills you approved here. A skill you wrote in the folder yourself and never approved is listed only when the check holds it.
+
 ## What the comparison covers
 
 - The catalog keeps up to 20 earlier packages per name. Choosing an older entry archives the outgoing package. Reopening the list shows the retained choices even when optional event logging is off. A published package can retain its previous moderation decision when restored.

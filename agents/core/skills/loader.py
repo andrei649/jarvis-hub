@@ -1396,6 +1396,7 @@ class SkillLoader:
             skill.trusted = False
             skill.sandboxed = True
             skill.signature_reason = "source-snapshot-invalid"
+            skill.hold = load_check.CHANGED if self._approval_store.tracks_path(path) else ""   # SW-04
             self._register(name, skill)
             logger.warning(
                 "Skill '%s' source was not a stable regular-file snapshot — "
@@ -2017,7 +2018,8 @@ def register(skill):
     def approve_generated_skill(self, name: str, expected_fingerprint: str | None = None) -> bool:
         """Persist an owner approval outside the skill tree, then activate it.
 
-        Pending generated skills and quarantined legacy approvals are eligible.
+        Pending generated skills, quarantined legacy approvals and a skill whose files
+        changed since its approval are eligible.
         The legacy in-tree marker can identify a re-approval candidate but never
         authorizes import by itself.
         """
@@ -2051,8 +2053,9 @@ def register(skill):
             and registered.sandboxed
             and _is_external_skill(skill_dir)
         )
-        # H343 — a skill whose files changed after its approval is up for review again.
-        held = bool(registered is not None and registered.hold)
+        # H343 — a skill whose files changed after its approval is up for review again; SW-04 —
+        # also before a message or a reload has held it.
+        held = bool(registered is not None and registered.hold) or self.changed_since_approval(skill_dir)
         if not pending_marker.exists() and not legacy_reapproval and not held:
             return False
         if not isinstance(expected_fingerprint, str) or not expected_fingerprint.startswith("sha256:"):
@@ -2122,12 +2125,36 @@ def register(skill):
         finally:
             admission.close()
         self._load_skill(skill_dir)
+        # SW-04: a changed skill may have a new name; the copy under the old one is replaced too.
+        mine = {key: skill for key, skill in list(self.skills.items()) if Path(getattr(skill, "path", "")) == skill_dir}
+        if any(skill.source_fingerprint == expected_fingerprint for skill in mine.values()):
+            for key, skill in mine.items():
+                if skill.source_fingerprint != expected_fingerprint:
+                    self.skills.pop(key, None)
         if safe_mode.enabled():
             # H275: _load_skill left it out, since it did not ship; it loads on a normal boot.
             logger.info("Generated skill '%s' approved; it loads on the next normal boot (safe mode)", name)
         else:
             logger.info("Generated skill '%s' approved + activated", name)
         return True
+
+    def changed_since_approval(self, path: Path) -> bool:
+        """Whether the owner approved the skill in ``path`` once and its files, as they are on
+        disk now, are not the approved ones (and not signed with this hub's key either). A copy
+        that was loaded before the change stays registered until the next turn, so this reads
+        the folder, not the registry. Files that cannot be read count as changed: nobody can
+        say they are the same. A folder that is gone holds nothing to review."""
+        path = Path(path)
+        if (path / "PENDING_REVIEW").exists() or not self._approval_store.tracks_path(path):
+            return False
+        try:
+            if not path.is_dir():
+                return False
+            snapshot = signing.source_snapshot(path)
+            _, reason = signing.verify_skill(path, snapshot=snapshot)
+        except (OSError, ValueError):
+            return True
+        return not _external_skill_may_import(path, reason, self._approval_store, snapshot)
 
     # ── H331: the owner reads a quarantined skill whole, and can discard it ──────────
 
@@ -2149,7 +2176,8 @@ def register(skill):
         """The folder of the quarantined skill ``name`` (its registry name or its on-disk
         slug), or None when no such skill awaits review. Only a real folder directly under
         a discovery root (the shipped tree or the owner's) holding a plain ``PENDING_REVIEW``,
-        or one the load check holds (H343), qualifies, so neither a crafted name nor a
+        one the load check holds (H343) or one whose approved files changed since
+        (:meth:`changed_since_approval`), qualifies, so neither a crafted name nor a
         symlink reaches outside the skills trees."""
         name = str(name or "")
         if not name or name in {".", ".."} or any(c in name for c in ("/", "\\", "\x00")):
@@ -2166,7 +2194,8 @@ def register(skill):
                 if skill_dir.is_symlink() or not skill_dir.is_dir():
                     continue
                 marker = skill_dir / "PENDING_REVIEW"
-                if marker.is_symlink() or not (marker.is_file() or self._held_at(skill_dir)):
+                if marker.is_symlink() or not (marker.is_file() or self._held_at(skill_dir)
+                                               or self.changed_since_approval(skill_dir)):
                     continue
                 parent = skill_dir.resolve().parent
                 if any(parent == root.resolve() for root in roots):
@@ -2199,12 +2228,13 @@ def register(skill):
             _review_entries(skill_dir, snapshot, skip=lambda rel: rel == "PENDING_REVIEW"),
             max_files=self.REVIEW_MAX_FILES, file_chars=self.REVIEW_FILE_CHARS,
             total_chars=self.REVIEW_TOTAL_CHARS)
+        changed = self.changed_since_approval(skill_dir)
         try:
             note = (skill_dir / "PENDING_REVIEW").read_text(encoding="utf-8", errors="replace")[:4096]
         except OSError:
-            from .load_check import HOLD_TEXT
+            from .load_check import CHANGED, HOLD_TEXT
 
-            note = HOLD_TEXT.get(self._held_at(skill_dir), "")
+            note = HOLD_TEXT.get(self._held_at(skill_dir) or (CHANGED if changed else ""), "")
         from . import package_scan
 
         try:
@@ -2221,6 +2251,7 @@ def register(skill):
             "description": str(getattr(skill, "description", "") or "") if skill is not None else "",
             "agents": list(getattr(skill, "agents", []) or []) if skill is not None else [],
             "review_note": note,
+            "changed_since_approval": changed,
             "files": files,
             "more_files": more,
             "warnings": _code_warnings(skill_dir),

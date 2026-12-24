@@ -91,5 +91,28 @@ With `NERVA_MCP_SDK_PYTHON` unset, pytest skips the trials that need the SDK. Th
 HTTP fixture binds a temporary loopback port and enables the HTTP client for
 that test only. Other H554 tests cover an Action Kernel denial and an approval
 queue that cannot take the card. In the hub trial the model's call is made
-directly, without a language model. Hostile server isolation, remote TLS and live paid providers remain
+directly, without a language model; the next section has one. Hostile server isolation, remote TLS and live paid providers remain
 outside the trial.
+
+## The same rules through a running hub, after a restart
+
+`tests/test_sw04_trust_rehearsal.py` starts the hub a person runs, on a throwaway
+profile, with a model and a small standard-library MCP server on the same machine.
+It needs no SDK and runs with the other tests. The server writes each `tools/call`
+it receives to its own file.
+
+A server with trust `full` and `require_tool_consent` needs two answers from the
+owner for each write that the model asks for in a chat: the approval card, and
+**Allow once** on the MCP page. The card alone sends nothing: the task ends with
+`consent_required`.
+
+| Step | Server's file |
+| --- | --- |
+| The model reads | The read |
+| The model asks for a write. The owner rejects the card | No new line |
+| The model asks for another write. The owner accepts the card and allows the tool once | That write |
+| The owner allows one more call, then revokes it. The hub starts again | No new line |
+| The model asks for both writes again. The owner accepts both cards and one left from before the restart | No new line |
+
+Consent is kept in memory. After a restart the MCP page counts no permission, also
+none that was given and not used.

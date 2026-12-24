@@ -1658,7 +1658,7 @@ function PendingSkillsPanelBody() {
               <strong>{s.name}</strong>
               {s.description && <span>{s.description}</span>}
               <span className="pending-skill-scope">
-                <Tag c="var(--amber)">{s.held ? 'held' : 'quarantined'}</Tag>
+                <Tag c="var(--amber)">{s.changed_since_approval ? 'changed since you approved it' : s.held ? 'held' : 'quarantined'}</Tag>
                 {/* H343 — an installed skill whose files changed, or hold a dangerous line. */}
                 {s.held && <span>{s.reason}</span>}
                 {arr(s, 'agents').length > 0 && <span>For {arr(s, 'agents').join(', ')}</span>}

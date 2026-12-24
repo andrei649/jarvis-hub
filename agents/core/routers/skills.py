@@ -14,6 +14,7 @@ import json
 import os
 import re
 import unicodedata
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -33,7 +34,7 @@ from agents.core.skills import hermes_catalog, pinned_update
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
-from agents.core.skills.load_check import HOLD_TEXT
+from agents.core.skills.load_check import CHANGED, HOLD_TEXT
 from agents.core.skills.signing import SkillSourceSnapshotError
 from agents.core.skills.validate import SkillDocumentInvalid
 from agents.core.paths import app_root
@@ -1782,7 +1783,6 @@ async def marketplace_uninstall(body: UninstallSkillBody):
     if removed:
         # Forget the skill in the live loader (match by on-disk path, not name).
         import contextlib
-        from pathlib import Path
         for key in [k for k, s in list(orch.skills.skills.items())
                     if Path(getattr(s, "path", "")).resolve() == removed_dir]:
             with contextlib.suppress(Exception):
@@ -2151,17 +2151,28 @@ def _held(skill) -> bool:
 @router.get("/api/skills/pending", dependencies=[Depends(admin_guard)])
 async def list_pending_skills():
     """CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
-    imported ones, and (H343) an installed one held because its files changed or are dangerous."""
+    imported ones, and (H343) an installed one held because its files changed or are dangerous.
+    SW-04: the folders of approved skills are read here, so an edit is listed at once, before a
+    message or a reload has held the skill (``changed_since_approval``). A held skill whose folder
+    is gone holds nothing to review."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    pending = [
-        {"name": name, "description": getattr(s, "description", ""), "agents": getattr(s, "agents", []),
-         # H343: an installed skill the load check holds, with why (its files changed, a dangerous line).
-         **({"held": s.hold, "reason": HOLD_TEXT[s.hold]} if _held(s) else {})}
-        for name, s in list(orch.skills.skills.items())
-        if getattr(s, "signature_reason", "") == _PENDING_REASON or _held(s)
-    ]
+
+    def read() -> list[dict]:
+        changed = getattr(orch.skills, "changed_since_approval", None)
+        rows = []
+        for name, s in list(orch.skills.skills.items()):
+            edited = bool(callable(changed) and getattr(s, "external", False) and changed(s.path))
+            hold = s.hold if _held(s) and Path(s.path).is_dir() else (CHANGED if edited else "")
+            if hold or getattr(s, "signature_reason", "") == _PENDING_REASON:
+                rows.append({"name": name, "description": getattr(s, "description", ""),
+                             "agents": getattr(s, "agents", []), "changed_since_approval": edited,
+                             # H343: why the load check holds it (its files changed, a dangerous line).
+                             **({"held": hold, "reason": HOLD_TEXT[hold]} if hold else {})})
+        return rows
+
+    pending = await asyncio.to_thread(read)
     return JSONResponse({"pending": pending, "count": len(pending)})
 
 
