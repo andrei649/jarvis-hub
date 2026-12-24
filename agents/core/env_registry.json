@@ -263,7 +263,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Local model for the background or on-demand conversation review (unset: the active local model, then google/gemma-4-31b-a4b).",
+   "purpose": "Local model for the background or on-demand conversation review (unset: the active local model, then the default model of the agents).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -902,7 +902,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Also run the golden eval suite through your real local backend in the companion eval gate; it fails closed if the lane cannot run.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_EVAL_LIVE_MIN_SCORE": {
    "aliases": [
@@ -913,9 +913,9 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Score floor of the live eval lane; 0.0 gates on regressions only.",
+   "purpose": "Mean score a live eval run needs to pass, from 0 to 1 (default 0.5).",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_EVAL_LIVE_MODEL": {
    "aliases": [
@@ -928,7 +928,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Model id the live eval lane runs (no default on purpose: the recorded baseline is per model).",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_EVAL_LIVE_URL": {
    "aliases": [
@@ -941,7 +941,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "OpenAI-compatible base URL the live eval lane sends chat completions to (default http://127.0.0.1:1234/v1, LM Studio; Ollama is http://127.0.0.1:11434/v1).",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_EVAL_STORE": {
    "aliases": [
@@ -1209,10 +1209,10 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "Stable host identifier bound into runtime and checkpoint provenance records.",
+   "purpose": "Name this hub owns chat rooms under, in place of the machine name and the selected profile.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
@@ -1924,7 +1924,7 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "",
    "purpose": "Base URL of the local Ollama server (default http://127.0.0.1:11434).",
@@ -2313,13 +2313,13 @@
     "JARVIS_REALITY_HARNESS"
    ],
    "namespace": "hub",
-   "type": "flag",
-   "default": false,
-   "default_varies": false,
+   "type": "text",
+   "default": "",
+   "default_varies": true,
    "section": "",
    "purpose": "Enable live integration reality-harness probes during verification runs.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_REQUIRE_REVIEWED_SKILLS": {
    "aliases": [
@@ -3792,7 +3792,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H652 — save every completed model turn whole (system prompt, prompt, tool calls, tool results, reply) under <data root>/trajectories/<session>.jsonl, secrets redacted, for training export: GET /sessions/{id}/trajectories or `nerva sessions…",
+   "purpose": "H652 — save every model turn whole (system prompt, prompt, tool calls, tool results, reply;",
    "required_when": "",
    "doc": ".env.example"
   },
