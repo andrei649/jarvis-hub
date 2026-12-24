@@ -24,6 +24,7 @@ from . import context_refs, turn_status
 logger = logging.getLogger("jarvis.context_pages")
 
 _NOT_READABLE = "the address is private, does not exist or did not answer with text"
+_NOT_OWNER = "only the owner can attach a page, and this message came without the owner's sign-in"
 _WHY = {
     "website_policy_unavailable": "the list of blocked sites could not be read",
     "site_blocked": "the site is on this hub's list of blocked sites",
@@ -81,7 +82,7 @@ async def read_pages(orch: Any) -> bool:
         return False
     pages = list(expansion.pages)
     if current_principal().admin is not True:
-        found = [(None, "only the owner can attach a page")] * len(pages)
+        found = [(None, _NOT_OWNER)] * len(pages)
     else:
         found = await asyncio.gather(*(_read(orch, page) for page in pages))
     before = len(expansion.attached)

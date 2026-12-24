@@ -3647,8 +3647,9 @@ class Orchestrator:
         from .session_transition import record_new_session
 
         if change.kind in {"retry", "branch", "compress"} and is_editor_conversation(base):
-            raise session_commands.ChangeRefused(
-                f"An editor holds this conversation by its id, so /{change.kind} cannot move it. Nothing changed.")
+            raise session_commands.ChangeRefused(session_commands.refusal(
+                change, f"An editor holds this conversation by its id, so /{change.kind} cannot move it. "
+                        "Nothing changed."))
         prepared = await session_commands.prepare(self, base, change)
         sid = await self.new_session(f"session_{uuid4().hex}")
         try:

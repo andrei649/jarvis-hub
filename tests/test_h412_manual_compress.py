@@ -144,6 +144,34 @@ async def test_the_answer_tells_a_no_op_an_abort_a_refusal_and_a_fallback_apart(
         assert len(lines) == 1, "it never said that it started"
 
 
+async def test_a_conversation_that_cannot_be_moved_is_a_refusal_in_the_same_words(cockpit, rig):  # noqa: F811
+    from agents.core.acp.sessions import PREFIX
+    from agents.core.commands import Principal
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+
+    orch, asked = rig.orch, []
+    orch._compression_summarizer = lambda: asked.append(1)
+    await _fill(orch)
+    with rig.monkeypatch.context() as other:
+        other.setattr("agents.core.session_commands.imported", lambda orch, sid: True)
+        lines, end = await _streamed("/compress --keep 2", "s")
+    assert end["text"].startswith("Compression refused: this conversation holds history imported"), end["text"]
+    assert [(line["phase"], line["outcome"]) for line in lines] == [("done", "refused")]
+    assert lines[0]["text"].startswith("Compression refused: ")
+    owner = bind_turn_principal(Principal(channel="web", sender=None, admin=True))
+    try:
+        editors = await orch._change_direct_session("/compress", "web", f"{PREFIX}0123456789abcdef")
+    finally:
+        reset_turn_principal(owner)
+    assert editors.startswith("Compression refused: an editor holds this conversation"), editors
+    assert asked == [] and editors.endswith("Nothing changed.")
+
+
+async def test_a_telegram_chat_with_no_conversation_has_nothing_to_compress(telegram):  # noqa: F811
+    reply = await telegram.say("/compress")
+    assert reply.startswith("Nothing to compress: ") and "Nothing changed." in reply, reply
+
+
 async def test_a_copy_that_cannot_be_saved_ends_as_an_abort_and_leaves_nothing_behind(door, rig):  # noqa: F811
     orch = rig.orch
     orch._compression_summarizer = lambda: _summary

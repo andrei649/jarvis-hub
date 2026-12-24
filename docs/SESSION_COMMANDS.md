@@ -233,12 +233,17 @@ emergency stop is on. Put an address with a comma or a bracket at its end in quo
 `@url:"https://example.com/a,"`.
 
 - Up to 8 references go into a message, 64,000 bytes each and 128,000 together. What is longer is
-  cut, and the message says so.
-- What cannot be added is named with the reason, and your message is sent without it.
+  cut, and the model is told so.
+- For what cannot be added, the model gets a line with the reason in its place, and your message is
+  still sent.
 - The text is given to the model as content, not as your words. An action the model proposes in
   that turn waits for your approval.
 - Only you can add a page, in the console, in `nerva chat` and in an editor. A message on Telegram,
-  a `/loop` and a scheduled job are sent as they are written.
+  a `/loop` and a scheduled job are sent as they are written. When the hub has an owner token, your
+  message has to come with it or from a browser signed in as the owner. The console opened at
+  `localhost` does not send the token with an ordinary message; `nerva chat` with
+  `JARVIS_ADMIN_TOKEN` set does. A guest with a
+  token of their own adds nothing, no file either.
 - `/retry` does not send such a message again: send it yourself, and the page is read anew.
 
 ## /compress — summarise the older messages now
@@ -267,9 +272,9 @@ The first words of the answer say how it ended:
 | --- | --- |
 | `Compressed, about 12,000 → 2,100 tokens` | A model wrote the summary. The answer says which one. |
 | `Compressed with a fallback, about …` | No model gave a usable summary, so a fixed digest took its place. The answer says why. |
-| `Nothing to compress` | There is no exchange older than the ones you keep. Nothing changed. |
+| `Nothing to compress` | There is no exchange older than the ones you keep, or no conversation yet. Nothing changed. |
 | `Compression aborted` | A copy or a reading you required first (see below) did not work, or the shorter conversation could not be saved. Nothing changed. |
-| `Compression refused` | The result would be no shorter. Nothing changed. |
+| `Compression refused` | The result would be no shorter, the conversation was imported from another tool, or an editor holds it. Nothing changed. |
 
 While another message of this conversation is being answered, `/compress` is answered like any
 other message then: it waits for its turn, or says that the conversation is busy.

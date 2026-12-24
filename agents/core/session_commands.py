@@ -489,6 +489,11 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
         raise
 
 
+def refusal(change: SessionChange, why: str) -> str:
+    """*why* a conversation cannot be changed; for ``/compress`` with the first words that say so."""
+    return f"Compression refused: {why[0].lower()}{why[1:]}" if change.kind == "compress" else why
+
+
 def not_done(change: SessionChange, otherwise: str) -> str:
     """The answer when *change* could not be saved and the chat stays where it was: *otherwise*,
     unless it was a ``/compress``, which names its end like any other of its ends."""
@@ -509,8 +514,8 @@ async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
         return Prepared(lead="Started a new conversation. Your previous conversation is still saved.",
                         title=change.text, copied=False)
     if await asyncio.to_thread(imported, orch, source):
-        raise ChangeRefused("This conversation holds history imported from another tool. "
-                            f"Review and copy it from Sessions on the desktop. {_UNCHANGED}")
+        raise ChangeRefused(refusal(change, "This conversation holds history imported from another tool. "
+                                            f"Review and copy it from Sessions on the desktop. {_UNCHANGED}"))
     reader = orch.memory.get_history
     turns = await (reader(source, include_board_sources=True) if change.kind in {"retry", "branch"}
                    else reader(source))

@@ -442,6 +442,8 @@ class ChannelSessionLifecycle:
                 if not known:
                     raise session_commands.ChangeRefused(
                         "There is no conversation to undo; nothing changed." if change.kind == "undo"
+                        else "Nothing to compress: there is no conversation here yet. Nothing changed."
+                        if change.kind == "compress"
                         else "There is no conversation here yet. Nothing changed.")
                 prepared = await session_commands.prepare(self.orch, actual, change)
                 key = generation_key(base, state.generation + 1)

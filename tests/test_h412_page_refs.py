@@ -179,6 +179,13 @@ async def test_a_guest_makes_the_hub_read_neither_an_address_nor_the_owners_file
     assert len(told) == 2 and not any("remember the milk" in call["prompt"] for call in desk.fake.calls)
 
 
+async def test_a_message_without_the_owners_sign_in_is_told_why_its_page_is_missing(desk, monkeypatch):
+    monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")     # and the console on this computer sends none
+    await _say("see @url:https://boats.example/today")
+    (prompt,) = _asked(desk, "not attached:")
+    assert desk.site.asked == [] and "this message came without the owner's sign-in" in prompt
+
+
 async def test_a_sign_in_or_an_endless_address_is_named_without_repeating_it():
     signed, endless = "https://me:pw@boats.example/x", "https://boats.example/" + "x" * 3000
     for address in (signed, endless):
