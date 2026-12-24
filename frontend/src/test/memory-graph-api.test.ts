@@ -149,6 +149,15 @@ describe('memory graph writes use only the mediated routes', () => {
     expect(init.method).toBe('DELETE');
   });
 
+  it('deletes as the owner when their token is stored: another user cannot end what the owner said (H447)', async () => {
+    vi.mocked(fetch).mockImplementation(async () => json({ ok: true, facts_retracted: 1 }));
+    await removeEntity('Dana');
+    localStorage.setItem('hud.admin_token', 'adm');
+    await removeEntity('Dana');
+    const sent = vi.mocked(fetch).mock.calls.map(call => (call[1]!.headers as Record<string, string>)['X-Admin-Token']);
+    expect(sent).toEqual([undefined, 'adm']);
+  });
+
   it('does not call a lost reply or a 500 "nothing changed": the result is unknown', async () => {
     vi.mocked(fetch).mockRejectedValue(new TypeError('network'));
     await expect(removeEntity('A')).rejects.toMatchObject({ code: 'unknown' });

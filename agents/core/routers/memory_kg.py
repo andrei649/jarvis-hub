@@ -832,22 +832,23 @@ async def kg_delete_entity(name: str, req: Request = None):
             return JSONResponse({"error": f"graph backend unavailable: {error}"}, status_code=503)
         if bt is None or present:
             return JSONResponse({"error": "not found"}, status_code=404)
-        retracted = await _kg_call(bt.retract_entity, name, source=who)
+        ended = await _kg_call(bt.end_entity, name, source=who)
         kept = 0 if who == "owner" else await _kg_call(bt.kept_from, who, name)
-        if not retracted:
+        if not ended:
             return JSONResponse({"error": "Only the owner can delete what the owner said or confirmed.",
                                  "facts_kept": kept}, status_code=403) if kept \
                 else JSONResponse({"error": "not found"}, status_code=404)
-        # The map may hold it under another spelling, or the name it was merged into.
-        await _redraw(get_orch(), await _kg_call(bt.naming, name))
-        return nocache_json({"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": retracted,
+        await _redraw(get_orch(), ended, draw=False)
+        return nocache_json({"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": len(ended),
                              "facts_kept": kept})
     # H206: the timeline must stop asserting what was just deleted. The facts
     # naming the entity are closed (history before now is kept) in this same, already
     # authorised handler. Per-turn ingestion may still re-create the entity later.
-    retracted = await _kg_call(bt.retract_entity, name, source=who) if bt is not None else 0
+    ended = await _kg_call(bt.end_entity, name, source=who) if bt is not None else []
     kept = await _kg_call(bt.kept_from, who, name) if bt is not None and who != "owner" else 0
-    return nocache_json({"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": retracted,
+    # H447: the map may hold it under another spelling too, or the name it was merged into.
+    await _redraw(get_orch(), ended, draw=False)
+    return nocache_json({"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": len(ended),
                          "facts_kept": kept})
 
 
@@ -1105,15 +1106,15 @@ async def _fact_change(fn, *args, **kwargs):
     return result, None
 
 
-async def _redraw(orch, changed: list[dict]) -> bool:
-    """Bring the live map in line with the timeline where *changed* touched it. The timeline
-    is the record: a map that cannot be reached does not undo the change, the answer says it
-    is behind."""
+async def _redraw(orch, changed: list[dict], draw: bool = True) -> bool:
+    """Bring the live map in line with the timeline where *changed* touched it; with *draw*
+    off, only take lines down. The timeline is the record: a map that cannot be reached does
+    not undo the change, the answer says it is behind."""
     updater = getattr(orch, "kg_updater", None)
     if updater is None:
         return False
     try:
-        await _kg_call(updater.sync, changed)
+        await _kg_call(updater.sync, changed, draw=draw)
         return True
     except Exception:
         logger.warning("the live map did not take a fact change", exc_info=True)

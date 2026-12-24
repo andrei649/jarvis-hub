@@ -16,11 +16,13 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Iterator
 from typing import Optional
 
 logger = logging.getLogger("jarvis.memory.incremental")
 
-_PN = r"[A-Z][\w-]+(?:\s+[A-Z][\w-]+)?"   # a proper noun (1–2 capitalized words)
+# a proper noun (1–2 capitalized words, "St. Gallen" included)
+_PN = r"(?:(?:St|Mt|Ft)\. )?[A-Z][\w-]+(?:\s+[A-Z][\w-]+)?"
 _ART = r"(?:a |an |the )?"
 
 # (compiled pattern, predicate or None→use group2 as predicate, object group index)
@@ -56,19 +58,74 @@ yes no ok okay so well hi hello hey please note remember fyi btw by the way actu
 for work a new job with her his their family
 """
 _RECENT = frozenset(_RECENT_WORDS.split())
-_WORD = re.compile(r"\w+")
-_SENTENCE_END = re.compile(r"[.!?\n]")
+_WORD = re.compile(r"\w+(?:['’]\w+)*")
+
+# A question, a condition or a guess states nothing: "did Dana live in Iasi", "if Dana lives in
+# Iasi", "I don't think Dana lives in Iasi". One of these words before the name, in the same
+# clause, tells.
+_NOT_STATED = frozenset({
+    "do", "does", "did", "dont", "doesnt", "didnt", "not", "never", "if", "whether", "unless", "maybe",
+    "perhaps", "possibly", "suppose", "supposing", "imagine", "assume", "assuming", "pretend", "wish",
+    "hope", "guess", "doubt"})
+# So does one of these before a bare verb ("when will Radu work for Oracle")...
+_MODAL = frozenset({"can", "could", "may", "might", "must", "shall", "should", "will", "would"})
+_BARE = frozenset({"live", "work", "drive", "own", "use", "like", "know"})
+# ...and one of these right before the name ("has Dana moved to Iasi").
+_HAVE = frozenset({"have", "has", "had"})
+_CLAUSE = re.compile(r"[,;:()–—]|\s-\s")
+
+_STOP_MARK = re.compile(r"(?<![.!?])[.!?]+[\"'”’)\]]*(?=\s|$)|\n\s*\n")
+_NEXT_WORD = re.compile(r"\s*[\"'“‘(\[]*(\w|$)")
+_SHORT_FORM = re.compile(r"\b(?:st|mt|ft|dr|mr|mrs|ms|prof|vs)$", re.IGNORECASE)
+_NEAR = 400                    # characters of a sentence read on each side of a statement
 
 
-def _maybe_past(m: re.Match) -> bool:
-    if " moved to " not in " ".join(m.group(0).split()):
+def _goes_on(mark: re.Match) -> bool:
+    """Whether the sentence goes on after *mark*: an ellipsis, or the full stop of "St. Gallen"."""
+    dots = mark.group().rstrip("\"'”’)]")
+    return (len(dots) > 1 and not dots.strip(".")) or (
+        dots == "." and _SHORT_FORM.search(mark.string[max(0, mark.start() - 8):mark.start()]) is not None)
+
+
+def _sentences(text: str) -> Iterator[tuple[int, int]]:
+    """Where the sentences of *text* start and end, as a reader counts them: at a ".", "!" or
+    "?" before a capital letter, or at a blank line. A single line break ends none."""
+    start = 0
+    for mark in _STOP_MARK.finditer(text):
+        if mark.group()[0] != "\n":
+            after = _NEXT_WORD.match(text, mark.end())
+            if after is None or (after[1] and not after[1].isupper()) or _goes_on(mark):
+                continue
+        yield start, mark.end()
+        start = mark.end()
+    yield start, len(text)
+
+
+def _words(text: str) -> list[str]:
+    return [word.casefold().replace("’", "'") for word in _WORD.findall(text)]
+
+
+def _stated(m: re.Match, start: int, end: int) -> bool:
+    """Whether the sentence *start*..*end* says *m*, and does not ask, suppose or deny it."""
+    line = m.string.find("\n", m.end(), end)
+    stops = _STOP_MARK.finditer(m.string, m.end(), end if line < 0 else line)
+    stop = next((mark for mark in stops if not _goes_on(mark)), None)
+    if stop is not None and "?" in stop.group():
         return False
-    text = m.string
-    start = max(text.rfind(mark, 0, m.start()) for mark in ".!?\n") + 1
-    mark = _SENTENCE_END.search(text, m.end())
-    end = mark.start() if mark else len(text)
-    return bool(mark and mark.group() == "?") or any(
-        word.casefold() not in _RECENT for word in _WORD.findall(text[start:m.start()] + " " + text[m.end():end]))
+    before, name = _words(_CLAUSE.split(m.string[start:m.start()])[-1]), _words(m.group(1))
+    bare = _words(m.string[m.end(1):m.end()])[0] in _BARE
+    # At the start of a sentence such a word looks like a first name: "Did Dana live in Iasi".
+    # "Do Nguyen lives in Iasi" and "Will Pop lives in Iasi" are names.
+    first = [word for word in name[:-1] if bare or word != "do"]
+    if any(word in _NOT_STATED or word.endswith("n't") for word in before + first):
+        return False
+    return _HAVE.isdisjoint(before[-1:] + first) and not (bare and _MODAL.intersection(before + first))
+
+
+def _maybe_past(m: re.Match, start: int, end: int) -> bool:
+    """Whether the sentence *start*..*end* can put the move *m* in the past."""
+    return " moved to " in " ".join(m.group(0).split()) and any(
+        word not in _RECENT for word in _words(m.string[start:m.start()] + " " + m.string[m.end():end]))
 
 
 def _clean(tok: str) -> str:
@@ -83,26 +140,26 @@ def extract_triples(text: str) -> list[tuple[str, str, str]]:
 
 
 def _statements(text: str) -> dict[tuple[str, str, str], bool]:
-    """Each triple of *text*, and whether it may be about the past."""
+    """Each triple *text* states, and whether it may be about the past."""
     out: dict[tuple[str, str, str], bool] = {}
-    if not text:
-        return out
-    for pattern, fixed_pred in _PATTERNS:
-        for m in pattern.finditer(text):
-            subj = _clean(m.group(1))
-            if fixed_pred is None:
-                pred = _clean(m.group(2)).lower()
-                obj = _clean(m.group(3))
-            else:
-                pred = fixed_pred
-                obj = _clean(m.group(2))
-            if not subj or not obj or subj in _STOP or obj in _STOP:
-                continue
-            if subj.lower() == obj.lower() or (pred == "is_a" and obj.lower() in _NOT_A_KIND):
-                continue
-            triple = (subj, pred, obj)
-            past = _maybe_past(m)
-            out[triple] = out.get(triple, True) and past
+    for start, end in _sentences(text or ""):
+        for pattern, fixed_pred in _PATTERNS:
+            for m in pattern.finditer(text, start, end):
+                subj = _clean(m.group(1))
+                if fixed_pred is None:
+                    pred = _clean(m.group(2)).lower()
+                    obj = _clean(m.group(3))
+                else:
+                    pred = fixed_pred
+                    obj = _clean(m.group(2))
+                if not subj or not obj or subj in _STOP or obj in _STOP:
+                    continue
+                if subj.lower() == obj.lower() or (pred == "is_a" and obj.lower() in _NOT_A_KIND):
+                    continue
+                around = max(start, m.start() - _NEAR), min(end, m.end() + _NEAR)
+                if _stated(m, *around):
+                    triple = (subj, pred, obj)
+                    out[triple] = out.get(triple, True) and _maybe_past(m, *around)
     return out
 
 
@@ -144,10 +201,11 @@ class IncrementalKGUpdater:
         self.last_added, self.last_held = added, held
         return len(added)
 
-    def sync(self, facts: list[dict]) -> None:
+    def sync(self, facts: list[dict], *, draw: bool = True) -> None:
         """Draw what is true now for the subject and relation of each of *facts*, and take
         down those of *facts* that are not. One change at a time: each reads the timeline
-        after its own change, so the last one draws the latest state."""
+        after its own change, so the last one draws the latest state. After a deletion
+        (*draw* off) lines are only taken down: what stays true was wanted off the map."""
         if self._graph is None or self._bt is None:
             return
         with self._drawing:
@@ -158,6 +216,8 @@ class IncrementalKGUpdater:
                     line = (f["subject"], f["predicate"], f["object"])
                     if line[:2] == (subject, predicate) and line not in true:
                         self.unlink(f)
+                if not draw:
+                    continue
                 drawn = {s: {(r["relation"], r["target"]) for r in self._graph.get_relations(s, "outgoing")}
                          for s in {line[0] for line in true}}
                 for (s, p, o), f in true.items():

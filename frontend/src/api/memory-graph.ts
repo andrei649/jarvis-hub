@@ -226,7 +226,8 @@ export async function saveEntity(name: string, type: string, properties: Record<
 export async function removeEntity(name: string): Promise<{ factsRetracted: number; graphDeleted: boolean; factsKept?: number }> {
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
-  const body = await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name)));
+  /* H447: only the owner ends what the owner said, so their token goes along when one is stored. */
+  const body = await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name), { admin: true }));
   return { factsRetracted: num(body?.facts_retracted) ? body.facts_retracted : 0, graphDeleted: body?.graph_deleted !== false,
     ...(num(body?.facts_kept) && body.facts_kept > 0 ? { factsKept: body.facts_kept } : {}) };
 }

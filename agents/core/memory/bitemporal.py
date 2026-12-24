@@ -787,26 +787,26 @@ class BiTemporalKG(JsonStore):
                        and (f["valid_to"] is None or f["valid_to"] > now) and bool(self._outranked(source, f))
                        for f in self._facts)
 
-    def naming(self, name: str) -> list[dict]:
-        """Every fact on file that names *name*, true now or not."""
-        with self._lock:
-            return [dict(f) for f in self._facts if self._names(f, self._entity(name))]
-
     def _names(self, row: dict, entity: str) -> bool:
         return entity in (self._entity(row["subject"]), self._entity(row["object"]))
 
     def retract_entity(self, name: str, at: Optional[float] = None,
                        ingested_at: Optional[float] = None, source: str = "owner") -> int:
+        """``end_entity``, and how many facts it closed."""
+        return len(self.end_entity(name, at, ingested_at, source))
+
+    def end_entity(self, name: str, at: Optional[float] = None,
+                   ingested_at: Optional[float] = None, source: str = "owner") -> list[dict]:
         """Close every still-believed fact naming *name* as subject or object.
 
         Backs "delete memory" in the explorer: the graph entity is gone, so the
         timeline must stop asserting its facts from now on. History before *at* is
-        kept (``believed_as_of`` an earlier time still returns them). Returns how
-        many facts were closed. Asked by anyone but the owner (*source*), it ends only what
+        kept (``believed_as_of`` an earlier time still returns them). Returns the
+        facts closed. Asked by anyone but the owner (*source*), it ends only what
         that source could have replaced, and every held change goes on waiting."""
         at = time.time() if at is None else float(at)
         tx = at if ingested_at is None else float(ingested_at)
-        closed = 0
+        closed = []
         with self._lock:
             ends, entity = self._tx_ends(self._facts), self._entity(name)
             by_owner = source in rules.OWNER_SOURCES
@@ -824,7 +824,7 @@ class BiTemporalKG(JsonStore):
                     f.pop("superseded_by", None)
                     f["invalidated_at"] = at
                     f["invalidated_tx"] = tx
-                    closed += 1
+                    closed.append(dict(f))
             if closed or waiting:
                 self._save()
         return closed

@@ -847,6 +847,29 @@ def test_another_user_cannot_end_the_owners_fact_by_deleting_a_name_in_it(hub, n
     assert _objects(hub, "Dana") == [] == _proposals(hub)
 
 
+@pytest.mark.parametrize("headers", [OWNER, {}])
+@pytest.mark.parametrize("name", ["dana", "DANA"])
+def test_deleting_another_spelling_takes_down_the_lines_of_the_facts_it_ends(hub, headers, name):
+    hub.orch.kg_updater.ingest("Dana lives in Cluj.", source="capture:files")
+    if name == "dana":                                       # on the map beside "Dana", added by hand
+        assert hub.client.post("/api/kg/entities", json={"name": "dana", "type": "person"}).status_code == 200
+    gone = _drop(hub, name, headers=headers).json()
+    assert (gone["graph_deleted"], gone["facts_retracted"]) == (name == "dana", 1)
+    assert _objects(hub, "Dana") == [] and _map(hub, "Dana") == []
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_deleting_a_name_does_not_draw_back_what_the_owner_said_about_it(hub, restarted):
+    _add(hub, "Dana", "friend", "Radu")
+    hub.orch.kg_updater.ingest("Dana's friend is Ion.", source="capture:files")
+    assert _map(hub, "Dana") == [("friend", "Ion"), ("friend", "Radu")]
+    if restarted:
+        hub.restart()
+    gone = _drop(hub, "Dana", headers={}).json()
+    assert (gone["facts_retracted"], gone["facts_kept"]) == (1, 1)
+    assert _objects(hub, "Dana", "friend") == ["Radu"] and _map(hub, "Dana") == []
+
+
 def test_another_user_may_still_delete_what_the_owner_never_vouched_for(hub):
     _add(hub, "Radu", "lives_in", "Iasi", headers={})
     _add(hub, "Radu", "drives", "Dacia")
@@ -988,8 +1011,11 @@ def test_a_merge_does_not_replace_a_fact_marked_right_once(hub):
     "Dana moved to Iasi in May 1999.", "Dana moved to Iasi on 3 March 2001.", "Dana moved to Iasi when she was six.",
     "Last century Dana moved to Iasi.", "After college Dana moved to Iasi.", "Dana moved to Iasi before Cluj.",
     "Dana moved to Iasi and then to Cluj.", "In the nineties Dana moved to Iasi.", "Dana moved to Iasi aged 6.",
-    "On 3.3.2001 Dana moved to Iasi.", "Dana moved to Iasi during the war.", "So has Dana moved to Iasi?",
-    "Dana moved to Iasi, stayed a year and came back.", "She is home unless Dana moved to Iasi."])
+    "On 3.3.2001 Dana moved to Iasi.", "Dana moved to Iasi during the war.",
+    "Dana moved to Iasi, stayed a year and came back.",
+    # one sentence to a reader: the date after an ellipsis, a line break or a closing quote
+    "Dana moved to Iasi... in 1999.", "Dana moved to Iasi... In 1999.", "Dana moved to Iasi\nin 1999",
+    "In 1999\nDana moved to Iasi", "Dana moved to Iasi. in 1999, that is", "Dana moved to Iasi. 20 years ago."])
 def test_a_move_of_unclear_date_waits_instead_of_replacing_a_known_home(hub, then):
     _say(hub, "Dana lives in Cluj.")
     _say(hub, then)
@@ -997,13 +1023,68 @@ def test_a_move_of_unclear_date_waits_instead_of_replacing_a_known_home(hub, the
     assert [(p["object"], p["reason"]) for p in _proposals(hub)] == [("Iasi", "unclear_time")]
 
 
+def test_a_place_with_a_short_form_in_its_name_is_one_name(hub):
+    _say(hub, "Dana lives in Cluj.")
+    _say(hub, "Dana moved to St. Gallen in 1999.")
+    assert _objects(hub, "Dana") == ["Cluj"]
+    assert [(p["object"], p["reason"]) for p in _proposals(hub)] == [("St. Gallen", "unclear_time")]
+    _say(hub, "Dana moved to Mt. Kisco last week. Dr. Pop knows why.")
+    assert _objects(hub, "Dana") == ["Mt. Kisco"]
+
+
 @pytest.mark.parametrize("now", [
     "Dana moved to Iasi.", "By the way, Dana moved to Iasi last week!", "Dana moved to Iasi yesterday, for work.",
-    "As I said, Dana moved to Iasi on Monday."])
+    "As I said, Dana moved to Iasi on Monday.", "Dana moved to Iasi. In 1999 Radu was six.",
+    "In 1999 Radu was six. Dana moved to Iasi!! Where is the file?", "In 1999 Radu was six\n\nDana moved to Iasi",
+    "Dana moved to Iasi. \u0218tefan was six in 1999."])
 def test_a_plain_move_still_replaces_a_home_heard_in_chat(hub, now):
     _say(hub, "Dana lives in Cluj.")
     _say(hub, now)
     assert _objects(hub, "Dana") == ["Iasi"] and _proposals(hub) == []
+
+
+_ASKED = [
+    "When did Dana live in Iasi?", "hey, did Dana live in Iasi?", "does Dana live in Iasi?", "when did Dana live in Iasi",
+    "Did Dana live in Iasi", "Is it true Dana lives in Iasi?", "Do you think Dana lives in Iasi", "Dana lives in Iasi?",
+    "Dana lives in Iasi, right?", "Remind me: will Dana live in Iasi", "since when would Dana live in Iasi",
+    "So has Dana moved to Iasi?", "so has Dana moved to Iasi", "Has Dana moved to Iasi",
+    "I wonder whether Dana lives in Iasi", "Tell me if Dana lives in Iasi.", "If Dana lives in Iasi, call me.",
+    "She is home unless Dana moved to Iasi.", "I don't think Dana lives in Iasi.", "I don\u2019t think Dana lives in Iasi.",
+    "It is not true that Dana lives in Iasi.", "I doubt Dana lives in Iasi.", "Maybe Dana lives in Iasi.",
+    "well, perhaps Dana moved to Iasi", "Suppose Dana lives in Iasi.", "didn't Dana live in Iasi"]
+
+
+@pytest.mark.parametrize("asked", _ASKED)
+def test_a_question_a_condition_or_a_guess_files_nothing(hub, asked):
+    _say(hub, asked)
+    hub.orch.kg_updater.ingest(asked, source="capture:files")
+    assert _facts(hub) == [] == _proposals(hub) and _map(hub, "Dana") == []          # with nothing known
+    _say(hub, "Dana lives in Cluj.")
+    _say(hub, asked)
+    hub.orch.kg_updater.ingest(asked, source="capture:files")
+    assert _objects(hub, "Dana") == ["Cluj"] and _map(hub, "Dana") == [("lives_in", "Cluj")]
+    assert _proposals(hub) == [] and len(_facts(hub)) == 1
+
+
+def test_a_question_about_a_past_employer_does_not_replace_the_present_one(hub):
+    _say(hub, "When did Radu work for Oracle?")
+    assert _facts(hub) == []
+    _say(hub, "Radu works at Google.")
+    _say(hub, "When did Radu work for Oracle?")
+    _say(hub, "did Radu work at Oracle before")
+    assert _objects(hub, "Radu", "works_at") == ["Google"] and _proposals(hub) == []
+
+
+@pytest.mark.parametrize("said, subject", [
+    ("Will Pop lives in Iasi.", "Will Pop"), ("May Pop lives in Iasi.", "May Pop"), ("Don Pop lives in Iasi.", "Don Pop"),
+    ("Do Nguyen lives in Iasi.", "Do Nguyen"), ("Dana and Radu live in Iasi.", "Radu"),
+    ("If you ask me, Radu lives in Iasi.", "Radu"), ("Dana doesn't live in Arad, Dana lives in Iasi.", "Dana"),
+    ("Do you have a minute? Radu lives in Iasi.", "Radu"), ("Radu lives in Iasi. Do you know the street?", "Radu"),
+    ("radu asked again. Radu lives in Iasi. where is the file?", "Radu"), ("Radu lives in Iasi\nwhere is the file?", "Radu"),
+    ("I can say Radu lives in Iasi.", "Radu"), ("Not Arad, Radu lives in Iasi.", "Radu")])
+def test_a_statement_beside_a_question_or_with_a_name_like_a_verb_is_still_filed(hub, said, subject):
+    _say(hub, said)
+    assert _objects(hub, subject) == ["Iasi"], _facts(hub)
 
 
 def test_an_approved_change_is_true_now_even_if_something_was_learned_while_it_waited(hub):

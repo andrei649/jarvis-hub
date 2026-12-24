@@ -253,7 +253,8 @@ export function KgPanel() {
   const addRelation = () => {
     const source = relSrc.trim(); const relation = relRel.trim(); const target = relTgt.trim();
     if (!source || !relation || !target) return;
-    act('/api/kg/relations', { source, relation, target },
+    // As the owner when their token is stored (H447): another user's line, or delete, stops at what the owner said.
+    actA('/api/kg/relations', { source, relation, target },
       (r) => { setRelSrc(''); setRelRel(''); setRelTgt('');
         // H447: 202 — it says what the owner retracted, so it was not drawn.
         setMsg(r?.outcome === 'declined' ? 'not added · the owner declined this before'
@@ -268,7 +269,7 @@ export function KgPanel() {
       writeErr);
   };
   // H447: another user's delete leaves what the owner said or confirmed.
-  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then((r: any) => {
+  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name), { admin: true }).then((r: any) => {
     setMsg(r?.facts_kept > 0 ? `deleted from the graph · ${r.facts_kept} fact(s) of the owner stay` : `deleted · ${name}`); reload();
   }).catch((err) => setMsg(err?.body?.facts_kept > 0 ? 'not deleted · only the owner can delete what the owner said or confirmed'
     : `not deleted · ${err?.status || 'error'}`));

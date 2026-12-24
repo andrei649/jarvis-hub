@@ -10182,7 +10182,10 @@ export interface paths {
         post?: never;
         /**
          * Kg Delete Entity
-         * @description Delete an entity and any relations that touch it.
+         * @description Delete an entity and any relations that touch it, and end the facts that name it.
+         *
+         *     H447: only the owner ends what the owner said or confirmed. From any other user the
+         *     entity leaves the map, those facts stay (``facts_kept``) and held changes go on waiting.
          */
         delete: operations["kg_delete_entity_api_kg_entities__name__delete"];
         options?: never;
@@ -10226,6 +10229,9 @@ export interface paths {
         /**
          * Kg Add Relation
          * @description Create a relation. Body: {source, relation, target, properties}.
+         *
+         *     H447: a relation that says what the owner retracted is drawn only for the owner. From
+         *     anyone else it waits for the owner: 202 with ``proposal``.
          */
         post: operations["kg_add_relation_api_kg_relations_post"];
         /**
@@ -10251,7 +10257,13 @@ export interface paths {
          * Kg Add Fact
          * @description Add a bi-temporal fact. Body: {subject, predicate, object, valid_from?,
          *     ingested_at?, multi?}. Single-valued predicates invalidate (not delete) a
-         *     contradicting prior fact.
+         *     contradicting prior fact (``closed`` lists them), and the map draws what is true now.
+         *
+         *     H447: from the owner it is an assertion. From any other user it is a statement: it is
+         *     recalled as untrusted, and one that contradicts what the owner confirmed (or repeats
+         *     what the owner retracted) is held for the owner: 202 with ``proposal``, 429 when too many
+         *     wait. Their ``multi`` is ignored: the timeline knows which relations hold several values.
+         *     They cannot state what has yet to begin (400).
          */
         post: operations["kg_add_fact_api_kg_facts_post"];
         delete?: never;
@@ -10301,6 +10313,135 @@ export interface paths {
         get: operations["kg_facts_history_api_kg_facts_history_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/facts/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Kg Fact Proposals
+         * @description Statements held for the owner, each with the facts approving it would close. ``full``
+         *     names the kinds of source whose new statements are dropped until some are answered.
+         */
+        get: operations["kg_fact_proposals_api_kg_facts_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/facts/proposals/{proposal_id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Kg Decide Fact
+         * @description Approve or decline one held statement. A declined one is not proposed again.
+         */
+        post: operations["kg_decide_fact_api_kg_facts_proposals__proposal_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/facts/{fact_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Kg Fact Feedback
+         * @description The owner says a fact is right or wrong. Its trust moves, and with it its place in
+         *     recall; ``recalled`` is false once it fell below the floor. Nothing is deleted.
+         */
+        post: operations["kg_fact_feedback_api_kg_facts__fact_id__feedback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/facts/{fact_id}/affected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Kg Fact Affected
+         * @description What retracting one fact would change, and the ``review`` code that confirms it.
+         */
+        get: operations["kg_fact_affected_api_kg_facts__fact_id__affected_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/facts/{fact_id}/retract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Kg Retract Fact
+         * @description The owner says a fact was never true; ``replacement`` says what is true instead.
+         *     ``review`` must be the code of ``GET …/affected``: a fact that changed since is refused.
+         *     The statement goes from every stretch of time it was held for.
+         */
+        post: operations["kg_retract_fact_api_kg_facts__fact_id__retract_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kg/entities/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Kg Merge Entities
+         * @description The owner says ``name`` and ``into`` are one entity. Facts, map and entity index move
+         *     to ``into``, and later mentions of ``name`` land there.
+         *
+         *     ``preview: true`` changes nothing and answers with what a merge would do: ``closed`` stops
+         *     being true, ``held`` waits for the owner, ``restored`` is true again. Its ``review`` code,
+         *     sent with the merge, refuses it (409) when those facts have changed since.
+         */
+        post: operations["kg_merge_entities_api_kg_entities_merge_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20549,6 +20690,20 @@ export interface components {
         };
         /** EmptyBody */
         EmptyBody: Record<string, never>;
+        /** EntityMergeBody */
+        EntityMergeBody: {
+            /** Name */
+            name: string;
+            /** Into */
+            into: string;
+            /**
+             * Preview
+             * @default false
+             */
+            preview: boolean;
+            /** Review */
+            review?: string | null;
+        };
         /** EstimateBody */
         EstimateBody: {
             /**
@@ -20666,6 +20821,23 @@ export interface components {
             provenance?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** FactDecisionBody */
+        FactDecisionBody: {
+            /** Approve */
+            approve: boolean;
+        };
+        /** FactFeedbackBody */
+        FactFeedbackBody: {
+            /** Helpful */
+            helpful: boolean;
+        };
+        /** FactRetractBody */
+        FactRetractBody: {
+            /** Review */
+            review: string;
+            /** Replacement */
+            replacement?: string | null;
         };
         /** FeedbackBody */
         FeedbackBody: {
@@ -40981,6 +41153,206 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_fact_proposals_api_kg_facts_proposals_get: {
+        parameters: {
+            query?: {
+                status?: "pending" | "approved" | "declined";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_decide_fact_api_kg_facts_proposals__proposal_id__decide_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_fact_feedback_api_kg_facts__fact_id__feedback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fact_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactFeedbackBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_fact_affected_api_kg_facts__fact_id__affected_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fact_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_retract_fact_api_kg_facts__fact_id__retract_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fact_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactRetractBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kg_merge_entities_api_kg_entities_merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityMergeBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
