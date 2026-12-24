@@ -935,3 +935,5 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 **2026-12-24 (AUD-18):** the memory page's search card says when the embedding model's vectors do not fit the store, and what to set. mobile: frozen, 2026-11-25.
 2026-12-24 screen shortcut (T-0.65): one rebindable key in the desktop HUD opens the browser's screen picker, sends the picture to the local vision model and shows the answer over the page. mobile: frozen, 2026-11-25.
 2026-12-24 bank export and health source: the desktop Finance page lists the owner's bank accounts from admin `GET /api/finance/accounts` (masked numbers, or the reason the export cannot be read), and the Health page says live only after the Apple Health bridge answered. mobile: frozen, 2026-11-25
+
+2026-12-24 SW-01/SW-06 daily trial: `nerva trial record|return-path|remove|list|report` keeps the owner's trial results in the selected profile's folder and applies the roadmap's rule to them. Command line only, no route and no screen. mobile: frozen, 2026-11-25

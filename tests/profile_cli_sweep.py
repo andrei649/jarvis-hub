@@ -122,6 +122,12 @@ r doctor --local-pilot
 r doctor --providers
 - doctor --smoke  # runs the test suite's own smoke, on a folder of its own
 r support bundle --offline --out out/support.zip
+h trial record --task T1 --product nerva --result ok --minutes 1 --retries 0 --interventions 0 --lost-context 0 --wrong-destination 0
+w trial record --task T1 --product other --result ok --minutes 1 --retries 0 --interventions 0 --lost-context 0 --wrong-destination 0 --build b --used-profile p --model m --input a --cost 0 --day 2026-12-01 --interrupted --incident lost-edit
+w trial return-path --task T1 --tested yes --day 2026-12-01
+w trial remove 1
+r trial list --all
+r trial report --from 2026-12-01 --counts out/counts.json
 r prompt-size --agent jarvis --window 8000
 r extensions doctor extension.json
 r extensions doctor --installed

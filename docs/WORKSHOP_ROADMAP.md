@@ -86,6 +86,30 @@ unmatched actions and the full Workshop export trial open.
 
 **Switch rule.** Move a workflow only after it succeeds on all three days, requires no more manual recovery than the baseline, has acceptable time and cost for the user, and has a tested return path. Record any time or cost tradeoff explicitly. Any lost edit, incorrect profile, unauthorized disclosure, duplicate side effect or unexplained delivery blocks that workflow. Leave untested dependencies with Hermes. A skipped mandatory scenario keeps the switch open. Declare full replacement only after every daily dependency passes on the intended installation.
 
+**Keep the log.** `nerva trial record` adds one row per task result to a file in the selected profile's folder that only you can read. It keeps numbers, dates and short names, never a prompt or a reply, and the support bundle does not contain it. Backups of the profile do. For a Nerva row the hub says which build, profile and model it runs. Its model is the one configured for the hub, so add `--model` when a task ran on another. For the other product you type all three:
+
+```text
+nerva trial record --task T1 --product other --result ok --minutes 12 --retries 0 --interventions 1 --lost-context 0 --wrong-destination 0 --build 1.0 --used-profile main --model some-model --input synthetic-a --cost 0
+nerva trial record --task T1 --product nerva --result ok --minutes 9 --retries 0 --interventions 0 --lost-context 0 --wrong-destination 0 --input synthetic-a --cost 0
+nerva trial return-path --task T1 --tested yes
+nerva trial list
+nerva trial report
+```
+
+Choose your own five tasks as T1 to T5 and keep what they stand for in your notes. Give the same input the same `--input` name on both products, and let the name say whether it was simulated or live. Add `--interrupted` when the run was interrupted. Add `--incident` with `lost-edit`, `wrong-profile`, `disclosure`, `duplicate-effect` or `unexplained-delivery` when one happened. `nerva trial remove ROW` withdraws a wrong row; it stays in the log and the report says how many were withdrawn. If the hub is down, type `--build`, `--used-profile` and `--model` for Nerva too. The row then says they were typed.
+
+**Read the report.** `nerva trial report` applies the switch rule to each task and names every clause that does not hold. It makes no decision.
+
+| Verdict | When |
+| --- | --- |
+| blocked | A Nerva run had an incident, or a result went to a wrong destination. |
+| the rule does not hold | A Nerva run failed on any day, or Nerva needed more interventions per run than the other product. |
+| open | One of the three days has no Nerva run of the task, there is no run on the other product, or the return path was not tested with success. |
+| points you must decide | Nerva took more time, cost, retries or lost context per run, a cost is missing, or the model or input differs. The report marks a different model or input as a mismatch. |
+| the rule holds | None of the above. |
+
+The three days are the first three on which you recorded any Nerva run, weekends included. A task without a run on one of them stays open, also when you make it up later. Runs after the third day still count. To begin again, add `--from YYYY-MM-DD`: earlier Nerva runs are left out and counted in the report, and the baseline stays. `--counts FILE` also writes a file with counts only, without dates, builds, profiles, models, input names, minutes or cost, which you can copy into the repository.
+
 **Rollback.** Keep the original installation and data intact. Export new Nerva work before reverting. Reconcile pending effects and confirm the outgoing scheduler has stopped before explicitly enabling the other one. Never run two copies of a live job. Real account use, history sharing and schedule changes each retain their own consent requirements.
 
 **After the trial.** Finish relevant P0 gaps first, then P1 workflows by frequency and P2 specialist features on demand. A family can contain work beyond the pilot. Track individual results by H or D identifier and consolidate overlapping checks. Preserve the mobile freeze and other exclusions. WP-03 still needs its live account and creative checks. WP-18 still needs external comparisons. Neither was closed by this audit.

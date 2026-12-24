@@ -327,6 +327,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_skins(verbs)
     from .import_cmd import register_parser as configure_import
     configure_import(verbs)
+    from .trial import register_parser as configure_trial
+    configure_trial(verbs)
 
     from agents.core.kanban.cli_parser import build_parser as configure_kanban
     configure_kanban(verbs)
@@ -1542,6 +1544,12 @@ def cmd_desktop(ns: argparse.Namespace, ctx: Context) -> int:
         "Grant it there, then run `nerva desktop status` again — the re-probe is the proof.\n"
     )
     return EXIT_OK
+
+
+def cmd_trial(ns: argparse.Namespace, ctx: Context) -> int:
+    from .trial import run
+
+    return run(ns, ctx)
 
 
 def cmd_support(ns: argparse.Namespace, ctx: Context) -> int:
@@ -9939,6 +9947,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "send": cmd_send,
     "desktop": cmd_desktop,
     "support": cmd_support,
+    "trial": cmd_trial,
     "service": cmd_service,
     "uninstall": cmd_uninstall,
     "security": cmd_security,
@@ -9977,6 +9986,7 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
     "update": lambda ns: ns.action == "rollback" and ns.offline and ns.yes,
     "uninstall": lambda ns: ns.purge_data,
+    "trial": lambda ns: ns.action in ("record", "return-path", "remove"),
 }
 
 

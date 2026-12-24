@@ -123,8 +123,9 @@ def test_the_command_tree_is_discoverable_and_complete():
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service", "trial",
     }
+    assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
     # H040: cross-device E2E config & skills sync.
     assert tree["sync"] == ["label", "now", "peer-add", "peer-rm", "pull", "push", "skill", "status"]
     # H214 + H238 + H590 + H052: Petdex, Hatch-a-Pet, terminal sprite renderer, install/list/show/off & doctor.
