@@ -68,6 +68,9 @@ model_roles         advisory   informational: the H277 model roles (main, deep, 
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
 data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
                                this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
+host_resources      advisory   this computer (or its container) is short of memory, or a
+                               disk Nerva uses is nearly full (D14); read here, so it
+                               also answers while the hub is down
 ocr                 advisory   Workspace scanned-document OCR prerequisites (``tesseract`` +
                                ``pdftoppm`` on Linux/macOS, or Windows PowerShell for WinRT)
 ai_graph            advisory   checkout ``docs/ai_graph.json`` structural snapshot drift vs
@@ -167,7 +170,7 @@ LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles", "smoke",
-            "data_root_private", "ocr", "ai_graph", "no_compromised_pkg",
+            "data_root_private", "host_resources", "ocr", "ai_graph", "no_compromised_pkg",
             "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
@@ -196,6 +199,7 @@ HELP_SECTIONS = {
     "model_roles": "my-agent-feels-dumber",
     "smoke": "recovery-sequence",
     "data_root_private": "symptom-cause-fix",
+    "host_resources": "symptom-cause-fix",
     "ocr": "symptom-cause-fix",
     "ai_graph": "symptom-cause-fix",
     "no_compromised_pkg": "symptom-cause-fix",
@@ -1038,6 +1042,37 @@ def _build_differences(hub: dict, own: dict, address: str) -> tuple[list, list]:
     return wrong, steps
 
 
+def check_host_resources(root: Path, env=None, *, sample=None) -> Check:
+    """D14 — memory and disk, by the hub's own readings and limits (H161), but taken by this
+    process: a full disk or memory is a reason the hub is down, and then only this row says so."""
+    name = "host_resources"
+    try:
+        from agents.core import resource_pressure as rp
+
+        data = resolve_data_root(Path(root), env)
+        data = next((folder for folder in (data, *data.parents) if folder.exists()), data)
+        taken = (sample or rp.host_sample)([os.path.abspath(os.sep), str(data)])
+        limits = rp.DEFAULT_THRESHOLDS
+    except Exception as exc:  # noqa: BLE001  (a broken install must still get the rest of the report)
+        return Check(name, SKIP, "resources_unreadable", type(exc).__name__)
+    readings = ([] if taken.memory is None else [f"memory {taken.memory:.0f}% used"])
+    readings += [f"{path} {used:.0f}% full" for path, used in taken.disks.items()]
+    low, steps = [], []
+    if taken.memory is not None and taken.memory >= limits["ram_warn"]:
+        low.append("memory")
+        steps.append("close programs you do not need, or choose a smaller local model")
+    full = [path for path, used in taken.disks.items() if used >= limits["disk_warn"]]
+    if full:
+        low.append("disk")
+        steps.append(f"free space on {', '.join(full)}, or point JARVIS_HOME at another drive")
+    detail = ", ".join(readings)
+    if low:
+        return Check(name, WARN, "low:" + ",".join(low), detail, {"steps": steps})
+    if taken.memory is None or not taken.disks:
+        return Check(name, SKIP, "resources_unreadable", detail or "neither memory nor disk could be read")
+    return _result(name, True, "enough", detail)
+
+
 def check_runtime_resolves(opener=None, *, readyz: Check | None = None,
                            env=None, url: str | None = None,
                            timeout: float = 10.0) -> Check:
@@ -1792,6 +1827,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_model_roles(env),
         check_smoke(root, enabled=smoke, run=run),
         check_data_root_private(root, env),
+        check_host_resources(root, env),
         check_ocr(env),
         check_ai_graph(root),
         check_installed_advisories(root, env),   # H500: advisory, never a FAIL

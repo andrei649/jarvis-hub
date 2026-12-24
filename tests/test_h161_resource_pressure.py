@@ -417,6 +417,38 @@ def test_the_route_answers_the_ranked_conditions(client):
     assert body["worst"]["condition"] == "memory_critical"
 
 
+def test_the_route_answers_real_readings_of_this_computer(monkeypatch, tmp_path):
+    """D14: nothing stands in for the readings here, so the Windows job proves them on Windows.
+    The warning limits are zero only so that a healthy computer's percentages are answered too."""
+    import os
+
+    from fastapi.testclient import TestClient
+
+    from agents import __version__, web
+    from agents.core import paths
+
+    data = tmp_path / "home"
+    data.mkdir()
+    monkeypatch.setattr(paths, "data_root", lambda *args: data)
+    limits = {"ram_warn": 0.0, "ram_critical": 101.0, "disk_warn": 0.0, "disk_critical": 101.0}
+    monitor = PressureMonitor(data / "pressure.json", thresholds=limits, sampler=rp.hub_sample)
+    monkeypatch.setattr(rp, "_MONITOR", monitor)
+    http = TestClient(web.app)
+    body = http.get("/api/system/pressure").json()
+    raised = {entry["condition"]: entry for entry in body["conditions"]}
+    assert set(raised) == {"memory_elevated", "disk_elevated"}, body
+    assert 0 < raised["memory_elevated"]["percent"] <= 100
+    disks = {row["path"]: row["percent"] for row in raised["disk_elevated"]["paths"]}
+    assert set(disks) == {os.path.abspath(os.sep), str(data)}
+    assert all(0 <= percent <= 100 for percent in disks.values()), disks
+    if sys.platform == "win32":
+        import re
+
+        assert all(re.match(r"[A-Za-z]:\\", path) and os.path.ismount(os.path.splitdrive(path)[0] + "\\") for path in disks)
+    assert body["boot_id"] != "unknown"
+    assert http.get("/api/status").json()["version"] == __version__
+
+
 def test_dismissal_through_the_route(client):
     http, _monitor_ = client
     http.get("/api/system/pressure")

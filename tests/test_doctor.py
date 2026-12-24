@@ -792,3 +792,32 @@ def test_a_hub_on_a_data_folder_no_hub_uses_is_named_and_a_down_hub_is_not_judge
     assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
     down = doctor.check_running_hub(root, env=env, readyz=doctor.Check("readyz", doctor.WARN, "server_not_running"))
     assert (down.status, down.reason) == (doctor.SKIP, "skipped:hub_down")
+
+
+# ── D14: memory and disk while the hub is down ──────────────────────
+@pytest.mark.parametrize(("memory", "disk", "status", "reason", "step"), [
+    (40.0, 60.0, "ok", "enough", None),
+    (91.0, 60.0, "warn", "low:memory", "smaller local model"),
+    (40.0, 97.0, "warn", "low:disk", "free space on"),
+    (91.0, 97.0, "warn", "low:memory,disk", "free space on"),
+    (None, 60.0, "skip", "resources_unreadable", None),
+])
+def test_the_doctor_warns_of_low_memory_or_disk_without_a_hub(healthy_root, memory, disk, status, reason, step):
+    from agents.core.resource_pressure import Sample
+
+    check = doctor.check_host_resources(
+        healthy_root, sample=lambda paths: Sample(memory=memory, disks=dict.fromkeys(paths, disk)))
+    assert (check.status, check.reason) == (status, reason)
+    assert step is None or any(step in line for line in check.data["steps"])
+
+
+def test_the_doctor_reads_this_computers_memory_and_data_drive_while_the_hub_is_down(healthy_root, capsys):
+    import re
+
+    doctor.main(["--root", str(healthy_root), "--json"], env={"JARVIS_HOME": str(healthy_root / "not-yet" / "data"),
+                                                             "JARVIS_PORT": "1"})
+    rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["readyz"]["reason"] == "server_not_running"
+    detail = rows["host_resources"]["detail"]
+    assert re.match(r"memory \d{1,3}% used, ", detail), rows["host_resources"]
+    assert re.search(re.escape(str(healthy_root)) + r"\S* \d{1,3}% full", detail), detail

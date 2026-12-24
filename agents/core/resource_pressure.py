@@ -106,8 +106,12 @@ def cgroup_memory_percent(root: Path = CGROUP_ROOT) -> float | None:
 
 
 def hub_sample() -> Sample:
+    return host_sample(watched_paths())
+
+
+def host_sample(paths: list[str]) -> Sample:
     """What the hub watches: the machine, or its container when that is closer to its limit."""
-    sample = take_sample(watched_paths())
+    sample = take_sample(paths)
     readings = [percent for percent in (sample.memory, cgroup_memory_percent()) if percent is not None]
     return Sample(memory=max(readings, default=None), disks=sample.disks)
 
