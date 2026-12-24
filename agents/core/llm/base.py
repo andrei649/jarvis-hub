@@ -533,6 +533,9 @@ def _schema_refused(backend, model, json_schema, exc: Exception) -> bool:
 
 class LLMBackend(ABC):
     supports_tools = False
+    #: H362 — whether ``generate_tool_turn`` takes ``on_token`` and hands it the visible words
+    #: of the turn as the model writes them. The returned turn is the same either way.
+    streams_tool_turns = False
     #: H297 — whether a tool message's ``images`` reach the model as images. Off by
     #: default: the tool loop strips them and the model reads their descriptors.
     #: Only the Anthropic backend declares it today; the OpenAI-compatible routes

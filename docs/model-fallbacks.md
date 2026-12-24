@@ -125,6 +125,24 @@ provider uses the compatible route, which replaces an active custom endpoint or
 signed package there. The ChatGPT plan is chosen in the HUD, where its account is
 connected.
 
+## See a reply that uses tools as it is written
+
+With tools on (`llm.tool_loop_enabled`), a cloud model often says a few words, uses a
+tool, and then answers. In the desktop chat, `nerva chat -i`, an editor and a Telegram
+chat whose replies are written in place, you see those words while the model writes them.
+Between two requests to the model there is an empty line. When the turn ends, the chat
+keeps the answer alone, as before.
+
+- This works for Claude and providers with Claude's interface, Gemini, OpenRouter and
+  compatible servers (your own too), DeepInfra, OpenAI Responses, xAI and Ramp Router.
+  With a model on LM Studio or Ollama, a reply that may use tools still appears whole.
+- A tool runs only after its whole call has arrived, and the checks and approvals are the
+  same. If the connection breaks in the middle of a call, nothing runs and the chat says so.
+- When `security.guardrails_mode` is `REDACT` or `BLOCK`, a reply is read whole before
+  any of it is shown, so it does not stream.
+- A compatible server that refuses to stream a request with tools is asked again for the
+  whole answer. Until the hub restarts or changes provider, it is then asked that way.
+
 ## Order the fallback models
 
 The list holds up to four rows and is empty at first. After a rate limit, an

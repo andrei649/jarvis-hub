@@ -41,14 +41,18 @@ from .tool_dialects import (
     ANTHROPIC_FINISH_REASONS,
     anthropic_messages,
     anthropic_text,
+    anthropic_thought_turn,
     anthropic_tool_calls,
     anthropic_tools,
     anthropic_usage,
     cache_marked_system,
     cache_marked_tools,
+    last_call_lost_its_thinking,
     normalize_finish_reason,
+    remember_thought_signatures,
 )
 from .tool_protocol import PROVIDER_REJECTED_FINISH, ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import AnthropicTurn, LiveText, read_turn
 from .usage_context import report_text_usage
 
 ANTHROPIC_API_BASE = "https://api.anthropic.com/v1"
@@ -144,6 +148,9 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
     # Tool calls travel as tool_use / tool_result blocks; the translation lives in
     # tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
+    streams_tool_turns = True
+    #: H362 — per model, the thinking of the latest tool turns, sent back with their results.
+    _thought_turns: dict[str, dict[str, Any]] | None = None
     # H297: a tool_result block carries image blocks, so a multimodal tool result
     # reaches the model as images (tool_dialects.anthropic_messages).
     supports_tool_result_images = True
@@ -309,7 +316,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         maximum = 512 * 1024 if hooked else _builtin_tool_history_limit(messages)
         rows = HOOK_PROFILE_MESSAGE_ROWS if hooked else BUILTIN_PROFILE_MESSAGE_ROWS
         system, converted = anthropic_messages(
-            prepare_profile_messages(profile, messages, maximum=maximum, rows=rows))
+            prepare_profile_messages(profile, messages, maximum=maximum, rows=rows),
+            thinking=(self._thought_turns or {}).get(model))
         payload: dict[str, Any] = {
             "model": model,
             "max_tokens": cloud_cap(max_tokens),
@@ -322,6 +330,11 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             payload["tools"] = cache_marked_tools(anthropic_tools(tools))
             payload["tool_choice"] = {"type": "auto"}
         self._fit_to_wire(payload, model, profile=profile)
+        thinking = payload.get("thinking")
+        if (isinstance(thinking, dict) and thinking.get("type") == "enabled"
+                and last_call_lost_its_thinking(converted)):
+            # The API refuses a thinking budget over a call that shows no thinking.
+            payload.pop("thinking")
         return payload, profile
 
     def _after_held(self, lease: AuthLease, tried: dict, exc: ProviderRateLimited) -> AuthLease | None:
@@ -349,7 +362,22 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         """Whether the request ended because no key of a pool of several is usable any more."""
         return bool(tried) and self.auth_pool.size > 1 and not self.auth_pool.healthy_count()
 
-    async def _post_messages(self, payload: dict | None, *, model=None, prepare_attempt=None) -> tuple[dict | None, str, int | None]:
+    async def _answer_to(self, payload: dict, profile, headers: dict, live: LiveText | None) -> dict:
+        """The answer's body: in one piece, or read as it is written with its words sent to *live*."""
+        url = f"{self._signed_base}/messages"
+        if live is not None:
+            async with native_stream(self.profile, profile, self.client, "POST", url, headers=headers,
+                                     json={**payload, "stream": True}) as resp:
+                return await read_turn(resp, AnthropicTurn(), live.feed)
+        resp = await native_post(self.profile, profile, self.client, url, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("response body is not an object")
+        return data
+
+    async def _post_messages(self, payload: dict | None, *, model=None, prepare_attempt=None,
+                             live: LiveText | None = None) -> tuple[dict | None, str, int | None]:
         """POST /messages once per healthy auth profile, failing over on rotatable errors (H12.20).
 
         Returns ``(data, "", None)`` on success or ``(None, error_text, status)``; never
@@ -358,6 +386,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         sending, every profile exhausted) — H297 tells a request the provider refused as
         invalid from a transient failure by it.
 
+        With *live* the answer is streamed (H362); once it began, no other key is asked.
         """
         from .key_pools import refused
 
@@ -370,15 +399,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 await prepare_attempt() if prepare_attempt is not None
                 else (payload, self.profile))
             try:
-                resp = await native_post(self.profile, attempt_profile, self.client,
-                    f"{self._signed_base}/messages",
-                    headers=self._headers(attempt_profile, lease.api_key),
-                    json=attempt_payload,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                if not isinstance(data, dict):
-                    raise ValueError("response body is not an object")
+                data = await self._answer_to(
+                    attempt_payload, attempt_profile, self._headers(attempt_profile, lease.api_key), live)
             except httpx.HTTPStatusError as e:
                 status = _safe_http_status(e)
                 if following := self._after_refusal(lease, tried, status, refused(e.response)):
@@ -433,19 +455,22 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         """One tool-enabled turn; every tool_use block crosses `parse_openai_tool_calls`."""
 
         model = model or self.model
+        live = LiveText(on_token) if on_token is not None else None
+        streamed = {} if live is None else {"live": live}
         if isinstance(self.profile, AdmittedProviderProfile):
             data, error, status = await self._post_messages(
-                None, model=model,
+                None, model=model, **streamed,
                 prepare_attempt=lambda: self._tool_payload(
                     model, messages, tools, max_tokens, temperature))
         else:
             payload, _ = await self._tool_payload(
                 model, messages, tools, max_tokens, temperature)
-            data, error, status = await self._post_messages(payload)
+            data, error, status = await self._post_messages(payload, **streamed)
 
         if data is None:
             # H297: only a request the provider refused as invalid (400/413) is named,
@@ -456,8 +481,14 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 return ToolTurn(content=error, finish_reason=PROVIDER_REJECTED_FINISH)
             return ToolTurn(content=error)
         blocks = data.get("content") or []
+        if thought := anthropic_thought_turn(blocks):
+            self._thought_turns = self._thought_turns or {}
+            remember_thought_signatures(self._thought_turns.setdefault(model, {}), thought)
+        content = self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model)
+        if live is not None:
+            await live.settle(content)
         return ToolTurn(
-            content=self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model),
+            content=content,
             tool_calls=parse_openai_tool_calls(anthropic_tool_calls(blocks)),
             finish_reason=normalize_finish_reason(ANTHROPIC_FINISH_REASONS, data.get("stop_reason")),
             usage=anthropic_usage(data),

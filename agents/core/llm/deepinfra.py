@@ -43,6 +43,7 @@ from .request_context import (
 )
 from .tool_dialects import compatible_usage
 from .tool_protocol import ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import ChatTurn, LiveText, read_turn
 from .usage_context import report_text_usage
 from .vision_deepinfra import DEEPINFRA_VISION_BASE
 from .vision_openrouter import _validated_base
@@ -73,6 +74,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
     """One physical DeepInfra identity; no OpenRouter routing object or key."""
 
     supports_tools = True
+    streams_tool_turns = True
 
     def __init__(self, api_key: str, base_url: str = DEEPINFRA_VISION_BASE,
                  client=None, *, profile=None, model=None, reasoning_effort="", effort_declarations=None,
@@ -176,7 +178,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             reasoning_config=config, session_id=current_session() or None,
         )
 
-    async def _send(self, payload: dict) -> dict:
+    async def _send(self, payload: dict, live: LiveText | None = None) -> dict:
         url = (self.base_url if isinstance(self.profile, AdmittedProviderProfile)
                else validated_main_base(self.base_url)) + "/chat/completions"
         if not isinstance(self.profile, AdmittedProviderProfile):
@@ -189,21 +191,26 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
         shaped = self._shape(payload, profile=profile)
         expected = {"url": url, "authorization": f"Bearer {self.api_key}",
                     "body": json.loads(json.dumps(shaped))}
+        headers = profile_headers(profile, {"Content-Type": "application/json",
+                                            "Authorization": expected["authorization"]})
         token = _expected_request.set(expected)
         try:
-            response = await native_post(self.profile, profile, self.client,
-                "/chat/completions", json=shaped, auth=self._pooled(expected),
-
-                headers=profile_headers(profile, {"Content-Type": "application/json",
-                                                      "Authorization": expected["authorization"]}),
-
-            )
+            if live is not None:
+                async with native_stream(self.profile, profile, self.client, "POST", "/chat/completions",
+                                         json=shaped, headers=headers, auth=self._pooled(expected)) as response:
+                    data = await read_turn(response, ChatTurn(), live.feed)
+                size = len(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace"))
+            else:
+                response = await native_post(self.profile, profile, self.client, "/chat/completions",
+                                             json=shaped, headers=headers, auth=self._pooled(expected))
+                response.raise_for_status()
+                data, size = None, len(response.content)
         finally:
             _expected_request.reset(token)
-        response.raise_for_status()
-        if len(response.content) > 512_000:
+        if size > 512_000:
             raise ValueError("DeepInfra response too large")
-        data = response.json()
+        if data is None:
+            data = response.json()
         if type(data) is not dict or type(data.get("choices")) is not list or not data["choices"]:
             raise ValueError("invalid DeepInfra response")
         return data
@@ -348,24 +355,31 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
     async def generate_tool_turn(
         self, model: str, messages: list[dict[str, Any]], tools: list[ToolSpec],
         max_tokens: int = 1024, temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
+        live = LiveText(on_token) if on_token is not None else None
         payload: dict[str, Any] = {
             "model": model, "messages": messages,
             "max_tokens": cloud_cap(max_tokens), "temperature": temperature,
-            "stream": False,
+            "stream": live is not None,
         }
+        if live is not None:
+            payload["stream_options"] = {"include_usage": True}
         if tools:
             payload["tools"] = [tool.as_openai() for tool in tools]
             payload["tool_choice"] = "auto"
         try:
-            data = await self._send(payload)
+            data = await self._send(payload, live)
             choice = data["choices"][0]
             message = choice.get("message") or {}
             content = message.get("content", "") or ""
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
+            content = self._finalize_cloud(content, choice.get("finish_reason"), model)
+            if live is not None:
+                await live.settle(content)
             return ToolTurn(
-                content=self._finalize_cloud(content, choice.get("finish_reason"), model),
+                content=content,
                 tool_calls=parse_openai_tool_calls(message.get("tool_calls") or []),
                 finish_reason=choice.get("finish_reason"),
                 usage=compatible_usage(data),

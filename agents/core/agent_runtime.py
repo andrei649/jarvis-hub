@@ -47,6 +47,7 @@ from . import room_tool_log
 from .action_origin import current_action_origin
 from .context_compressor import window_for
 from .iteration_budget import IterationBudget
+from .live_tool_text import LiveToolText
 from .llm.effective_window import EffectiveWindow, resolve_effective_window
 from .llm.tokenizer import IMAGE_TOKEN_COST, estimate_messages, estimate_tokens
 from .llm.tool_dialects import synthetic_call_id
@@ -360,6 +361,9 @@ class _OwnedTimeout(Exception):
 
 class AgentToolRuntime:
     """Run provider tool turns exclusively through a governed ToolRPC server."""
+
+    #: ``run`` takes ``live_text`` (H362).
+    shows_live_text = True
 
     def __init__(
         self,
@@ -797,6 +801,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> str:
         """Run one bounded tool-enabled model turn to a final answer.
 
@@ -814,13 +819,16 @@ class AgentToolRuntime:
         its constructor default while the turn still has budget. ``None`` keeps the
         constructor default untouched; a value is clamped to
         ``WALL_SECONDS_MIN..WALL_SECONDS_CAP`` and stays finite (Hermes absorption 5c).
+
+        ``live_text`` shows each round's words while the model writes them, when its backend
+        streams tool turns (H362). The caller ends it with ``finish(reply)``.
         """
         result = await self.run_result(
             agent_id=agent_id, backend=backend, model=model, prompt=prompt, system=system,
             max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
             wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
             before_model_call=before_model_call,
-            local_order=local_order,
+            local_order=local_order, live_text=live_text,
         )
         return result.reply
 
@@ -840,6 +848,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         """Return the source-assigned exit after the caller-owned result settles."""
         # Each run is one model turn: calls it makes carry its token, so a tool can tell
@@ -855,9 +864,11 @@ class AgentToolRuntime:
                     max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
                     wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
                     before_model_call=before_model_call,
-                    local_order=local_order,
+                    local_order=local_order, live_text=live_text,
                 )
         finally:
+            if live_text is not None:
+                live_text.close()
             reset_tool_backend(local_backend_token)
             reset_tool_turn(turn)
         # Only this outer owner reports a settled exit. A cancellation-resistant child
@@ -903,6 +914,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         # None, a bool, a non-number, a non-finite or a non-positive value all keep
         # the constructor's own deadline; only a real value is clamped into the range.
@@ -936,6 +948,7 @@ class AgentToolRuntime:
             before_model_call=before_model_call,
             local_order=local_order,
             owner_limit=owner_limit,
+            live_text=live_text,
         )
         # The loop runs in a child task under the deadline, in this explicit copy of the
         # turn's context; whatever recall taint the loop raised there is carried back into
@@ -1030,6 +1043,7 @@ class AgentToolRuntime:
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
         owner_limit: int = 0,
+        live_text: LiveToolText | None = None,
     ) -> ToolLoopResult:
         from .conversation_clock import active_clock
         inherited_clock = active_clock()
@@ -1313,6 +1327,11 @@ class AgentToolRuntime:
                     hidden = {"display_kind"} if images_supported else {"display_kind", "images"}
                     if local_order is not None:
                         local_order.asking()
+                    live = {}
+                    if live_text is not None:
+                        live_text.next_round(local_order.writing if local_order is not None else None)
+                        if getattr(backend, "streams_tool_turns", False) is True:
+                            live = {"on_token": live_text.feed}
                     turn = await backend.generate_tool_turn(
                         model=model,
                         messages=[{key: value for key, value in row.items() if key not in hidden}
@@ -1320,6 +1339,7 @@ class AgentToolRuntime:
                         tools=[] if guardian_stopped else tools,
                         max_tokens=max_tokens,
                         temperature=temperature,
+                        **live,
                     )
                     # H297: a provider that refuses the request as invalid while it
                     # carries images (an image it cannot decode, one past its pixel
@@ -1343,6 +1363,7 @@ class AgentToolRuntime:
                             tools=[] if guardian_stopped else tools,
                             max_tokens=max_tokens,
                             temperature=temperature,
+                            **live,
                         )
                 if fresh_rows:
                     for row in fresh_rows:

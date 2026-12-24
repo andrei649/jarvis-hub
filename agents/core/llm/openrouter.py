@@ -42,10 +42,12 @@ import logging
 from collections.abc import Callable
 from typing import Any, Optional
 
+import httpx
+
 from ..log_safe import log_safe
 from .base import ENDPOINT_FAILURE_PREFIX, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure
+from .provider_errors import note_provider_failure, read_error_head
 from .provider_routing import (
     SETTINGS_KEYS,
     ProviderRoutingInvalid,
@@ -57,6 +59,7 @@ from .providers.hook_runtime import ProviderHookRuntimeError
 from .repetition_guard import RepetitionStreamGuard
 from .tool_dialects import compatible_usage
 from .tool_protocol import TokenUsage, ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import ChatTurn, LiveText, read_turn, refuses_streaming
 from .usage_context import report_text_usage
 
 logger = logging.getLogger("jarvis.llm.openrouter")
@@ -110,6 +113,7 @@ class OpenRouterBackend(LLMBackend):
 
     # OpenRouter speaks the runtime's dialect natively (Hermes absorption, wave 0.1).
     supports_tools = True
+    streams_tool_turns = True
 
     def __init__(self, api_key: str = "", base_url: str | None = None, client=None, *, profile=None, reasoning_effort="", effort_declarations=None, provider_routing=None, model=None, auth_pool=None) -> None:
         from .provider_request import profile_with_declarations, require_profile_kind
@@ -139,6 +143,8 @@ class OpenRouterBackend(LLMBackend):
         self.base_url = base_url
         # H372 — the provider's key pool: a key it refuses is followed by the next one.
         self.auth_pool = auth_pool
+        # H362 — the models this server would not stream a tool turn of; they are asked whole.
+        self._whole_tool_turns: set[str] = set()
         admitted = isinstance(self.profile, AdmittedProviderProfile)
         custom = self.profile.id.startswith('custom:')
         if custom:
@@ -226,7 +232,7 @@ class OpenRouterBackend(LLMBackend):
         try:
             await self.client.aclose()
         except Exception:  # pragma: no cover - best-effort
-            pass
+            logger.debug("closing the %s client failed", self._shown_name, exc_info=True)
 
     def _shape(self, payload: dict, block: dict | None, *, profile=None) -> dict:
         """Add the per-request extras: reasoning / cache parameters, a delegated child's
@@ -285,11 +291,12 @@ class OpenRouterBackend(LLMBackend):
         """
         if not block or getattr(resp, "status_code", 0) not in _ROUTING_REFUSAL_STATUSES:
             return
+        head = getattr(resp, "nerva_error_head", None)      # a streamed answer's body, read once
         try:
-            error = resp.json().get("error")
+            error = (json.loads(head) if isinstance(head, str) else resp.json()).get("error")
             detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
         except Exception:
-            detail = getattr(resp, "text", "")
+            detail = head if isinstance(head, str) else getattr(resp, "text", "")
         logger.warning(
             "OpenRouter refused the request (HTTP %s: %s) under provider routing %s — if no "
             "upstream provider satisfies it, loosen %s",
@@ -466,6 +473,7 @@ class OpenRouterBackend(LLMBackend):
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         """One tool-enabled turn; every provider call crosses `parse_openai_tool_calls`."""
         payload: dict[str, Any] = {
@@ -483,23 +491,34 @@ class OpenRouterBackend(LLMBackend):
         except _RoutingUnavailable as exc:
             return ToolTurn(content=exc.reply)
         prepared = await self._shape_async(payload, block)
+        live = LiveText(on_token) if on_token is not None else None
         try:
-            if isinstance(self.profile, AdmittedProviderProfile):
-                from .providers.native_transport import native_post
-                resp = await native_post(self.profile, prepared, self._send_client(),
-                                         '/chat/completions', headers=self._headers(), json=payload)
-            else:
-                resp = await self._send_client().post(
-                    "/chat/completions", json=payload, headers=self._headers(), **self._pooled())
-            self._explain_routing_refusal(resp, block)
-            resp.raise_for_status()
-            data = resp.json()
+            data = (await self._streamed_tool_turn(payload, prepared, block, live)
+                    if live is not None and model not in self._whole_tool_turns else None)
+            if data is None:
+                if isinstance(self.profile, AdmittedProviderProfile):
+                    from .providers.native_transport import native_post
+                    resp = await native_post(self.profile, prepared, self._send_client(),
+                                             '/chat/completions', headers=self._headers(), json=payload)
+                else:
+                    resp = await self._send_client().post(
+                        "/chat/completions", json=payload, headers=self._headers(), **self._pooled())
+                self._explain_routing_refusal(resp, block)
+                resp.raise_for_status()
+                data = resp.json()
+                if live is not None:
+                    if model not in self._whole_tool_turns:
+                        logger.info("%s does not stream tool turns of %s; it is asked for them whole",
+                                    self._shown_name, log_safe(model, 200))
+                        self._whole_tool_turns.add(model)
+                    await live.feed(ChatTurn.words_of(data))
             choice = data["choices"][0]
             message = choice.get("message") or {}
+            content = self._finalize_cloud(message.get("content", "") or "", choice.get("finish_reason"), model)
+            if live is not None:
+                await live.settle(content)
             return ToolTurn(
-                content=self._finalize_cloud(
-                    message.get("content", "") or "", choice.get("finish_reason"), model
-                ),
+                content=content,
                 tool_calls=parse_openai_tool_calls(message.get("tool_calls") or []),
                 finish_reason=choice.get("finish_reason"),
                 usage=(compatible_usage(data) if self.profile.backend_kind == "openai-compatible"
@@ -511,6 +530,24 @@ class OpenRouterBackend(LLMBackend):
             logger.warning("%s tool turn failed: %s", self._shown_name, e)
             note_provider_failure(self.profile.id, model, e)
             return ToolTurn(content=self._failure_reply)
+
+    async def _streamed_tool_turn(self, payload: dict, prepared, block: dict | None, live: LiveText) -> dict | None:
+        """The turn's body, read as it is written; None when the server will not stream it."""
+        from .providers.native_transport import native_stream
+
+        try:
+            async with native_stream(
+                self.profile, prepared, self._send_client(), "POST", "/chat/completions", headers=self._headers(),
+                json={**payload, "stream": True, "stream_options": {"include_usage": True}}, **self._pooled(),
+            ) as resp:
+                if resp.is_error:
+                    await read_error_head(resp)
+                    self._explain_routing_refusal(resp, block)
+                return await read_turn(resp, ChatTurn(), live.feed)
+        except httpx.HTTPStatusError as exc:
+            if not refuses_streaming(exc):
+                raise
+            return None
 
 
 def parse_model_command(text: str) -> Optional[dict]:

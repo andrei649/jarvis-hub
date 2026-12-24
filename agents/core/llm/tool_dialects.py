@@ -351,14 +351,19 @@ def anthropic_usage(data: Mapping[str, Any]) -> TokenUsage:
     )
 
 
-def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def anthropic_messages(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    thinking: Mapping[str, list[dict[str, Any]]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     """OpenAI history → (system text, Messages-API messages).
 
     System turns are lifted into the top-level `system`. Assistant tool calls become `tool_use`
     blocks; the `tool` turns that follow are merged into one `user` turn of `tool_result` blocks,
     which is the only place the API accepts them. Ids the API would refuse are replaced by
     stable placeholders on both sides so every result still points at its call. Empty text blocks
-    are dropped because the API rejects them.
+    are dropped because the API rejects them. *thinking* holds what :func:`anthropic_thought_turn`
+    kept of earlier answers, by the id of their first call: Claude gets its own thinking back.
     """
     system_parts: list[str] = []
     converted: list[dict[str, Any]] = []
@@ -383,7 +388,8 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
             blocks: list[dict[str, Any]] = []
             if text.strip():
                 blocks.append({"type": "text", "text": text})
-            for raw_id, name, arguments in _replayed_calls(message):
+            calls = _replayed_calls(message)
+            for raw_id, name, arguments in calls:
                 safe_id = _safe_id(raw_id)
                 replacements.setdefault(raw_id, []).append(safe_id)
                 blocks.append(
@@ -394,6 +400,8 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
                         "input": arguments,
                     }
                 )
+            if calls and (kept := (thinking or {}).get(calls[0][0])):
+                blocks = _with_thinking(kept, blocks)
             if blocks:
                 converted.append({"role": "assistant", "content": blocks})
         elif role == "tool":
@@ -422,6 +430,55 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
             else:
                 converted.append({"role": "user", "content": [block]})
     return "\n\n".join(system_parts), converted
+
+
+_ANTHROPIC_THINKING = {"thinking": ("thinking", "signature"), "redacted_thinking": ("data",)}
+
+
+def is_anthropic_thinking(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") in _ANTHROPIC_THINKING
+
+
+def anthropic_thought_turn(blocks: Any) -> dict[str, list[dict[str, Any]]]:
+    """An answer that thought before it called a tool, as it must be sent back beside the
+    tool's result: ``{first call id: its blocks in order}``, or ``{}`` when there is none.
+
+    With thinking on, the API refuses the next round unless it finds the thinking blocks of
+    the last one, unchanged and in their places.
+    """
+    kept: list[dict[str, Any]] = []
+    first_call = ""
+    for block in blocks if isinstance(blocks, list) else ():
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind in _ANTHROPIC_THINKING:
+            fields = _ANTHROPIC_THINKING[kind]
+            if all(isinstance(block.get(field), str) for field in fields):
+                kept.append({"type": kind, **{field: block[field] for field in fields}})
+        elif kind == "text" and _text({"content": block.get("text")}).strip():
+            kept.append({"type": "text", "text": block["text"]})
+        elif kind == "tool_use":
+            first_call = first_call or (block["id"] if isinstance(block.get("id"), str) else "")
+            kept.append({"type": "tool_use", "id": block.get("id"), "name": block.get("name"),
+                         "input": block.get("input")})
+    return {first_call: kept} if first_call and any(map(is_anthropic_thinking, kept)) else {}
+
+
+def _with_thinking(kept: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*blocks* with the thinking of *kept* in its places; when the transcript no longer says
+    what the model wrote (a redacted word, a call that was dropped), only what came before it."""
+    calls = [block for block in kept if block["type"] == "tool_use"]
+    if (calls == [block for block in blocks if block["type"] == "tool_use"]
+            and anthropic_text(kept).strip() == anthropic_text(blocks).strip()):
+        return [dict(block) for block in kept]
+    return [dict(block) for block in itertools.takewhile(is_anthropic_thinking, kept)] + blocks
+
+
+def last_call_lost_its_thinking(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the last answer in Messages-API *messages* called a tool and carries no thinking
+    (another model wrote it, or it is no longer kept)."""
+    last = next((row["content"] for row in reversed(messages) if row.get("role") == "assistant"), None)
+    return (isinstance(last, list) and any(block.get("type") == "tool_use" for block in last)
+            and not is_anthropic_thinking(last[0]))
 
 
 def anthropic_text(blocks: Any) -> str:
@@ -896,7 +953,7 @@ def gemini_tool_calls(
     return raw_calls, signatures
 
 
-def remember_thought_signatures(store: dict[str, str], signatures: Mapping[str, str]) -> None:
+def remember_thought_signatures(store: dict[str, Any], signatures: Mapping[str, Any]) -> None:
     """Keep the most recent signatures only; the loop is bounded, the store must be too."""
     store.update(signatures)
     while len(store) > _GEMINI_THOUGHT_SIGNATURE_LIMIT:

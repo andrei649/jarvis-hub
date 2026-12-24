@@ -43,7 +43,10 @@ def response(kind, path):
     if kind == 'anthropic':
         if path == 'stream':
             return httpx.Response(200, text=(
-                'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\n'
+                'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+                'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+                'data: {"type":"content_block_stop","index":0}\n\n'
+                'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
                 'data: {"type":"message_stop"}\n\n'))
         return httpx.Response(200, json={'content': [{'type': 'text', 'text': 'ok'}],
                                          'stop_reason': 'end_turn'})
@@ -162,22 +165,27 @@ def setup_backend(tmp_path, monkeypatch, case, path, *, identity=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', CASES)
-@pytest.mark.parametrize('path', ['text', 'tool', 'stream'])
+@pytest.mark.parametrize('path', ['text', 'tool', 'stream', 'streamed tool'])
 async def test_admitted_native_text_tool_stream_use_signed_hook_and_physical_lease(tmp_path, monkeypatch, case, path):
-    backend, model, calls, seen, actions = setup_backend(tmp_path, monkeypatch, case, path)
+    streamed = path == 'streamed tool'      # H362
+    backend, model, calls, seen, actions = setup_backend(
+        tmp_path, monkeypatch, case, 'stream' if streamed else path)
+    words = []
+    live = {'on_token': words.append} if streamed else {}
     try:
         if path == 'text':
             result = await backend.generate(model, 'hello')
-        elif path == 'tool':
+        elif path in ('tool', 'streamed tool'):
             if case[0] == 'xai':
                 from agents.core.llm.provider_replay import replay_scope
                 with replay_scope():
                     result = await backend.generate_tool_turn(
-                        model, [{'role': 'user', 'content': 'hello'}], [])
+                        model, [{'role': 'user', 'content': 'hello'}], [], **live)
             else:
                 result = await backend.generate_tool_turn(
-                    model, [{'role': 'user', 'content': 'hello'}], [])
+                    model, [{'role': 'user', 'content': 'hello'}], [], **live)
             result = result.content
+            assert ''.join(words) == ('ok' if streamed else '')
         else:
             result = await backend.generate_stream(model, 'hello')
         assert result == 'ok'

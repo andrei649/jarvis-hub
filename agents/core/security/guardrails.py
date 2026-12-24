@@ -139,6 +139,15 @@ class GuardrailsEngine:
     def supports_tools(self) -> bool:
         return self._bound_backend().supports_tools
 
+    @property
+    def streams_tool_turns(self) -> bool:
+        return getattr(self._bound_backend(), "streams_tool_turns", False) is True
+
+    @property
+    def supports_provider_replay(self) -> bool:
+        """The tool loop opens a replay scope for the adapter it asks, not for this wrapper."""
+        return getattr(self._bound_backend(), "supports_provider_replay", False) is True
+
     def _scan_text(self, text: str) -> ScanResult:
         merged = ScanResult()
         for scanner in self._scanners:
@@ -255,8 +264,12 @@ class GuardrailsEngine:
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         backend = self._bound_backend()
+        # A reply that is redacted or blocked is judged whole, so its words wait for that.
+        judged_whole = self._scan_output and self._mode in {RedactionMode.REDACT, RedactionMode.BLOCK}
+        live = {} if on_token is None or judged_whole else {"on_token": on_token}
         guarded_messages = [dict(message) for message in messages]
         if self._scan_input:
             for message in guarded_messages:
@@ -270,6 +283,7 @@ class GuardrailsEngine:
             tools=tools,
             max_tokens=max_tokens,
             temperature=temperature,
+            **live,
         )
 
         if not self._scan_output:
@@ -277,6 +291,10 @@ class GuardrailsEngine:
 
         content = self._guard_output(turn.content) if turn.content else turn.content
         tool_calls = tuple(self._guard_tool_call(call) for call in turn.tool_calls)
+        if on_token is not None and judged_whole and content:
+            emitted = on_token(content)
+            if inspect.isawaitable(emitted):
+                await emitted
         return dataclasses.replace(turn, content=content, tool_calls=tool_calls)
 
     async def generate(self, model: str, prompt: str, system: str = "",

@@ -221,9 +221,10 @@ class XAIBackend(ResponsesBackend):
             turn = replace(turn, provider_replay=envelope)
         return turn
 
-    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7):
+    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7,
+                                 on_token=None):
         active_replay(required=True)
-        turn = await super().generate_tool_turn(model, messages, tools, max_tokens, temperature)
+        turn = await super().generate_tool_turn(model, messages, tools, max_tokens, temperature, on_token)
         ensure_reasoning_active()
         active_replay(required=True)
         if turn.provider_replay is not None:

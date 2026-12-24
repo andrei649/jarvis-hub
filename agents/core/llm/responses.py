@@ -35,6 +35,7 @@ from .responses_dialect import (
     parse_response,
 )
 from .tool_protocol import ToolTurn
+from .tool_stream import LiveText
 from .usage_context import report_text_usage
 
 ENDPOINT = "https://api.openai.com/v1/responses"
@@ -43,11 +44,15 @@ ERROR = "[OpenAI Responses error: request could not be completed]"
 MAX_STREAM = 8 * 1024 * 1024
 MAX_EVENT = 1024 * 1024
 MAX_EVENTS = 10000
+# A tool turn may be as large as in one piece (MAX_BYTES), and its arguments come a token per event.
+MAX_TOOL_STREAM = 32 * 1024 * 1024
+MAX_TOOL_EVENTS = 200_000
 TIMEOUT = 120
 
 
 class ResponsesBackend(AdmittedClientMixin, LLMBackend):
     supports_tools = True
+    streams_tool_turns = True
     endpoint = ENDPOINT
     error = ERROR
 
@@ -195,14 +200,96 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         report_text_usage(turn.usage)
         return self._finalize_cloud(turn.content)
 
-    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7):
+    async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7,
+                                 on_token=None):
         payload, profile = await self._prepared_payload(
             model, messages, max_tokens, temperature, tools)
+        live = LiveText(on_token) if on_token is not None else None
         try:
-            return await self._request(payload, profile=profile)
+            if live is None:
+                return await self._request(payload, profile=profile)
+            if isinstance(self.profile, AdmittedProviderProfile) and not isinstance(
+                    profile, _PreparedProfile):
+                raise ResponsesRefused()
+            payload["stream"] = True
+            _, turn, rest = await self._read_stream(
+                payload, profile, live.feed, max_stream=MAX_TOOL_STREAM, max_event=MAX_BYTES,
+                max_events=MAX_TOOL_EVENTS)
+            self._accept_completion()
+            if turn is None or rest:
+                raise ResponsesRefused()
         except Exception as exc:
             note_provider_failure(self.profile.id, model, exc)
             return ToolTurn(content=self.error)
+        await live.settle(turn.content)
+        return turn
+
+    async def _read_stream(self, payload, profile, say, *, max_stream, max_event, max_events):
+        """One streamed answer: ``(its text, the completed turn or None, unread bytes)``. Each
+        piece of text goes to *say* as it arrives. Raises on anything outside the dialect."""
+        model = payload["model"]
+        full, size, total, events = [], 0, 0, 0
+        buffer = bytearray()
+        terminal = None
+        async with asyncio.timeout(TIMEOUT):
+            ensure_reasoning_active()
+            async with native_stream(self.profile, profile, self.client,
+                "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload),
+                auth=self._pooled(payload),
+            ) as response:
+                if response.is_error:
+                    await read_error_head(response)
+                response.raise_for_status()
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise ResponsesRefused()
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_stream:
+                        raise ResponsesRefused()
+                    buffer.extend(chunk)
+                    # SSE permits CRLF; normalize only complete line endings.
+                    while b"\n\n" in buffer or b"\r\n\r\n" in buffer:
+                        candidates = [
+                            (buffer.find(sep), sep)
+                            for sep in (b"\n\n", b"\r\n\r\n")
+                            if sep in buffer
+                        ]
+                        end, separator = min(candidates)
+                        block = bytes(buffer[:end])
+                        del buffer[: end + len(separator)]
+                        events += 1
+                        if len(block) > max_event or events > max_events:
+                            raise ResponsesRefused()
+                        lines = [
+                            line[5:].lstrip(b" ")
+                            for line in block.splitlines()
+                            if line.startswith(b"data:")
+                        ]
+                        if not lines:
+                            continue
+                        event = json.loads(b"\n".join(lines))
+                        if not isinstance(event, dict) or terminal is not None:
+                            raise ResponsesRefused()
+                        kind = event.get("type")
+                        if kind in {"response.output_text.delta", "response.refusal.delta"}:
+                            delta = event.get("delta")
+                            if not isinstance(delta, str):
+                                raise ResponsesRefused()
+                            size += len(delta.encode("utf-8"))
+                            if size > MAX_TEXT:
+                                raise ResponsesRefused()
+                            full.append(delta)
+                            if say is not None:
+                                await say(delta)
+                        elif kind == "response.completed":
+                            terminal = self._parse_response(event.get("response"), model)
+                            if terminal.content != "".join(full):
+                                raise ResponsesRefused()
+                        elif kind in {"error", "response.failed", "response.incomplete"}:
+                            raise ResponsesRefused()
+                    if len(buffer) > max_event:
+                        raise ResponsesRefused()
+        return "".join(full), terminal, bool(buffer.strip())
 
     async def generate_stream(
         self, model, prompt, system="", max_tokens=1024, temperature=0.7, on_token=None
@@ -214,73 +301,22 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             temperature,
         )
         payload["stream"] = True
-        full, total, events = "", 0, 0
         guard = RepetitionStreamGuard()   # H393: never paint a loop live
-        buffer = bytearray()
-        terminal = None
+
+        async def say(delta):
+            await _emit(on_token, guard.feed(delta))
+
         try:
-            async with asyncio.timeout(TIMEOUT):
-                ensure_reasoning_active()
-                async with native_stream(self.profile, profile, self.client,
-                    "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload),
-                    auth=self._pooled(payload),
-                ) as response:
-                    response.raise_for_status()
-                    if response.headers.get("content-encoding", "identity") != "identity":
-                        raise ResponsesRefused()
-                    async for chunk in response.aiter_bytes():
-                        total += len(chunk)
-                        if total > MAX_STREAM:
-                            raise ResponsesRefused()
-                        buffer.extend(chunk)
-                        # SSE permits CRLF; normalize only complete line endings.
-                        while b"\n\n" in buffer or b"\r\n\r\n" in buffer:
-                            candidates = [
-                                (buffer.find(sep), sep)
-                                for sep in (b"\n\n", b"\r\n\r\n")
-                                if sep in buffer
-                            ]
-                            end, separator = min(candidates)
-                            block = bytes(buffer[:end])
-                            del buffer[: end + len(separator)]
-                            events += 1
-                            if len(block) > MAX_EVENT or events > MAX_EVENTS:
-                                raise ResponsesRefused()
-                            lines = [
-                                line[5:].lstrip(b" ")
-                                for line in block.splitlines()
-                                if line.startswith(b"data:")
-                            ]
-                            if not lines:
-                                continue
-                            event = json.loads(b"\n".join(lines))
-                            if not isinstance(event, dict) or terminal is not None:
-                                raise ResponsesRefused()
-                            kind = event.get("type")
-                            if kind in {"response.output_text.delta", "response.refusal.delta"}:
-                                delta = event.get("delta")
-                                if (
-                                    not isinstance(delta, str)
-                                    or len((full + delta).encode("utf-8")) > MAX_TEXT
-                                ):
-                                    raise ResponsesRefused()
-                                full += delta
-                                if on_token:
-                                    await _emit(on_token, guard.feed(delta))
-                            elif kind == "response.completed":
-                                turn = self._parse_response(event.get("response"), model)
-                                if turn.tool_calls or turn.content != full:
-                                    raise ResponsesRefused()
-                                terminal = turn
-                            elif kind in {"error", "response.failed", "response.incomplete"}:
-                                raise ResponsesRefused()
-                        if len(buffer) > MAX_EVENT:
-                            raise ResponsesRefused()
+            full, terminal, rest = await self._read_stream(
+                payload, profile, say if on_token else None, max_stream=MAX_STREAM, max_event=MAX_EVENT,
+                max_events=MAX_EVENTS)
+            if terminal is not None and terminal.tool_calls:
+                raise ResponsesRefused()
             self._accept_completion()
         except Exception as exc:
             note_provider_failure(self.profile.id, model, exc)
             return self.error
-        if terminal is None or buffer.strip():
+        if terminal is None or rest:
             return self.error
         # Accept only a bounded, fully closed stream; contradictory trailers and
         # close failures cannot publish usage for a rejected attempt.

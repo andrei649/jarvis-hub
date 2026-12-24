@@ -632,6 +632,10 @@ class ModelOrder:
         """A request to the current model is about to be sent."""
         self.asked_at = time.monotonic()
 
+    def writing(self):
+        """The current model's words arrive, so a turn that runs out of time now did not wait for it."""
+        self.asked_at = None
+
     def _note_silence(self):
         """The turn's time limit ended a call before the provider's own timeout did: the model
         did not answer in time, so it rests. Not when someone stopped the turn, and not when

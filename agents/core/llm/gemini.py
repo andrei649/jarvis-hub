@@ -50,6 +50,7 @@ from .tool_dialects import (
     remember_thought_signatures,
 )
 from .tool_protocol import TokenUsage, ToolSpec, ToolTurn, parse_openai_tool_calls
+from .tool_stream import GeminiTurn, LiveText, read_turn
 from .usage_context import report_text_usage
 
 
@@ -92,6 +93,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     # Tool calls travel as functionCall / functionResponse parts; the translation lives
     # in tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
+    streams_tool_turns = True
 
     def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_FLASH_MODEL, auth_pool=None,
                  reasoning_effort="", effort_declarations=None, *, profile=None):
@@ -486,6 +488,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         tools: list[ToolSpec],
         max_tokens: int = 1024,
         temperature: float = 0.7,
+        on_token: Callable[[str], None] | None = None,
     ) -> ToolTurn:
         """One tool-enabled turn; every functionCall part crosses `parse_openai_tool_calls`.
 
@@ -499,6 +502,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         except Exception as exc:
             log_provider_failure(logger, provider="Gemini", operation="tool turn", exc=exc, model=actual_model)
             return ToolTurn(content=GEMINI_DEGRADED_REPLY)
+        live = LiveText(on_token) if on_token is not None else None
         payload = None
         if not isinstance(self.profile, AdmittedProviderProfile):
             payload = self._build_tool_payload(
@@ -515,16 +519,21 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             try:
                 from .request_context import ensure_reasoning_active
                 ensure_reasoning_active()
-                response = await native_post(self.profile, profile, self.client,
-                    self._build_url(actual_model),
-
-                    headers=profile_headers(profile, {"x-goog-api-key": binding.lease.api_key}),
-
-                    json=payload,
-                )
-                response.raise_for_status()
-                turn = self._tool_turn_from_response(response.json(), actual_model)
+                headers = profile_headers(profile, {"x-goog-api-key": binding.lease.api_key})
+                if live is None:
+                    response = await native_post(self.profile, profile, self.client,
+                                                 self._build_url(actual_model), headers=headers, json=payload)
+                    response.raise_for_status()
+                    data = response.json()
+                else:
+                    async with native_stream(self.profile, profile, self.client, "POST",
+                                             self._build_url(actual_model, streaming=True),
+                                             headers=headers, json=payload) as response:
+                        data = await read_turn(response, GeminiTurn(), live.feed)
+                turn = self._tool_turn_from_response(data, actual_model)
                 self._report_success(binding)
+                if live is not None:
+                    await live.settle(turn.content)
                 return turn
             except ReasoningEffortRefused:
                 raise

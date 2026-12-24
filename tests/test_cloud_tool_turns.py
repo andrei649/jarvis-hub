@@ -148,6 +148,7 @@ def _openrouter(*responses: Any) -> tuple[OpenRouterBackend, _Client]:
 def _claude(*responses: Any, auth_pool=None) -> tuple[ClaudeBackend, _Client]:
     backend = ClaudeBackend.__new__(ClaudeBackend)
     backend.api_key = "sk-ant-test"
+    backend.provider = "anthropic"
     backend.model = "claude-test"
     backend.profile = DEFAULT_REGISTRY.get("anthropic")
     backend._signed_base = ANTHROPIC_API_BASE

@@ -1331,6 +1331,11 @@ class Agent:
                      if prepared_route is None else None)
             if order is not None:
                 budget["local_order"] = order
+            live = None
+            if on_token is not None and getattr(runtime, "shows_live_text", False) is True:
+                from .live_tool_text import LiveToolText
+
+                live = budget["live_text"] = LiveToolText(on_token)
             try:
                 with tool_turn(dispatch):
                     response = await runtime.run(
@@ -1347,7 +1352,9 @@ class Agent:
             finally:
                 if order is not None:
                     await order.aclose()
-            if on_token is not None and (response or "").strip():
+            if live is not None:
+                await live.finish(response)
+            elif on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):
                     await emitted
