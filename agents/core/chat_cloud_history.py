@@ -13,6 +13,9 @@ from .llm import data_handling
 from .session_continuation import ContinuationRefused
 from .session_transcript import read_transcript
 
+MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}$"
+PROVIDER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+
 
 class HistoryChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -28,6 +31,9 @@ class PreviewRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=256)
     agent: str = Field(min_length=1, max_length=80)
     message: str = Field(min_length=1, max_length=4096)
+    # H364: the model this message is to be sent with; the consent then names it.
+    model: str | None = Field(default=None, pattern=MODEL_PATTERN)
+    provider: str | None = Field(default=None, pattern=PROVIDER_PATTERN)
 
 
 @dataclass(frozen=True)

@@ -1035,3 +1035,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H359, H680):** the desktop **Integrations** panel finds a model by name across providers (`GET /api/llm/catalog`, `POST /api/llm/catalog/refresh`, admin) and offers Ramp Router and Tencent TokenPlan once a key is saved. mobile: frozen, 2026-11-25.
 **2026-12-24 (H302):** the desktop page **Background programs** lists what an approved command left running, reads its output, stops it and asks for it again (`/api/processes`). mobile: frozen, 2026-11-25.
 **2026-12-24 (H073):** Company Room lists the goals that repeat and pauses, resumes or ends one; a goal is proposed with the time it comes back. mobile: frozen, 2026-11-25.
+**2026-12-24 (H364):** the desktop composer and `nerva chat --model/--provider` choose a model for one message (`model` and `provider` in `POST /chat`, `POST /chat/stream` and the cloud-history preview; `GET /api/chat/models`, owner). mobile: frozen, 2026-11-25.

@@ -490,7 +490,7 @@ and macOS: start it in the foreground instead.
 ```
 
 Choices are kept in `<data home>/runtime_choices.json` and survive a restart. When several
-apply, the narrowest wins: your next message, then the conversation, then the chat or forum
+apply, the narrowest wins: a model sent with the message (below), your next message, then the conversation, then the chat or forum
 topic, then the channel (both `llm.channel_overrides`), then the hub, then Nerva's own routing. An
 agent can have a model of its own (Agents → an agent → Settings): set for one channel it comes
 before the channel's, and set for every channel it comes before the hub's. `/model` and
@@ -524,6 +524,26 @@ too. Nerva's side jobs (`/btw`, titles, summaries) use a local model, not always
 have must be given with its provider (`lm-studio:` or `ollama:`). If the choices file is
 damaged, every conversation is held to local models until you send `/model reset`, which keeps
 the damaged file beside the new one.
+
+**A model sent with one message (H364).** The desktop composer has **Options → Model for this
+message only**, and a terminal has `--model` and `--provider`:
+
+```
+nerva chat "summarise this" --model qwen3:8b --provider ollama --reasoning none
+nerva chat "check the plan" --provider gemini        the model this hub uses there
+```
+
+It is the same choice as `/model … --once`, under the same rules, but it travels with the message
+and is never saved: the next message, a `/loop` wakeup and work the message leaves behind do not
+have it. It uses up a `--once` model that was waiting for your next message. The hub checks it before
+it keeps or sends anything. A model that is not installed, a provider that is not set up, a cloud
+model while `llm.chat_cloud_models` is off, and a cloud model for an agent that only works here are
+refused with the reason, and the composer keeps your draft. A guest cannot send one. An effort the
+model cannot keep to is refused too, and an effort above what it takes is lowered to the closest one.
+The consent to include earlier messages names the model you chose for that message.
+A message that waits in a stopped chat keeps its model. The choice covers messages, skills, `/plan`
+and `/retry`; `/btw` stays on the local model, and a picture goes to the vision model.
+With `nerva chat -i` the two options cover every message from that terminal until you choose a model with `/model`.
 
 **Cloud models.** `/model gemini:…`, `anthropic:…` and `openrouter:…` are refused until an admin
 turns on `llm.chat_cloud_models`; turning it off again stops conversations already set to one.

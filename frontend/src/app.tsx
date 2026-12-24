@@ -34,6 +34,7 @@ import { startRefreshLoop } from './api/refresh-loop';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
 import { postStream, postReconnectStream, type ReconnectEnd, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
+import type { TurnModel } from './composer-model';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
 import type { ReturnChat } from './workshop-studio/chat-return';
@@ -833,7 +834,7 @@ function App({ floating = false }: {
   }, [showSavedReplies]);
   const runTurn = useCallback((text:string, origin:'typed'|'voice'|HeldFollowup='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
     board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false,
-    resumed?: { reply: LiveReply; row?: any; take?: boolean; earlier?: Promise<unknown> }, vision?: VisionDraft) => new Promise<string>((resolve) => {
+    resumed?: { reply: LiveReply; row?: any; take?: boolean; earlier?: Promise<unknown> }, vision?: VisionDraft, turnModel?: TurnModel) => new Promise<string>((resolve) => {
     const released = typeof origin === 'object' ? origin : null;
     const source = origin === 'voice' ? 'voice' : 'typed';
     const refuse = (why: string) => { if (source === 'voice') voiceRef.current?.refuse?.(why); resolve(''); };
@@ -888,7 +889,7 @@ function App({ floating = false }: {
       if(textTurns.current.size===0 && !turnBusy.current)setThinking(null);
       resolve(reply);
     };
-    const streamAdmin=resumed ? resumed.reply.admin : image?.admin || !!history || !!board || !!cloudHistory;
+    const streamAdmin=resumed ? resumed.reply.admin : image?.admin || !!history || !!board || !!cloudHistory || !!turnModel;
     const markIncomplete=(notice:string)=>{
       setMessages(messages => messages.some(message => message._turnId === id)
         ? messages.map(message => message._turnId === id ? { ...message, _complete: false, _stopPending: false, _turnNotice: notice } : message)
@@ -965,6 +966,7 @@ function App({ floating = false }: {
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
+      ...(turnModel ? { provider: turnModel.provider, model: turnModel.model } : {}),
       ...(requestedSession ? { session_id: requestedSession, expected_session_instance: requestedInstance } : {}) };
     // H060: the hub did not run this message. It waits there, or it was sent before.
     const notRun = (receipt: { state?: string }, said: string) => {
@@ -1012,9 +1014,10 @@ function App({ floating = false }: {
       if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
       const interrupted = Array.isArray(evt.notices) && evt.notices.some((notice:any)=>notice?.code==='turn_interrupted');
       // `start` is pre-lease, and a token may be a synthetic refusal. Reviewed input is
-      // accepted only when the server reports a successful terminal completion.
-      if (onAdmitted && !admitted && evt.type === 'end' &&
-          ['answered','command','pending_approval'].includes(evt.outcome?.completion?.kind) && !interrupted) {
+      // accepted only when the server reports a successful terminal completion. A model for one
+      // message (H364) is checked before the stream opens, so any frame says it was taken.
+      if (onAdmitted && !admitted && ((turnModel && !cloudHistory) || (evt.type === 'end' &&
+          ['answered','command','pending_approval'].includes(evt.outcome?.completion?.kind) && !interrupted))) {
         admitted = true;
         onAdmitted();
       }
@@ -1204,6 +1207,11 @@ function App({ floating = false }: {
           role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'
             ? '⚠ Sursa conversației a fost refuzată sau s-a schimbat. Ciorna și pasajul sunt păstrate; revizuiește din nou.'
             : '⚠ The chat source was refused or changed. Your draft and passage are preserved; review it again.' }]);
+        settle(''); return;
+      }
+      if (turnModel && err?.body?.error === 'message_model_unavailable') {
+        setMessages(messages => [...messages.filter(message => message._turnId !== id && message._draftTurnId !== id), {
+          role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()), text: `⚠ ${String(err.body.detail).slice(0, 600)}` }]);
         settle(''); return;
       }
       if (cloudHistory && err?.name !== 'AbortError') {
@@ -1492,7 +1500,7 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing?: HeldFollowup)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend | { turnModel: TurnModel; awaitAdmission: true }, releasing?: HeldFollowup)=>{
     const local = windowCommand(text);
     if (local && !demo) {
       if (vision || excerpts?.length || options || releasing || thinking || turnBusy.current || textTurns.current.size) return false;
@@ -1558,12 +1566,21 @@ function App({ floating = false }: {
       if (cloud) return new Promise<boolean>(resolve => {
         let admitted = false;
         void runTurn(text, 'typed', undefined, directReply, undefined, () => { admitted = true; resolve(true); },
-          undefined, cloud.cloudHistory).then(() => {
+          undefined, cloud.cloudHistory, undefined, false, undefined, undefined, cloud.turnModel).then(() => {
             if (!admitted) {
               if (lastTypedSubmit.current.at === now && lastTypedSubmit.current.text === text) lastTypedSubmit.current = {text:'',at:0};
               resolve(false);
             }
           }, () => resolve(false));
+      });
+      if (options && 'turnModel' in options && options.turnModel) return new Promise<boolean>(resolve => {
+        let admitted = false;
+        const finish = () => {
+          if (!admitted && lastTypedSubmit.current.at === now && lastTypedSubmit.current.text === text) lastTypedSubmit.current = {text:'',at:0};
+          resolve(admitted);
+        };
+        void runTurn(text, 'typed', undefined, directReply, undefined, () => { admitted = true; resolve(true); },
+          undefined, undefined, undefined, false, undefined, undefined, options.turnModel).then(finish, finish);
       });
       if (options && 'boardReferences' in options) return new Promise<boolean>(resolve => {
         const finish = (ok: boolean) => {

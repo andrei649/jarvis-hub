@@ -1605,6 +1605,9 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4096)
     agent: str = "jarvis"
     reasoning: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = None
+    # H364: the model and provider for this message alone (owner only; nothing is saved).
+    model: str | None = Field(default=None, pattern=chat_cloud_history.MODEL_PATTERN)
+    provider: str | None = Field(default=None, pattern=chat_cloud_history.PROVIDER_PATTERN)
     session_id: str | None = None
     expected_session_instance: str | None = Field(default=None, min_length=1, max_length=128,
                                                   pattern=r"^[A-Za-z0-9_-]+$")
@@ -1639,7 +1642,8 @@ class ChatRequest(BaseModel):
 
     @model_validator(mode="after")
     def _held_message_is_sent_as_it_is(self):
-        if self.held_id is not None and (not self.plain or self.preload_skills or self.reasoning):
+        if self.held_id is not None and (not self.plain or self.preload_skills or self.reasoning
+                                         or self.model or self.provider):
             raise ValueError("a held message is sent as it was written; nothing can be added to it")
         return self
 
@@ -2027,9 +2031,31 @@ async def chat(req: ChatRequest, request: Request):
             return _instance_refusal(state)
     from agents.core.turn_usage import turn_usage_scope
     from agents.core.turn_stops import turn_stops_scope
-    disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
-    with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
-        return await _chat_with_usage(req, request, collector, stops)
+    from agents.core.session_runtime import message_model_scope
+    model, refused = await _message_model(req, request)
+    if refused is not None:
+        return refused
+    with message_model_scope(model):
+        disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
+        with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
+            return await _chat_with_usage(req, request, collector, stops)
+
+
+async def _message_model(req: ChatRequest, request: Request):
+    """H364 — ``(choice, refusal)`` for the model this message names, before anything of it is
+    kept or sent. The choice is the owner's: a guest's message runs on the hub's own."""
+    if req.model is None and req.provider is None:
+        return None, None
+    if not _web_principal(request).admin:
+        raise HTTPException(status_code=403, detail="message_model_owner_required")
+    from agents.core.runtime_commands import asks_a_model, choose_for_message
+    from agents.core.session_runtime import RuntimeChoiceError
+    if not asks_a_model(orch, req.message):
+        return None, None
+    try:
+        return await choose_for_message(orch, req.model, req.provider, req.agent), None
+    except RuntimeChoiceError as exc:
+        return None, JSONResponse({"error": "message_model_unavailable", "detail": str(exc)}, status_code=409)
 
 
 def _held_request(req: ChatRequest, request: Request) -> ChatRequest:
@@ -2061,7 +2087,8 @@ def _held_entry(req: ChatRequest, request: Request):
     from agents.core.routers.chat_pending import http_actor
     from agents.core.turn_interrupts import TURN_ID_HEADER, turn_id_from
 
-    options = {key: value for key, value in (("reasoning", req.reasoning), ("preload_skills", req.preload_skills))
+    options = {key: value for key, value in (("reasoning", req.reasoning), ("preload_skills", req.preload_skills),
+                                         ("model", req.model), ("provider", req.provider))
                if value}
     return held_input.Entry(
         orch, held_input.scope_for(_web_principal(request), http_actor(request)), req.message, surface="web",
@@ -2517,7 +2544,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial="off", save_tool_outcomes=False, entry=None):
+                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2626,6 +2653,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         from agents.core import context_refs, session_titles
         from agents.core.llm.request_context import reasoning_scope
         from agents.core.memory.second_brain import local_project_view
+        from agents.core.session_runtime import message_model_scope
         from agents.core.session_transition import open_session_transition, reset_session_transition
 
         transition_sink, transition_token = open_session_transition()
@@ -2689,7 +2717,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             side_question = side_question_command_name(own_words or message) is not None
             if not side_question:
                 code_interruptions.interrupt(str(session_id or getattr(orch, "session_id", None) or ""))
-            with reasoning_scope(reasoning), local_project_view(local_projects), speaking(orch, message):
+            with (reasoning_scope(reasoning), message_model_scope(message_model), local_project_view(local_projects),
+                  speaking(orch, message)):
                 async with _turn_lease(orch, session_id, side_question=side_question) as acquired:
                     if not acquired:
                         await end(refusal_reply(TURN_BUSY_REPLY))
@@ -2924,7 +2953,12 @@ async def chat_stream(req: ChatRequest, request: Request):
     state = await _guard_chat_request(req, request)
     if state != "current":
         return _instance_refusal(state)
-    disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
+    from agents.core.session_runtime import message_model_scope
+    model, no_model = await _message_model(req, request)
+    if no_model is not None:
+        return no_model
+    with message_model_scope(model):
+        disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
     verified_history = await _history_source(req, request)
     verified_boards = await _verified_board_sources(req)
 
@@ -2983,7 +3017,7 @@ async def chat_stream(req: ChatRequest, request: Request):
                             entry=_held_entry(req, request),
                             save_tool_outcomes=(keeps == "auto"
                                                 or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
-                            save_partial=keeps)
+                            save_partial=keeps, message_model=model)
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(

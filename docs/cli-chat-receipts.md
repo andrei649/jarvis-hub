@@ -168,7 +168,7 @@ off by default; while it is off the model has no `clarify` or `request_secret` t
 and stdout, writes no receipt, and refuses the scripted-turn flags (`-f`, `-z`, `--json`,
 `--usage-file`, `--no-prompts`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
 is sent as the chat's first message (H223). `--session`, `-r`/`-c` (the hub's own
-sessions), `--agent` and `--reasoning` apply to every turn. It is built on GNU readline
+sessions), `--agent`, `--reasoning`, `--model` and `--provider` apply to every turn. It is built on GNU readline
 from the standard library.
 
 **Streaming (H223).** Each turn goes over `POST /chat/stream`: the answer is drawn a whole

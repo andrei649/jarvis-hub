@@ -39,6 +39,7 @@ from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.howard_model import refresh_for
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.data_handling import DataHandlingRefused
+from .llm.reasoning_effort import ReasoningEffortRefused
 from .llm.gemini_cache import ContextCache
 from .llm.gemini_context import GeminiRequestBinding
 from .llm.model_config import DEFAULT_AGENT_MODEL
@@ -3609,12 +3610,21 @@ class Orchestrator:
         from .channels.session_lifecycle import note_session_activity
         from .llm.request_context import reasoning_scope
 
+        model = None
+        if entry.options.get("model") or entry.options.get("provider"):    # H364: it waited with its model
+            from .runtime_commands import choose_for_message
+
+            try:
+                model = await choose_for_message(self, entry.options.get("model"), entry.options.get("provider"),
+                                                 entry.agent or "jarvis")
+            except session_runtime.RuntimeChoiceError as exc:
+                return str(exc)                      # not begun, so it waits again
         await entry.note_sent(self.session_id)
         chosen = {} if entry.agent in ("", "jarvis") else {"agent_override": entry.agent}
         if entry.options.get("preload_skills"):
             chosen["preload_skills"] = tuple(entry.options["preload_skills"])
         effort = entry.options.get("reasoning")
-        with reasoning_scope(effort) if effort else nullcontext():
+        with reasoning_scope(effort) if effort else nullcontext(), session_runtime.message_model_scope(model):
             if draft is None:
                 return await self.handle_input(entry.text, channel, **chosen)
 
@@ -4446,7 +4456,7 @@ class Orchestrator:
                 self._ack_chat_outcomes(reply)
             hook_turn["status"] = "ok"
             return reply
-        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
+        except (DataHandlingRefused, ReasoningEffortRefused, skill_bundles.SkillUnavailable) as exc:
             record_runtime_stop("generation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
@@ -8294,6 +8304,10 @@ class Orchestrator:
                 record_runtime_stop("context_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, CONTEXT_REFUSED_REPLY, 0.0, current_action_origin()
+            except ReasoningEffortRefused as e:          # H364: the owner's choice, not a failure
+                record_runtime_stop("generation_refused")
+                record_agent_observation(agent_id, "refused")
+                return agent_id, e.reply(), 0.0, current_action_origin()
             except Exception as e:
                 record_runtime_stop("generation_failed")
                 record_agent_observation(agent_id, "failed")

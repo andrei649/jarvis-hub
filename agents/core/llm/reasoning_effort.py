@@ -112,6 +112,11 @@ class ReasoningEffortRefused(ValueError):
     def __init__(self):
         super().__init__("Requested reasoning effort cannot be honored by this model; choose a supported level or model.")
 
+    def reply(self) -> str:
+        """The turn's answer. The refusal comes while the request is built, so no model was asked."""
+        return ("⚠️ The model was not asked: it cannot keep to the reasoning effort you asked for. "
+                "Choose another effort, or another model.")
+
 
 def resolve(level: str, supported: tuple[str, ...] | list[str]) -> tuple[str | None, str]:
     """Nearest weaker rung, with an explicit refusal reason below the minimum.

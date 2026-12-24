@@ -3,6 +3,7 @@ import { appUrl } from './base-path';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
+import { ComposerModel, turnModelWords, type TurnModel } from './composer-model';
 import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
 import { OfficeAttached, OfficeButton, OfficeReview, useOfficeDocument } from './composer-office';
 import { openWorkshopImport } from './workshop-import';
@@ -571,6 +572,12 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     return () => { composerDraft.current = null; };
   }, [composerDraft, val]);
   const directReply = selectedTurn && !draft.enabled && !val.trim().startsWith('/') && directReplyScope === `${agent}\u0000${sessionId}`;
+  // H364: a model for the next message only. It belongs to one recipient, chat and owner.
+  const [pickedModel, setPickedModel] = useState<{ model: TurnModel; scope: string } | null>(null);
+  const [modelSending, setModelSending] = useState(false);
+  const turnModel = selectedTurn && !demo && pickedModel?.scope === historyScope ? pickedModel.model : null;
+  const modelBlocked = !!turnModel && !command && (draft.enabled || officeActive || boardInUse || !!currentHistory || !!vault.selected.length || blenderMode);
+  const modelWords = turnModelWords(lang);
   const latestDraft = useRef({ val, directReply, onSubmit, scope: historyScope });
   latestDraft.current = { val, directReply, onSubmit, scope: historyScope };
   useLayoutEffect(() => { setDirectReplyScope(''); }, [agent, sessionId, selectedTurn, draft.enabled, val.trim().startsWith('/')]);
@@ -597,7 +604,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const tooLong = !blenderMode && typedLength > limit;
   // This review belongs to one draft, recipient and retained session. A changed scope cannot
   // inherit its preview, even if a response to an older preview arrives later.
-  const cloudScope = JSON.stringify([agent, sessionId, val.trim(), demo, selectedTurn]);
+  const cloudScope = JSON.stringify([agent, sessionId, val.trim(), demo, selectedTurn, turnModel]);
   const cloudScopeNow = useRef(cloudScope);
   cloudScopeNow.current = cloudScope;
   const [cloudReview, setCloudReview] = useState<{ scope: string; message: string; preview: CloudHistoryPreview } | null>(null);
@@ -629,7 +636,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     setCloudReviewBusy(true); setCloudReviewError('');
     try {
       const result = cloudHistoryPreview(await apiPost('/api/chat/cloud-history/preview',
-        { session_id: sessionId, agent, message }, { admin: true }), sessionId, agent);
+        { session_id: sessionId, agent, message, ...turnModel }, { admin: true }), sessionId, agent);
       if (cloudScopeNow.current !== scope) return;
       if (!result) throw new Error('invalid preview');
       setCloudReview({ scope, message, preview: result });
@@ -646,10 +653,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     setCloudReview(null); setCloudSending(true);
     try {
       const accepted = await onSubmit(review.message, undefined, undefined, directReply,
-        { cloudHistory: review.preview, reviewedMessage: review.message, awaitAdmission: true });
+        { cloudHistory: review.preview, reviewedMessage: review.message, awaitAdmission: true, ...(turnModel ? { turnModel } : {}) });
       if (accepted !== false && cloudScopeNow.current === review.scope &&
           latestDraft.current.val === sentValue && draftEdit.current === sentEdit) {
-        vault.clear(); setDirectReplyScope(''); setVal(''); setSentCount(n => n + 1);
+        vault.clear(); setDirectReplyScope(''); setPickedModel(null); setVal(''); setSentCount(n => n + 1);
       } else if (accepted === false && cloudScopeNow.current === review.scope) {
         setCloudReviewError(lang === 'ro' ? 'Trimiterea a fost refuzată. Ciorna este păstrată.' : 'Send was refused. Your draft is kept.');
       }
@@ -672,7 +679,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     if (visibleCloudReview || cloudSending) return;
     if (recipientStatus !== 'ready' || switchPending) return;
     if (officeSending || vault.busy || boardResult.busy || boardResult.reviewing || skillWarning) return;
-    if (tooLong) return;
+    if (tooLong || modelBlocked || modelSending) return;
     if (workshopCard) {
       if (!cardReady || !val.trim() || workshop.blocked) return;
       void workshop.send(async (passage, allowWorkshopCloud) => {
@@ -769,6 +776,17 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     if(draft.enabled){const vision=draft.submission();if(!vision)return;
       if(onSubmit(val.trim()||'Describe these images.',vision)===false)return;
       draft.clear();setVal('');setSentCount(n=>n+1);return;}
+    if (turnModel && !command) {
+      if (!val.trim()) return;
+      const sentValue = val, sentEdit = draftEdit.current, scope = historyScope;
+      setModelSending(true);
+      void Promise.resolve(onSubmit(val.trim(), undefined, undefined, directReply, { turnModel, awaitAdmission: true })).then(accepted => {
+        if (accepted === false || latestDraft.current.scope !== scope) return;
+        setPickedModel(null); setDirectReplyScope('');
+        if (latestDraft.current.val === sentValue && draftEdit.current === sentEdit) { setVal(''); setSentCount(n => n + 1); }
+      }, () => {}).finally(() => setModelSending(false));
+      return;
+    }
     if(!val.trim())return;if((directReply ? onSubmit(val.trim(), undefined, undefined, true) : onSubmit(val.trim()))===false)return;vault.clear();setDirectReplyScope('');setVal('');setSentCount(n=>n+1);
   };
   const showPill = voice && (voice.active || voice.error || voice.status === 'interrupted');
@@ -863,6 +881,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     [!!workshopCard && turnActive, lang === 'ro' ? 'Așteaptă răspunsul curent.' : 'Wait for the current reply.', null],
     [!!workshopCard && (workshop.blocked || !val.trim()), lang === 'ro' ? 'Verifică pasajul și scrie un mesaj.' : 'Review the passage and write a message.', null],
     [officeSending, null, officeSendingId],
+    [modelBlocked, modelWords.blocked, null],
+    [modelSending, modelWords.sending, null],
     [vault.busy, s.whyVaultBusy, null],
     [boardResult.busy, s.whyBoardBusy, null],
     [boardResult.reviewing, s.whyBoardReview, null],
@@ -1123,6 +1143,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
               onClick={() => changeSkillStack(selectedSkills.filter(value => value !== command))}>×</button>
           </li>)}</ol>
         </div>}
+        {turnModel && <p className="n-composer__dropped" role="status" data-turn-model="">
+          <span>{modelWords.only}: {turnModel.provider} · {turnModel.model}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" aria-label={modelWords.drop} onClick={() => setPickedModel(null)}>×</button>
+        </p>}
         <div className="n-composer__bar" data-composer-bar="">
           <TalkMenu hook="attach" menuLabel={s.attach} open={attachOpen} onOpenChange={setAttachOpen} buttonRef={attachButton}
             hold={office.expanded || boardResult.reviewing} buttonClassName="n-btn n-btn--bare n-composer__tool"
@@ -1183,6 +1207,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 onClick={()=>setDirectReplyScope(directReply ? '' : `${agent}\u0000${sessionId}`)}>{t?.directReply || 'Direct reply'}</button>
               <span className="n-tmenu__help" id={directReplyHelpId}>{t?.directReplyHelp || 'Ask supported models to skip extended thinking for this message'}</span>
             </div>}
+            {selectedTurn && !demo && <ComposerModel lang={lang} open={optionsOpen} value={turnModel} disabled={modelSending}
+              onChange={model => setPickedModel(model && { model, scope: historyScope })}/>}
             {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={() => { setOptionsOpen(false); setJobsOpen(true); }}>
               {lang === 'ro' ? 'Sarcini programate' : 'Scheduled jobs'}

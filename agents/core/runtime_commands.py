@@ -9,6 +9,7 @@ again on every turn; this module only records a choice and says what it means.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from . import agent_overrides
@@ -75,9 +76,11 @@ async def _other_name(prefix: str, rest: str, compatible: str, target: str) -> b
     return known and all(model != target for _server, model in (await _local_models())[0])
 
 
-async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ") -> dict[str, str]:
+async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ",
+                       named: str = "") -> dict[str, str]:
     """The provider and model *target* names, checked against what this hub can use now.
-    *command* is how the caller's own surface is told a name."""
+    *command* is how the caller's own surface is told a name. With *named*, the provider was
+    given apart and *target* is the model alone."""
     prefix, separator, rest = target.partition(":")
     router = getattr(orch, "llm_router", None)
     compatible = str(getattr(router, "_compatible_provider_id", "") or "")
@@ -85,10 +88,11 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
     if provider is None and separator and compatible and (
             prefix.lower() == compatible or await _other_name(prefix, rest, compatible, target)):
         provider = compatible
+    provider = named or provider
     if prefix.lower() == "moa":
         raise runtime.RuntimeChoiceError(
             "A Mixture-of-Agents preset is a hub setting, not a chat choice; nothing changed.")
-    name = rest if provider else target
+    name = rest if provider and not named else target
     if not runtime._MODEL_RE.fullmatch(name):
         raise runtime.RuntimeChoiceError("That is not a model name; nothing changed.")
     if provider is None or provider in runtime.LOCAL_PROVIDERS:
@@ -132,6 +136,120 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
     if problem:
         raise runtime.RuntimeChoiceError(f"Not set: {problem}. Nothing changed.")
     return {"provider": provider, "model": name}
+
+
+def asks_a_model(orch: Any, text: str) -> bool:
+    """Whether a model sent with this message can answer it. A command that only shows or controls
+    something asks none, and one that is down must not stop ``/stop``; ``/btw`` is answered by the
+    hub's own local model whatever was chosen."""
+    from .commands import ALIASES, CommandRegistry
+    from .held_input import waits
+    from .quick_commands import alias_target
+
+    parsed = CommandRegistry.parse(text)
+    if parsed is not None:
+        name = ALIASES.get(parsed[0], parsed[0])
+        if (alias_target(name) or name) == "retry":
+            return True
+    return waits(orch, text)
+
+
+def _provider_named(router: Any, name: str) -> str:
+    from .llm.providers import get_profile
+
+    asked = name.strip().lower()
+    provider = runtime.PROVIDER_ALIASES.get(asked, asked)
+    compatible = str(getattr(router, "_compatible_provider_id", "") or "")
+    if provider in runtime.PROVIDER_LABELS or provider == compatible:
+        return provider
+    try:
+        label = get_profile(provider).display_name
+    except KeyError:
+        known = ", ".join([*runtime.PROVIDER_LABELS, *([compatible] if compatible else [])])
+        raise runtime.RuntimeChoiceError(f"There is no provider named {name[:80]} here. Use one of: {known}.") from None
+    raise runtime.RuntimeChoiceError(f"{label} is not this hub's cloud provider. Choose it under Integrations first.")
+
+
+def _own_model_of(router: Any, provider: str) -> str:
+    """The model the hub itself uses at *provider* now, or ""."""
+    from .llm.hybrid_router import LocalBackendUnavailableError
+
+    if provider == "ollama" and getattr(router, "_backend_name", "") != "ollama":
+        try:
+            return str(router.ollama_default_model() or "")
+        except (AttributeError, LocalBackendUnavailableError):
+            return ""
+    slot = {"gemini": "_gemini_model", "anthropic": "_claude_model"}.get(provider, "_compatible_model")
+    if provider in runtime.LOCAL_PROVIDERS:
+        slot = "_local_model" if getattr(router, "_backend_name", "") == provider else ""
+    return str(getattr(router, slot, "") or "") if slot else ""
+
+
+async def choose_for_message(orch: Any, model: str | None, provider: str | None, agent: str) -> dict[str, str]:
+    """H364: the model one message asks for, checked before anything of it is kept or sent.
+
+    It selects among the routes ``/model`` may select, under the same rules; nothing is saved.
+    :class:`~.session_runtime.RuntimeChoiceError` says why it cannot be used."""
+    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL, HybridRouter
+
+    router = getattr(orch, "llm_router", None)
+    try:
+        if not isinstance(router, HybridRouter):
+            raise runtime.RuntimeChoiceError("This hub's model router cannot take a chosen model.")
+        named = _provider_named(router, provider) if provider else ""
+        wanted = model or _own_model_of(router, named)
+        if not wanted:
+            raise runtime.RuntimeChoiceError(
+                f"Nerva uses no model at {runtime.PROVIDER_LABELS.get(named, named)} now, so name one.")
+        choice = await choose_model(orch, wanted, "message", command="", named=named)
+        label = f"{choice['provider']}:{choice['model']}"
+        if agent == "howard" and label != f"ollama:{router.get_howard_model()}":
+            raise runtime.RuntimeChoiceError("howard always works with his own local model "
+                                             f"(ollama:{router.get_howard_model()}), so {label} cannot answer for him.")
+        if choice["provider"] not in runtime.LOCAL_PROVIDERS and (
+                agent in LOCAL_ONLY_AGENTS or router.get_agent_policy(agent) == POLICY_LOCAL):
+            raise runtime.RuntimeChoiceError(f"{agent} answers only on this machine, so {label} cannot answer for it.")
+    except runtime.RuntimeChoiceError as exc:
+        # The checks speak of a saved choice; here a message was not sent.
+        said = re.sub(r"[;.]?\s*nothing changed\.?$", "", str(exc), flags=re.IGNORECASE)
+        said = said.replace("Not set: ", "The model cannot be used: ", 1).rstrip(".")
+        raise runtime.RuntimeChoiceError(f"{said}. Nothing was sent.") from None
+    return choice
+
+
+async def message_models(orch: Any) -> dict[str, Any]:
+    """H364: what the composer offers for one message: this hub's local models, and each cloud
+    provider that is set up, with why it cannot be used now. No provider is contacted."""
+    from .llm.fallback_settings import fixed_models
+    from .llm.local_model_inventory import get_local_model_inventory
+    from .llm.model_facts import about
+    from .llm.providers import get_profile
+
+    router = getattr(orch, "llm_router", None)
+    listing = await get_local_model_inventory()
+    local = [{"provider": row["provider"], "model": row["id"], "about": row.get("details") or {}}
+             for row in listing.get("models") or []
+             if row.get("provider") in runtime.LOCAL_PROVIDERS and row.get("available") is not False]
+    allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True
+    cloud = []
+    for provider, slot, chosen in (("gemini", "_gemini_backend", "_gemini_model"),
+                                   ("anthropic", "_claude_backend", "_claude_model"),
+                                   (str(getattr(router, "_compatible_provider_id", "") or ""),
+                                    "_compatible_backend", "_compatible_model")):
+        if not provider or getattr(router, slot, None) is None:
+            continue
+        current = str(getattr(router, chosen, "") or "")
+        try:
+            profile = get_profile(provider)
+            name, offered = profile.display_name, fixed_models(provider) or profile.fallback_models
+        except KeyError:                                    # the owner's own endpoint
+            name, offered = runtime.PROVIDER_LABELS.get(provider, provider), ()
+        # Any other compatible provider answers with the one model it is set up for.
+        models = [current, *(offered if provider in ("gemini", "anthropic", "openrouter") else ())]
+        problem = runtime.cloud_problem(router, provider, current, allowed=allowed)
+        cloud.append({"provider": provider, "name": name, "problem": problem or "", "models": [
+            {"model": model, "about": about(provider, model)} for model in dict.fromkeys(filter(None, models))]})
+    return {"local": local, "cloud": cloud}
 
 
 async def model_command(ctx: Any) -> str:

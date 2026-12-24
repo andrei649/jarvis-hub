@@ -2867,7 +2867,8 @@ Settings, edited in Admin → Settings (`PUT /api/admin/settings/{category}`). `
 
 ### `llm.chat_cloud_models` (default off)
 
-**Turning it on lets messages leave this machine.** `/model`, `llm.channel_overrides` and
+**Turning it on lets messages leave this machine.** `/model`, a model sent with one message (the
+composer, `nerva chat --model`), `llm.channel_overrides` and
 `llm.agent_overrides` may then name a cloud model, and the messages of that conversation, channel
 or agent go to that provider. Off, a
 cloud choice is refused, also one made while it was on. It does not change `llm.cloud_fallback`

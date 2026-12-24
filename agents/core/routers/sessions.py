@@ -59,6 +59,7 @@ from agents.core.memory.session_search import CURSOR_PATTERN, MAX_AROUND_TURN
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
+from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["sessions"])
 _CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
@@ -70,8 +71,30 @@ _SESSION_ID = r"^[A-Za-z0-9_-]{1,128}$"
 @router.post("/api/chat/cloud-history/preview", response_model=chat_cloud_history.HistoryChoice,
              dependencies=[Depends(owner_web_principal)])
 async def preview_cloud_history(body: chat_cloud_history.PreviewRequest):
-    turn = await chat_cloud_history.preview(get_orch(), body)
+    from agents.core.runtime_commands import choose_for_message
+    from agents.core.session_runtime import RuntimeChoiceError, message_model_scope
+
+    orch = get_orch()
+    choice = None
+    if orch and (body.model or body.provider):
+        try:
+            choice = await choose_for_message(orch, body.model, body.provider, body.agent)
+        except RuntimeChoiceError as exc:
+            raise HTTPException(409, str(exc)) from None
+    with message_model_scope(choice):
+        turn = await chat_cloud_history.preview(orch, body)
     return turn.choice
+
+
+@router.get("/api/chat/models", dependencies=[Depends(owner_web_principal)])
+async def chat_message_models():
+    """H364: the models the owner may send one message with (``ChatRequest.model``)."""
+    from agents.core.runtime_commands import message_models
+
+    orch = get_orch()
+    if not orch:
+        raise HTTPException(503, "not initialized")
+    return nocache_json(await message_models(orch))
 
 
 class ResolveSessionRequest(BaseModel):

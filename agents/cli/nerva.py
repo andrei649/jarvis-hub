@@ -1434,6 +1434,12 @@ def build_parser() -> argparse.ArgumentParser:
     # Keep CLI help/completion stdlib-only; test parity with the runtime ladder.
     chat.add_argument("--reasoning", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                       help="reasoning effort for this invocation only")
+    chat.add_argument("--model", metavar="MODEL",
+                      help="the model for this invocation only, as in qwen3:8b or gemini:gemini-2.5-pro; nothing "
+                           "is saved. If it cannot answer, the message is refused and no other model answers")
+    chat.add_argument("--provider", metavar="NAME",
+                      help="the provider for this invocation only: lm-studio, ollama, gemini, anthropic or the hub's "
+                           "own cloud provider. Without --model, the model the hub uses there")
     selection = chat.add_mutually_exclusive_group()
     selection.add_argument("--session", help="explicit existing conversation session")
     selection.add_argument("-r", "--resume", metavar="SELECTOR", help="exact ID, unique prefix, title, latest, or @claude/@codex")
@@ -9402,6 +9408,15 @@ def _preload_skills(raw: list[str] | None) -> list[str]:
     return names
 
 
+def _no_message_model(exc: HubError, body: Mapping[str, Any]) -> str:
+    """H364: what a hub from before ``--model`` means by its 422, or ""."""
+    if exc.status == 422 and exc.reason.startswith(("model: Extra", "provider: Extra")) and (
+            "model" in body or "provider" in body):
+        return ("this hub does not take a model for one message, so nothing was sent; update the hub, "
+                "or send /model first")
+    return ""
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
@@ -9445,6 +9460,7 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
+                model=getattr(ns, "model", None), provider=getattr(ns, "provider", None),
                 history=not getattr(ns, "no_history", False), readline_module=load_readline(),
                 skills=skills)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
@@ -9595,6 +9611,9 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             body["agent"] = ns.agent
         if getattr(ns, "reasoning", None) is not None:
             body["reasoning"] = ns.reasoning
+        for name in ("model", "provider"):               # H364: for this message alone
+            if getattr(ns, name, None) is not None:
+                body[name] = getattr(ns, name)
         if selected_session:
             body["session_id"] = selected_session
         # H226: on a terminal, the turn's clarify and secret prompts are answered here,
@@ -9613,6 +9632,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             finish(EXIT_NO_HUB, status="no_hub", reason="no hub is reachable")
             raise
         except HubError as exc:
+            if why := _no_message_model(exc, body):
+                exc.reason, exc.args = why, (f"HTTP {exc.status}: {why}",)
             observed_usage = _validated_turn_usage(getattr(exc, "usage", None))
             if getattr(exc, "runtime_stops", None) is not None:
                 parsed_stops = _validated_runtime_stops(exc.runtime_stops)
@@ -10013,7 +10034,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
         return finish(EXIT_FAILED, status="failed", reason=why)
 
     for flag, given in (("--agent", ns.agent), ("--session", getattr(ns, "session", None)),
-                        ("--reasoning", getattr(ns, "reasoning", None))):
+                        ("--reasoning", getattr(ns, "reasoning", None)),
+                        ("--model", getattr(ns, "model", None)), ("--provider", getattr(ns, "provider", None))):
         if given:
             return usage(f"{flag} does not apply to an image turn: it goes to the vision model "
                          "only, never to an agent or a conversation")

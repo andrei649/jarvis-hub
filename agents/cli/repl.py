@@ -405,13 +405,15 @@ class Repl:
     secrets) and approval cards it queued are answered on the main thread."""
 
     def __init__(self, ctx, *, session_id: str | None = None, agent: str | None = None,
-                 reasoning: str | None = None, history: bool = True,
+                 reasoning: str | None = None, model: str | None = None, provider: str | None = None,
+                 history: bool = True,
                  reader: Callable[[str], str] | None = None, readline_module: Any = None,
                  skills: Iterable[str] = ()) -> None:
         self.ctx = ctx
         self.session_id = session_id
         self.agent = agent
         self.reasoning = reasoning
+        self.asked_model, self.asked_provider = model, provider      # H364: sent with every message here
         self.skills = list(skills)
         self._skills_generation = 0
         self.history_file = history_path(ctx.environ) if history and history_enabled(ctx.environ) else None
@@ -1088,7 +1090,14 @@ class Repl:
             self.say("only the owner picks the model" if exc.status in (401, 403)
                      else f"not switched (HTTP {exc.status})")
             return
+        self._model_flag_ends()
         self.say(f"model: {card_safe((reply or {}).get('active') or chosen[0])[:120]}")
+
+    def _model_flag_ends(self) -> None:
+        """A model chosen in the chat is the newer word, so ``--model`` no longer covers it."""
+        if self.asked_model or self.asked_provider:
+            self.asked_model = self.asked_provider = None
+            self.say("(--model and --provider of this terminal no longer apply)")
 
     # turns ------------------------------------------------------------------
     def steer_inflight(self, message: str) -> bool:
@@ -1243,6 +1252,12 @@ class Repl:
             body["agent"] = self.agent
         if self.reasoning:
             body["reasoning"] = self.reasoning
+        if item.message.split(maxsplit=1)[:1] == ["/model"] and item.message.split()[1:2] not in ([], ["status"], ["show"]):
+            self._model_flag_ends()
+        if self.asked_model:
+            body["model"] = self.asked_model
+        if self.asked_provider:
+            body["provider"] = self.asked_provider
         client = self.ctx.client()
         if (self._stream_ok is not False and callable(getattr(client, "stream", None))
                 and self._stream_turn(client, body, session, generation, turn_id)):
@@ -1295,9 +1310,10 @@ class Repl:
             elif isinstance(exc, HubError):
                 if _chat_is_gone(exc):
                     raise _ChatGone from None
-                from .nerva import _plain
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             else:
                 raise exc
             return
@@ -1403,9 +1419,10 @@ class Repl:
                 else:
                     self.say("no hub is reachable; the message was not sent")
             else:
-                from .nerva import _plain
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             return True
         finally:
             done.set()
@@ -1570,6 +1587,11 @@ class Repl:
                      "/keys for the rest")
             if self.skills:
                 self.say("preload skills: " + ", ".join(self.skills) + " (/preload clear)")
+            if self.asked_model or self.asked_provider:
+                from .nerva import _plain
+
+                asked = ":".join(filter(None, (self.asked_provider, self.asked_model)))
+                self.say(f"every message from this terminal asks for {_plain(asked, 200)}; /model default ends that")
             with contextlib.suppress(Exception):      # where it runs: never a reason not to start
                 for line in self.where_lines():
                     self.say(line)

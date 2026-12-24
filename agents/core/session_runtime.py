@@ -14,7 +14,11 @@ module is Nerva's version of that. It holds:
   after commands and before the first model call, and binds it for the turn; the router and
   the prompt builder read it from there, so every agent of the turn sees the same answer.
 
-Precedence, narrowest first: the next-message choice, the conversation's own, the chat's (a
+- :func:`message_model_scope` — the model sent with one web message (H364: ``ChatRequest.model``
+  and ``provider``, ``nerva chat --model``). It is never saved.
+
+Precedence, narrowest first: the model sent with the message, the next-message choice, the
+conversation's own, the chat's (a
 forum topic's entry over its chat's), the agent's own on this surface, the channel's, the
 agent's own, the hub-wide one, then Nerva's own routing.
 
@@ -68,7 +72,7 @@ CLOUD_SETTING = "llm.chat_cloud_models"
 STAMPS_SETTING = "memory.message_timestamps"
 
 #: The narrowest source first; the text says it to the owner.
-SOURCES = {"once": "for this message only", "session": "set for this conversation",
+SOURCES = {"message": "sent with this message", "once": "for this message only", "session": "set for this conversation",
            "chat": "set for this chat", "agent_channel": "set for this agent here",
            "channel": "set for this channel", "agent": "set for this agent",
            "global": "the hub-wide choice",
@@ -491,6 +495,38 @@ def configuration_problem(value: object) -> str | None:
 # ── what is in force for one turn ────────────────────────────────────────────
 
 
+@dataclass(eq=False)
+class _MessageModel:
+    choice: dict[str, str]
+    open: bool = True
+
+
+_message_model: ContextVar[_MessageModel | None] = ContextVar("session_runtime_message_model", default=None)
+
+
+@contextlib.contextmanager
+def message_model_scope(choice: dict[str, str] | None) -> Iterator[None]:
+    """H364: *choice* (``{"provider", "model"}``, already checked by
+    ``runtime_commands.choose_for_message``) answers the message handled inside, and nothing
+    after it: work the message leaves behind finds the scope closed."""
+    if choice is None:
+        yield
+        return
+    asked = _MessageModel(dict(choice))
+    token = _message_model.set(asked)
+    try:
+        yield
+    finally:
+        asked.open = False
+        _message_model.reset(token)
+
+
+def _sent_with_message() -> dict[str, Any]:
+    asked = _message_model.get()
+    # A turn the hub starts by itself is not the message the model was sent with.
+    return {"model": asked.choice} if asked is not None and asked.open and not turn_is_the_hubs_own() else {}
+
+
 @dataclass
 class TurnRuntime:
     """One turn's resolved choices. The fields do not change while the turn runs; only the
@@ -575,7 +611,7 @@ def choice_for(router: Any, agent_id: str) -> TurnRuntime | None:
         return None
     frame = current()
     turn = frame if frame is not None and frame.model else None
-    if turn is not None and turn.model_source in ("once", "session", "chat"):
+    if turn is not None and turn.model_source in ("message", "once", "session", "chat"):
         return turn
     own, source = agent_overrides.model_of(router, agent_id, surface())
     if own is None or (source == "agent" and turn is not None and turn.model_source == "channel"):
@@ -622,7 +658,7 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
         # The settings screen refuses such a value; only a store edited by hand holds one.
         logger.error("%s is not valid: %s", CHANNEL_SETTING, exc)
         frame.hold = frame.hold or CHANNELS_INVALID
-    for source, layer in (("once", once), ("session", own), ("chat", chat_model), ("channel", entry),
+    for source, layer in (("message", _sent_with_message()), ("once", once), ("session", own), ("chat", chat_model), ("channel", entry),
                           ("global", hub_wide)):
         if layer.get("model") and not frame.model:
             frame.provider, frame.model = layer["model"]["provider"], layer["model"]["model"]
@@ -808,6 +844,8 @@ def refuse(frame: TurnRuntime, why: str):
 
 
 def _way_back(frame: TurnRuntime) -> str:
+    if frame.model_source == "message":
+        return "Send it with another model, or without one to use this conversation's own."
     if frame.model_source in ("agent", "agent_channel"):
         where = f" --surface {frame.channel}" if frame.model_source == "agent_channel" else ""
         return (f"Change it in Agents → {frame.agent} → Settings, or with "
