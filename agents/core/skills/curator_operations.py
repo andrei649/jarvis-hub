@@ -1718,7 +1718,8 @@ class CuratorOperations:
         try:
             self._keep_backup(state, snapshot_id, {
                 "at": _now(), "digest": digest, "scope": "managed_slice", "created_by_ledger_id": entry["id"],
-                "reason": f"before the curator {entry['operation']} {entry['id']}", "before_pass": True,
+                "reason": f"before the curator {entry['operation']} {entry['id']}",
+                "before_pass": True,  # nosec B105 - a pass of the curator, not a password
                 "skills": saved, "archives": {},
                 "outside": {"skills": beside, "archives": sorted(state["archives"])},
                 "state_snapshot": {key: copy.deepcopy(state[key])
