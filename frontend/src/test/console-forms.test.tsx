@@ -81,6 +81,18 @@ describe('SECRET BROKER — storing a secret', () => {
     neverShown();
   });
 
+  it('replaces the value of a name that is already stored and empties the form', async () => {
+    routes['POST /api/secrets/broker'] = [200, { ok: true, name: 'OLD_KEY' }];
+    await open();
+    type('NAME', 'OLD_KEY');
+    fireEvent.click(screen.getByText('store'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('stored OLD_KEY'));
+    expect(sent('POST', '/api/secrets/broker').map((c) => c.body)).toEqual([{ name: 'OLD_KEY', value: VALUE }]);
+    expect(screen.getAllByText('OLD_KEY')).toHaveLength(1);
+    expect([valueOf('NAME'), valueOf('value')]).toEqual(['', '']);
+    neverShown();
+  });
+
   it('says why a 403 refused it and keeps the name and the value', async () => {
     routes['POST /api/secrets/broker'] = DENIED;
     await open();

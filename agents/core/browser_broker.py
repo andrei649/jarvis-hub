@@ -21,22 +21,29 @@ Security invariants (Nerva > Hermes/OpenClaw):
      `5 MiB` (`MAX_ARTIFACT_BYTES`) and `64` retained items, require HTTPS (allowing loopback
      HTTP only for local development/tests when enabled), and burn atomically on first use
      (`410 ticket_already_used` on replay).
+  5. **Vault fills**: a fill that waits in the queue holds only the secret's name. The value is
+     read when the browser picks the command up, so one replaced or deleted meanwhile is never
+     handed over (`vault_secret_not_found`). A value that was handed over is masked in what a
+     browser reports back (page content, addresses, errors), as text, HTML, JSON or a URL
+     writes it. An uploaded artifact (a screenshot, a DOM dump) is kept as it was sent.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import inspect
+import json
 import re
 import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 from agents.core.browser_kernel import APPROVED_MUTATIONS, APPROVED_READS, normalize_step
 from agents.core.env_config import env_flag
@@ -53,6 +60,8 @@ DEFAULT_TAKEOVER_TTL_S = 600.0
 DEFAULT_TICKET_TTL_S = 300.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _VAULT_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
+_MASK = "[REDACTED]"
+_MAX_MASK_DEPTH = 64
 _RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
 
 ALLOWED_ARTIFACT_MIMES = frozenset(
@@ -168,6 +177,43 @@ def _normalize_https_origin(raw_url: str, *, allow_private_urls: bool) -> str:
     return f"https://{formatted_host}:{port}"
 
 
+def _spellings(value: str) -> set[str]:
+    """*value* as text, HTML, JSON or a URL writes it."""
+    # Python's own rules, and those of a browser: encodeURIComponent, an attribute in outerHTML.
+    found = {quote(value), quote(value, safe=""), quote(value, safe="!'()*"), quote_plus(value)}
+    attribute = value.replace("&", "&amp;").replace('"', "&quot;")
+    for text in (value, attribute, html.escape(value), html.escape(value, quote=False)):
+        found |= {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    return found
+
+
+def _any_of(spellings: Iterable[str]) -> re.Pattern[str]:
+    return re.compile("|".join(re.escape(text) for text in sorted(spellings, key=len, reverse=True)))
+
+
+def _masked(reported: Any, filled: re.Pattern[str] | None, depth: int = 0) -> Any:
+    """What a browser *reported*, without the vault values filled into its pages."""
+    if filled is None:
+        return reported
+    if isinstance(reported, str):
+        return filled.sub(_MASK, reported)
+    if depth >= _MAX_MASK_DEPTH and isinstance(reported, (Mapping, list, tuple)):
+        return _MASK        # too deep to read through: withheld, not passed on unread
+    if isinstance(reported, Mapping):
+        return {_masked(key, filled): _masked(value, filled, depth + 1) for key, value in reported.items()}
+    if isinstance(reported, (list, tuple)):
+        return [_masked(value, filled, depth + 1) for value in reported]
+    return reported
+
+
+def _page_address(url: str, filled: re.Pattern[str] | None) -> str:
+    """The address to remember for a page. Its origin stays as reported, because a vault fill
+    is checked against it; a value in the rest (a form sent with GET) is masked before the cut."""
+    origin = re.match(r"[^/?#]*//[^/?#]*", url)
+    cut = origin.end() if origin else 0
+    return (url[:cut] + _masked(url[cut:], filled))[:2000]
+
+
 class BrokerTransport(Protocol):
     """Transport-agnostic interface between the broker and a remotely driven browser."""
 
@@ -258,6 +304,8 @@ class _BrokerCommand:
     completed_at: float | None = None
     output: dict[str, Any] | None = None
     error: str = ""
+    # A queued vault fill: reads the value when the browser picks the command up.
+    read_value: Callable[[], str | None] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -297,6 +345,10 @@ class BrowserControlBroker:
         self._audit_events: list[dict[str, Any]] = []
         self._allow_loopback_http = allow_loopback_http
         self._secret_resolver = secret_resolver
+        # Every value a browser was handed since the hub started, in memory only, so that a page
+        # that repeats one (in this session or a later one) is not stored or shown with it.
+        self._filled_spellings: set[str] = set()
+        self._filled: re.Pattern[str] | None = None
 
     # ── housekeeping ─────────────────────────────────────────────────────────
 
@@ -400,7 +452,7 @@ class BrowserControlBroker:
             "expires_at": sess.expires_at,
             "detached": sess.detached,
             "live": (not sess.detached) and (ts <= sess.expires_at),
-            "current_url": sess.current_url,
+            "current_url": _masked(sess.current_url, self._filled),
             "takeover_active": takeover_live,
             "takeover_owner": sess.takeover_owner if takeover_live else None,
             "takeover_started_at": sess.takeover_started_at if takeover_live else None,
@@ -683,15 +735,15 @@ class BrowserControlBroker:
                 stored = self._commands.get(cmd_id)
                 if stored is not None:
                     stored.status = "failed" if immediate.get("ok") is False else "completed"
-                    stored.output = dict(immediate)
+                    stored.output = _masked(dict(immediate), self._filled)
                     stored.completed_at = time.time()
                     if immediate.get("error"):
-                        stored.error = str(immediate["error"])[:500]
+                        stored.error = _masked(str(immediate["error"]), self._filled)[:500]
                     reported_url = immediate.get("url")
                     if stored.status == "completed" and isinstance(reported_url, str) and reported_url.strip():
                         live_sess = self._sessions.get(session_id)
                         if live_sess is not None:
-                            live_sess.current_url = reported_url.strip()[:2000]
+                            live_sess.current_url = _page_address(reported_url.strip(), self._filled)
         return self.get_command_status(cmd_id, principal_id=principal_id)
 
     async def vault_fill_credential(
@@ -779,11 +831,12 @@ class BrowserControlBroker:
                 detail=f"vault key {clean_key!r} was not found in SecretStore",
             )
 
+        # The default queue holds no value: a secret that is replaced or deleted while the
+        # command waits must not reach the browser, so it is read at pickup (_hand_over).
+        queued = transport is self._default_queue
+
         def _scrub(raw: Any) -> str:
-            text = str(raw or "")
-            if resolved_value and resolved_value in text:
-                text = text.replace(resolved_value, "[REDACTED]")
-            return text[:500]
+            return _masked(str(raw or ""), _any_of(_spellings(resolved_value)))[:500]
 
         cmd_id = f"bcmd_{uuid.uuid4().hex[:16]}"
         redacted_step = {
@@ -808,7 +861,10 @@ class BrowserControlBroker:
                 step=redacted_step,
                 status="queued",
                 created_at=now,
+                read_value=(lambda: resolver(clean_key)) if queued else None,
             )
+            if not queued:
+                self._note_filled_locked(resolved_value)
 
         wire_payload = {
             "command_id": cmd_id,
@@ -817,7 +873,7 @@ class BrowserControlBroker:
                 "action": "type",
                 "args": {
                     "selector": clean_selector,
-                    "text": resolved_value,
+                    "text": "" if queued else resolved_value,
                     "password_blind": True,  # nosec B105
                     "expected_origin": norm_expected,
                 },
@@ -885,8 +941,45 @@ class BrowserControlBroker:
             sess.expires_at = now + sess.lease_ttl_s
             if self._is_takeover_active_locked(sess, now):
                 return {"ok": True, "session_id": session_id, "commands": [], "takeover_active": True}
-        commands = self._default_queue.drain(session_id, limit=limit)
+        drained = self._default_queue.drain(session_id, limit=limit)
+        commands = [command for command in (self._hand_over(sess, item) for item in drained)
+                    if command is not None]
         return {"ok": True, "session_id": session_id, "commands": commands}
+
+    def _note_filled_locked(self, value: str) -> None:
+        if not _spellings(value) <= self._filled_spellings:
+            self._filled_spellings |= _spellings(value)
+            self._filled = _any_of(self._filled_spellings)
+
+    def _hand_over(self, sess: _ControllerSession, command: dict[str, Any]) -> dict[str, Any] | None:
+        """*command* as the browser gets it. A vault fill gets the value stored now; when there
+        is none any more it is settled as failed and nothing is handed over."""
+        with self._lock:
+            stored = self._commands.get(command["command_id"])
+        if stored is None:
+            return None                 # dropped for capacity: its result could not be recorded
+        if stored.read_value is None:
+            return command
+        try:
+            value = stored.read_value()
+        except Exception:
+            value = None                # an unreadable store is no value
+        with self._lock:
+            if isinstance(value, str) and value:
+                self._note_filled_locked(value)
+                step = command["step"]
+                return {**command, "step": {**step, "args": {**step["args"], "text": value}}}
+            now = time.time()
+            stored.status, stored.completed_at, stored.error = "failed", now, "vault_secret_not_found"
+            stored.output = {"filled": False, "redacted": True}
+            self._record_audit_locked(
+                "vault_fill_withheld",
+                session_id=sess.session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"vault_key": stored.step["args"]["vault_key"], "reason": stored.error},
+            )
+            return None
 
     def submit_result(
         self,
@@ -916,9 +1009,9 @@ class BrowserControlBroker:
             if cmd.step.get("action") == "vault_fill":
                 safe_output = {"filled": bool(ok), "redacted": True}
             elif ok and isinstance(safe_output.get("url"), str) and safe_output["url"].strip():
-                sess.current_url = safe_output["url"].strip()[:2000]
-            cmd.output = safe_output
-            cmd.error = (error or "")[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
+                sess.current_url = _page_address(safe_output["url"].strip(), self._filled)
+            cmd.output = _masked(safe_output, self._filled)
+            cmd.error = _masked(error or "", self._filled)[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
             return {
                 "ok": True,
                 "command_id": cmd.command_id,
