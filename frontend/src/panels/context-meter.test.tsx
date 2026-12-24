@@ -2,10 +2,11 @@
 /* CONTEXT METER panel (H412) — `fetch` is mocked so the real api client runs.
    Pins: the meter reads GET /sessions/{id}/context for the newest session; the bar's
    segments are the categories the hub answered (they add up to `used`); the compaction
-   tier is the hub's own word; with no session the panel calls nothing and says so. */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+   tier is the hub's own word; with no session the panel calls nothing and says so; the
+   figures are labelled estimates, and an open panel asks nothing more while idle (D21). */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { ContextMeterPanel } from './context-meter';
 
 const METER = {
@@ -33,6 +34,7 @@ function mockRoutes(map) {
 }
 
 beforeEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('ContextMeterPanel', () => {
   it("reads the newest session's meter and draws every category", async () => {
@@ -47,6 +49,23 @@ describe('ContextMeterPanel', () => {
     expect(total).toBe(METER.used);
     expect(screen.getByTestId('tier').textContent).toMatch(/none/);
     expect(screen.getByText(/measured the last request at 8,800/)).toBeTruthy();
+  });
+
+  it('labels the figures as estimates and sends nothing more while the conversation is idle', async () => {
+    vi.useFakeTimers();
+    const hub = { ...METER, note: "Estimates from the runtime's own token estimator." };
+    const fn = mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': hub });
+    render(<ContextMeterPanel />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(/· estimates$/)).toBeTruthy();
+    expect(screen.getByText(hub.note)).toBeTruthy();
+    // The estimate and the provider's own count stand side by side.
+    expect(screen.getByText(/9,000 of 32,000 tokens/)).toBeTruthy();
+    expect(screen.getByText(/The provider measured the last request at 8,800 tokens/)).toBeTruthy();
+    const asked = () => fn.mock.calls.map((c) => String(c[0]));
+    expect(asked()).toEqual(['/sessions', '/sessions/s-1/context']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60 * 1000); });
+    expect(asked()).toEqual(['/sessions', '/sessions/s-1/context']);
   });
 
   it('with no conversation calls no meter and says so', async () => {

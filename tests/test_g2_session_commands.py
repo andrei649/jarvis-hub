@@ -531,6 +531,83 @@ async def test_context_and_compress_commands_are_owner_only_and_report_the_tier(
     assert "Above the hard tier" in hard.reply and "was not changed" in hard.reply
 
 
+async def test_reading_the_meter_of_an_idle_conversation_calls_no_model_and_no_network(tmp_path, monkeypatch):
+    """D21 — the meter of a saved conversation nobody is using, through the route the panel
+    reads and through /context: labelled estimates beside the provider's own count, with no
+    model call and no connection."""
+    import socket
+
+    import httpx
+
+    from agents import web
+    from agents.core.llm import tokenizer  # noqa: F401 — its vocabulary may be fetched on first import
+    from agents.core.llm.tool_protocol import TokenUsage
+    from tests.test_h026_skill_bundles import _hub, _say
+
+    orch, _ = _hub(tmp_path, monkeypatch)
+    for role, text in (("user", "plan the Cluj trip " * 40), ("assistant", "Here is the plan. " * 40)):
+        await orch.memory.add_turn("s", role, text, channel="web")
+    before = await orch.memory.get_history("s")
+
+    calls: list[str] = []
+
+    class Router:                                     # any use of a model is recorded and fails
+        active_model = "qwen2.5"
+
+        def __getattr__(self, name):
+            def used(*args, **kwargs):
+                calls.append(name)
+                raise AssertionError(f"the meter called the model router: {name}")
+            return used
+
+    def offline(name):
+        def refuse(*args, **kwargs):
+            calls.append(name)
+            raise OSError("no network in this test")
+        return refuse
+
+    orch.llm_router = Router()
+    for agent in orch.agents.values():
+        agent.llm_router = orch.llm_router
+    monkeypatch.setattr(web, "orch", orch)
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, offline(name), raising=False)
+    for name in ("getaddrinfo", "create_connection"):
+        monkeypatch.setattr(socket, name, offline(name))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app, client=("127.0.0.1", 1)),
+                                 base_url="http://localhost") as client:
+        async def read():
+            answer = await client.get("/sessions/s/context")
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        unmeasured = await read()
+        assert unmeasured["measured"] is None         # nothing reported yet, and none is made up
+
+        # What the provider reported for the last request, kept as a turn keeps it.
+        orch._context_anchor, orch._ctx_turns_at_build = {}, len(before)
+        orch._record_context_anchor("athena", TokenUsage(input_tokens=1200, output_tokens=40, cache_read=34))
+        meter = await read()
+        assert await read() == meter                  # looking again changes nothing
+    assert await orch.memory.get_history("s") == before
+
+    assert meter["estimated"] is True and meter["note"].startswith("Estimates")
+    history = next(row for row in meter["categories"] if row["name"] == "history")
+    assert history["turns"] == 2 and history["tokens"] > 0
+    assert meter["measured"] == 1234                  # input and cache together: the whole prompt
+    assert meter["used"] == unmeasured["used"]        # the count is shown beside the estimate, not mixed in
+    difference = meter["used"] - meter["measured"]
+    assert difference != 0
+
+    text, _ = await _say(orch, "/context")
+    headline = text.splitlines()[0]
+    shown = int(headline.split()[1].replace(",", ""))   # the same estimate, plus the "/context" just typed
+    assert meter["used"] <= shown < meter["used"] + 20 and headline.endswith("estimated")
+    assert "The provider measured the last request at 1,234 tokens." in text
+    assert calls == []
+
+
 def test_the_grid_always_has_a_hundred_cells():
     from agents.core.context_meter import grid
 
