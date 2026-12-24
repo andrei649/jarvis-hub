@@ -104,6 +104,12 @@ def _who(ctx: Any) -> str:
     return f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
 
 
+def only_controls(args: str) -> bool:
+    """Whether ``/plan`` with these words shows or leaves plan mode; anything else, also no word, asks the model."""
+    words = args.split()
+    return len(words) == 1 and words[0].lower() in _OFF_WORDS | _STATUS_WORDS
+
+
 async def plan_command(ctx: Any):
     from .kernel.plan_mode import PlanModeRefused, PlanModeUnreadable, default_store
 

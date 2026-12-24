@@ -194,15 +194,19 @@ def waits(orch: Any, text: str) -> bool:
     """Whether *text* is input for the model. A command that only shows or controls something
     acts at once, also in a paused chat; a skill, a bundle and ``/plan`` ask the model."""
     from .commands import ALIASES, CommandRegistry
-    from .quick_commands import alias_target
+    from .plan_commands import only_controls
+    from .quick_commands import alias_call
 
     parsed = CommandRegistry.parse(text) if isinstance(text, str) else None
     if parsed is None:
         return True
     name, args = parsed
     name = ALIASES.get(name, name)
-    if name in _ASK_THE_MODEL or alias_target(name) in _ASK_THE_MODEL:
-        return bool(args)
+    asks, words = alias_call(name, args) or (name, args)
+    if asks == "plan":
+        return not only_controls(words)      # alone it plans what was talked about
+    if asks in _ASK_THE_MODEL:
+        return bool(words)
     taken = getattr(orch, "_command_name_taken", None)
     if not callable(taken) or taken(name) is True:
         return False
@@ -553,6 +557,8 @@ class Entry:
                 return Receipt("refused", f"Message #{self.number} is for {found['agent']}, which answers only in "
                                "Nerva's own window or terminal. It still waits there.", found["id"], self.number)
             ident = found["id"]
+        if ident is not None and (kept := self._elsewhere(session, ident)) is not None:
+            return kept
         if ident is None:
             if (self.arrived is not None and self.arrived < _stopped_at.get(str(session or ""), 0.0)
                     and waits(self.orch, self.text)):
@@ -564,6 +570,16 @@ class Entry:
         self.taken = taken
         self.text, self.agent, self.options = taken.text, taken.agent, taken.options
         return None
+
+    def _elsewhere(self, session: str | None, ident: str) -> Receipt | None:
+        """H085: a message that waits is not taken while its conversation is at another hub, which
+        would refuse it: it would be marked as sent, and its words gone."""
+        moves = getattr(self.orch, "session_moves", None)
+        said = moves.refusal(session) if moves is not None else ""
+        found = find(self.orch, session, self.scope, ident=ident) if said else None
+        if found is None or found["state"] != "held":
+            return None
+        return Receipt("refused", f"{said} Message #{found['number']} still waits here.", ident, found["number"])
 
     async def note_sent(self, session: str | None) -> None:
         """Called last before the turn's own work: from here on it may have had effects. Only

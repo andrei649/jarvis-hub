@@ -11,10 +11,20 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agents.core import held_input, quick_commands
 from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
 from agents.core.session_moves import SessionMoves
-from tests.test_h060_hold_after_stop import GUEST, OWNER, SID, hub, image_question, rig, users  # noqa: F401 - fixtures
+from tests.test_h060_hold_after_stop import (  # noqa: F401 - fixtures
+    GUEST,
+    OWNER,
+    SID,
+    hub,
+    image_question,
+    rig,
+    texts,
+    users,
+)
 from tests.test_h277_selected_composer import _bind_native_store
 from tests.test_h277_vision_auto_consumer import route  # noqa: F401 - a fixture
 from tests.test_h277_xai_image import _answer, _body, _preview, _selected
@@ -109,11 +119,31 @@ async def test_an_image_question_that_waits_for_a_reply_is_refused_when_the_conv
 
 
 @pytest.mark.parametrize("door", ["/chat", "/chat/stream"])
-async def test_a_command_that_is_a_message_to_the_model_is_refused_and_any_other_command_works(away, door):
+async def test_a_command_that_is_a_message_to_the_model_is_refused_and_any_other_command_works(away, door, monkeypatch):
     await away.hand_over()
     asked = len(away.hub.asked)
-    for text in ("/plan the trip", "/moa where to?"):          # these hand the model a message
+    monkeypatch.setattr(quick_commands, "configured", lambda: {
+        "p": {"type": "alias", "target": "/plan"}, "act": {"type": "alias", "target": "/plan off"}})
+    # These hand the model a message; /plan alone plans what was talked about.
+    for text in ("/plan the trip", "/plan", "/p", "/moa where to?"):
         answer = await away.hub.post(door, {"message": text, "session_id": SID})
         assert "This conversation is at Home now" in answer.text, (text, answer.text)
     assert len(away.hub.asked) == asked
-    assert "is at Home now" not in (await away.hub.post(door, {"message": "/status", "session_id": SID})).text
+    for text in ("/status", "/plan status", "/plan off"):
+        assert "is at Home now" not in (await away.hub.post(door, {"message": text, "session_id": SID})).text, text
+    assert held_input.waits(away.hub.orch, "/p") and not held_input.waits(away.hub.orch, "/act")
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_message_that_waited_here_is_not_lost_when_it_is_sent_after_the_conversation_went(away, named):
+    hub = away.hub  # noqa: F811
+    await hub.paused()
+    ident = (await hub.say("and Porto?"))["held"]["id"]
+    await away.hand_over()
+    asked = len(hub.asked)
+    said = await (hub.say("and Porto?", held_id=ident) if named else hub.say("/queue send 1"))
+    assert "This conversation is at Home now" in said["reply"] and "still waits" in said["reply"]
+    assert texts(await hub.held()) == [(1, "and Porto?", "held")] and len(hub.asked) == asked
+    hub.orch.session_moves._moves.data["away"][SID]["state"] = "back"
+    assert (await hub.say("/queue send 1"))["reply"].endswith("answer")
+    assert "already sent" in (await hub.say("and Porto?", held_id=ident))["reply"]

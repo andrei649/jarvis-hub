@@ -80,7 +80,8 @@ With "hand conversations over to this hub" (`--allow sessions`) the invited hub 
 other hub with everything that was said, up to the newest hundred messages, without the credentials in it.
 
 It is in one place at a time. While it is there, the hub it left refuses a message in it and says where it is, also
-a question about an image and a command that asks the model, such as `/plan`. Commands such as `/status` work. **take back**
+a question about an image and a command that is a message to the model, such as `/plan`. Commands such as `/status` work, and
+`/btw`, which adds nothing to it; `/retry` and `/branch` go on in a copy here. A message that waits unsent stays waiting. **take back**
 (`nerva rooms take-back <conversation id>`) closes it there and brings it home as a new conversation with what was said
 meanwhile; the old one goes to the archive.
 

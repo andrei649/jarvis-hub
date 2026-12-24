@@ -88,9 +88,15 @@ def _built_in() -> frozenset[str]:
 
 
 def alias_target(name: str) -> str | None:
-    """The built-in command the owner's alias ``/name`` ends at, or None: a built-in's own
-    name is no alias (dispatch takes the built-in first), and a store that cannot be read or
-    is invalid names nothing (dispatch then refuses it)."""
+    """The built-in command the owner's alias ``/name`` ends at (:func:`alias_call`), or None."""
+    call = alias_call(name)
+    return call[0] if call is not None else None
+
+
+def alias_call(name: str, args: str = "") -> tuple[str, str] | None:
+    """The built-in command that ``/name args`` runs, and its words, those of the owner's alias
+    first; None when it is no alias: a built-in's own name is none (dispatch takes the built-in
+    first), and a store that cannot be read or is invalid names nothing (dispatch then refuses it)."""
     from .commands import CommandRegistry
 
     if name in _built_in():
@@ -101,9 +107,9 @@ def alias_target(name: str) -> str | None:
         return None
     while (spec := mapping.get(name)) is not None and spec["type"] == "alias":      # no cycle: configured()
         target = spec["target"]
-        name = CommandRegistry.parse(target if target.startswith("/") else f"/{target}")[0]
+        name, args = CommandRegistry.parse(f"{target if target.startswith('/') else '/' + target} {args}".strip())
         if name in _built_in():
-            return name
+            return name, args
     return None
 
 
