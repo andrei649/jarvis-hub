@@ -38,10 +38,15 @@ const BROWSER_MATRIX = process.env.E2E_BROWSER_MATRIX === '1';
    recording video. Drive it through `node scripts/hud_footage.mjs`. */
 const FOOTAGE = process.env.FOOTAGE === '1';
 const FOOTAGE_SPEC = /footage\.spec\.ts$/;
-/* The `approved-action` shot deletes a file for real, so it never films the hub of the person
-   who runs it: the runner names a new empty folder here, footage_hub.py starts the hub in it,
-   and a hub already listening on the port is an error instead of being filmed. */
+/* The `approved-action` shot deletes a file for real, and a demo take shows only the shipped sample,
+   so neither runs on the hub of the person who films: the runner names a new empty folder here,
+   footage_hub.py starts the hub in it, and a hub already listening on the port is an error
+   instead of being filmed. A demo take without that folder would open the person's own data, so it
+   does not start. */
 const FOOTAGE_PROFILE = FOOTAGE && Boolean(process.env.FOOTAGE_RUN_DIR);
+if (FOOTAGE && !FOOTAGE_PROFILE && process.env.FOOTAGE_SOURCE?.trim().toLowerCase() === 'demo') {
+  throw new Error('A demo take needs a throwaway profile. Start it with: node scripts/hud_footage.mjs --source demo');
+}
 /* Nerva Workspace — a separate app with its own lane (`playwright.workspace.config.ts`): it
    boots the hub with NERVA_WORKSPACE=1, a fake model server and an SMTP sink, none of which
    this HUD lane starts. Every HUD project ignores those specs, so `npm run e2e` never runs

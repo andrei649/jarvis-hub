@@ -811,11 +811,12 @@ def test_one_command_films_the_action_in_a_new_profile_that_is_gone_afterwards(f
     assert ("was not recorded this time" in done.stderr) is bool(exits)
 
 
-def test_the_page_shots_never_get_the_profile_and_the_action_is_never_a_demo(footage_run):
+def test_the_live_page_shots_never_get_a_profile_and_the_action_is_never_a_demo(footage_run):
     done, calls, _left = footage_run()
     assert [bool(call["run"]) for call in calls] == [False, True] and done.returncode == 0
     done, calls, _left = footage_run("--source", "demo")
-    assert [call["run"] for call in calls] == [None] and done.returncode == 0
+    # The demo's own profile is tests/test_hud_footage_runner.py's; with this source nothing in it can act.
+    assert [(bool(call["run"]), call["source"]) for call in calls] == [(True, "demo")] and done.returncode == 0
     done, calls, _left = footage_run("--source", "demo", "--shot", ACTION)
     assert (done.returncode, calls) == (2, []) and "no demo version" in done.stderr
 

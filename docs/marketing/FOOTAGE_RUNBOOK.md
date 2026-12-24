@@ -24,7 +24,11 @@ the approval.
 
 ```bash
 # once: the bundle is the thing being filmed
-cd frontend && npm ci && npx playwright install chromium && npm run build && cd ..
+cd frontend
+npm ci
+npx playwright install chromium
+npm run build
+cd ..
 
 # what the 60-second script uses: the filled sample first, then the pages that need real data
 node scripts/hud_footage.mjs --source demo --seconds 16
@@ -34,19 +38,48 @@ node scripts/hud_footage.mjs --seconds 16 --shot agents
 
 # one real action: asked for, signed, run, and on the record. It does not use your hub
 node scripts/hud_footage.mjs --shot approved-action
+
+# the picture at the top of the README, docs/brand/readme-hero.png
+node scripts/hud_footage.mjs --still
 ```
 
-Playwright boots the real backend itself (`serve.py` on `E2E_PORT`, default 8123), so no hub
-needs to be running. Without `--source` a clip shows real data, without `--seconds` it is 6 seconds
+On Windows, in PowerShell:
+
+```powershell
+# once
+cd frontend
+npm.cmd ci
+npx.cmd playwright install chromium
+npm.cmd run build
+cd ..
+
+node scripts\hud_footage.mjs --source demo --seconds 16
+node scripts\hud_footage.mjs --seconds 16 --shot hero
+node scripts\hud_footage.mjs --seconds 16 --shot trust-center
+node scripts\hud_footage.mjs --seconds 16 --shot agents
+node scripts\hud_footage.mjs --shot approved-action
+node scripts\hud_footage.mjs --still
+```
+
+`npm.cmd` and `npx.cmd` are written out because PowerShell may refuse to run the script files that plain `npm`
+and `npx` are there. The lines also work in the Command Prompt. The runner itself starts Playwright with
+the `node` it runs on, not through `npx`.
+
+Playwright boots the real backend itself, so no hub needs to be running.
+
+- **A demo run, the still and `approved-action` never open your data.** Their hub starts in a new profile in a
+  temporary folder, on a free port, without your `.env`, and the folder is removed afterwards. Playwright started
+  by hand with the demo source and without that folder stops with an error.
+- **The live page shots do open your data**, because it is what they film: `serve.py` in this checkout, on
+  `E2E_PORT` (8123 unless you set it). A hub that already listens on that port is filmed instead.
+
+Without `--source` a clip shows real data, without `--seconds` it is 6 seconds
 long, and without `--shot` a live run records all seven and a demo run the six pages. Clips land in `frontend/e2e/artifacts/footage/` —
 gitignored, 1920×1080 `.webm`, one per shot, plus `manifest.json` recording what was filmed, the source
 of each clip, and the exit code of the last run. A new take of a shot replaces the one before it.
 
 The recorder's browser is not signed in. If your hub asks for a user or admin token, its real pages say
 so instead of showing data. Film those by hand, with a screen recorder in your own signed-in browser.
-
-The same commands work in the Windows Command Prompt: the runner starts Playwright with the `node` it
-runs on, not through `npx`.
 
 `FOOTAGE=1` is what makes the `footage` Playwright project exist at all; the runner sets it.
 Every other project carries `testIgnore: /footage\.spec\.ts$/`, so `npm run e2e`, the PR lane
@@ -166,8 +199,8 @@ a bug in the capture.
 **`demo` seeds the sample data the interface ships with, and it puts the demo notice on screen.** Keep the
 notice in frame when you cut. A demo clip with the notice cropped out is exactly the staged
 screenshot the reuse rule forbids, and no automated check can catch it after the fact — that
-one is on the editor. Look at the sample before you publish it: *Today*, *Autonomy* and *Vision ·
-Knowledge* name a real bank, and *Today* and *Frigga · Family* show first names.
+one is on the editor. Look at the sample before you publish it: the client in it is invented, but *Frigga ·
+Family* shows first names.
 
 If a live page is thin, the answer is to give the machine real work before filming, not to reach for
 a third source.

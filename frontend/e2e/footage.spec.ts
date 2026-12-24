@@ -18,6 +18,8 @@
  * record, through the same buttons the owner presses, in a throwaway profile
  * (e2e/support/footage_hub.py), and it leaves a clip only when the hub's own audit chain
  * says that the approved task ran after the approval.
+ * A demo take runs in such a profile too, so it never opens the data of the person who films. The
+ * README picture is one: `FOOTAGE_STILL` makes this file hold that single picture and no clip.
  * (The search sheet keeps its five recent rows in the test browser's own storage,
  * which dies with the test's browser context; nothing reaches the hub.)
  *
@@ -64,13 +66,21 @@ const SECONDS = (() => {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 6;
 })();
 
-/* Set by the runner for `approved-action` alone: the new folder its throwaway hub lives in.
-   With it this file holds that one shot, without it the page shots, so a run without a
-   throwaway profile has nothing in it that could act on a real one. */
+/* Set by the runner: the new folder the throwaway hub lives in. A live run with it holds
+   `approved-action` alone and one without it the page shots, so a run without a throwaway
+   profile has nothing in it that could act on a real one. A demo run always has one
+   (playwright.config.ts refuses it otherwise) and holds the page shots: it cannot act, because
+   the sample cannot be signed. */
 const RUN_DIR = (process.env.FOOTAGE_RUN_DIR || '').trim();
-if (RUN_DIR && SOURCE !== 'live') {
-  throw new Error('approved-action has no demo version: the demo sample cannot be signed. Film it with FOOTAGE_SOURCE=live.');
-}
+const ACTS = Boolean(RUN_DIR) && SOURCE === 'live';
+
+/* The README picture instead of the clips. The sample's conversation starts at 08:02, so the
+   browser's clock is set there: the picture does not depend on the hour it is taken. */
+const STILL = process.env.FOOTAGE_STILL === '1';
+const STILL_FILE = '../docs/brand/readme-hero.png';
+const TAGLINE = 'The AI that works while you sleep.';
+if (STILL && SOURCE !== 'demo') throw new Error('The README picture is taken from the demo sample. Start it with: node scripts/hud_footage.mjs --still');
+if (STILL) test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5, video: 'off' });
 
 const URL_FOR = SOURCE === 'demo' ? '/v2?demo=1' : '/v2';
 
@@ -211,7 +221,7 @@ async function save(page: Page, video: Video, pageErrors: string[], testInfo: Te
   }, null, 2) + '\n');
 }
 
-for (const shot of RUN_DIR ? [] : SHOTS) {
+for (const shot of ACTS || STILL ? [] : SHOTS) {
   test(`footage · ${shot.id}`, async ({ page }, testInfo) => {
     const { video, pageErrors } = await start(page);
 
@@ -287,7 +297,50 @@ async function statusOf(page: Page, task: number): Promise<string> {
   return tasks.find((t) => t.id === task)?.status ?? 'missing';
 }
 
-if (RUN_DIR) {
+if (STILL) {
+  /* BRAND_BOOK.md §9: Today in Carbon (Ledger), the conversation and the docket, with the wordmark
+     (the masthead's) and the tagline. At this width the frame draws those two registers alone. */
+  test('footage · readme-hero', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(new Date().setHours(8, 4, 0, 0)));
+    await page.goto(URL_FOR, { waitUntil: 'domcontentloaded' });
+    await demoBadge(page, 'in the picture');
+    const root = page.locator('html');
+    await expect(root, 'the picture shows the Ledger look').toHaveAttribute('data-look', 'ledger');
+    await expect(root, 'the picture shows the dark scheme').toHaveAttribute('data-scheme', 'dark');
+    for (const register of ['talk', 'docket']) {
+      await expect(page.locator(`main[data-frame="page"] [data-register="${register}"]`)).toBeInViewport({ ratio: 0.9 });
+    }
+    await expect(page.locator('[data-register="docket"] [data-docket-entry][data-entry-state="open"]')).toBeInViewport();
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(1_000);
+    const shown = (await page.screenshot({ animations: 'disabled' })).toString('base64');
+    // The tagline goes above the page, not over it: nothing the page draws is covered or cut.
+    await page.evaluate(async ({ png, tagline }) => {
+      const body = document.body;
+      const ground = getComputedStyle(body).backgroundColor;
+      const ink = getComputedStyle(document.querySelector('[data-frame="masthead"]')!).color;
+      const serif = getComputedStyle(document.querySelector('[data-register="docket"] h2')!).fontFamily;
+      const line = document.createElement('p');
+      line.textContent = tagline;
+      Object.assign(line.style, { margin: '0', padding: '30px 0 28px', textAlign: 'center', color: ink,
+        font: `500 34px/1.2 ${serif}` });
+      const picture = new Image();
+      picture.src = `data:image/png;base64,${png}`;
+      Object.assign(picture.style, { display: 'block', width: '100%', borderTop: `1px solid ${ink}` });
+      const plate = document.createElement('div');
+      plate.id = 'plate';
+      Object.assign(plate.style, { position: 'fixed', inset: '0 0 auto 0', zIndex: '2147483647', background: ground });
+      plate.append(line, picture);
+      body.append(plate);
+      await picture.decode();
+    }, { png: shown, tagline: TAGLINE });
+    const plate = await page.locator('#plate').boundingBox();
+    await page.setViewportSize({ width: 1440, height: Math.ceil(plate!.height) });
+    await page.locator('#plate').screenshot({ path: STILL_FILE, animations: 'disabled' });
+  });
+}
+
+if (ACTS) {
   test(`footage · ${ACTION.id}`, async ({ page }, testInfo) => {
     test.setTimeout(240_000 + SECONDS * 1000);
     const onDisk = join(RUN_DIR, FOLDER, NOTE);

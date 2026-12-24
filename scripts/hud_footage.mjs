@@ -18,14 +18,16 @@
  *   node scripts/hud_footage.mjs --shot trust-center # just one
  *   node scripts/hud_footage.mjs --shot approved-action
  *                                 # one real action: asked, signed, run, on the record
+ *   node scripts/hud_footage.mjs --still             # the README picture, docs/brand/readme-hero.png
  *
  * The backend is booted by Playwright's own webServer (serve.py on E2E_PORT), so
  * this needs no running hub — but it does need the v2 bundle built into
  * agents/web/v2/, because that is the thing being filmed.
  *
- * `approved-action` deletes a file for real, so it has its own hub: a new profile in a
- * temporary folder, on a free port, removed after the take. It never touches your hub.
- * It has no demo version. A live run without --shot records it after the page shots.
+ * A demo run, the still and `approved-action` (which deletes a file for real) have their own
+ * hub: a new profile in a temporary folder, on a free port, removed after the take. They never
+ * open your data. Only the live page shots film your own hub's data.
+ * `approved-action` has no demo version. A live run without --shot records it after the page shots.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -43,10 +45,11 @@ const SOURCES = ['live', 'demo'];
 const ACTION = 'approved-action';
 
 function parseArgs(argv) {
-  const out = { source: 'live', seconds: null, shot: null, help: false };
+  const out = { source: null, seconds: null, shot: null, still: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--still') out.still = true;
     else if (a === '--source') out.source = String(argv[++i] ?? '');
     else if (a === '--seconds') out.seconds = String(argv[++i] ?? '');
     else if (a === '--shot') out.shot = String(argv[++i] ?? '');
@@ -63,6 +66,11 @@ if (args.help) {
   process.exit(0);
 }
 
+if (args.still && (args.shot !== null || args.seconds !== null || (args.source ?? 'demo') !== 'demo')) {
+  console.error('--still is one picture of the demo sample: it takes no --shot, no --seconds and no --source live.');
+  process.exit(2);
+}
+args.source ??= args.still ? 'demo' : 'live';
 if (!SOURCES.includes(args.source)) {
   // Same closed set the spec enforces; caught here too so the failure arrives in one
   // second instead of after a backend boot.
@@ -80,12 +88,19 @@ if (args.seconds !== null && !(Number(args.seconds) >= 1)) {
   process.exit(2);
 }
 
+/* The fix, one command to a line: PowerShell 5 has no `&&`, and it may refuse to run npm.ps1
+   and npx.ps1, which is what plain `npm` and `npx` are there. */
+function fix(...commands) {
+  const cmd = process.platform === 'win32' ? '.cmd' : '';
+  return ['cd frontend', ...commands.map((c) => c.replace(/^(np[mx]) /, `$1${cmd} `)), 'cd ..'].map((c) => `  ${c}`).join('\n');
+}
+
 // The bundle is what gets filmed. Fail with the fix rather than recording clips
 // of the "HUD v2 not built" page, which would look plausible in a file listing.
 const BUNDLE = join(REPO, 'agents', 'web', 'v2', 'index.html');
 if (!existsSync(BUNDLE)) {
   console.error(`the v2 bundle is missing (${BUNDLE}) — there is nothing to film.`);
-  console.error('build it first:  cd frontend && npm ci && npm run build');
+  console.error(`build it first:\n${fix('npm ci', 'npm run build')}`);
   process.exit(1);
 }
 
@@ -97,9 +112,12 @@ if (args.seconds !== null) env.FOOTAGE_SECONDS = args.seconds;
 const CLI = join(FRONTEND, 'node_modules', '@playwright', 'test', 'cli.js');
 if (!existsSync(CLI)) {
   console.error('Playwright is not installed in frontend/.');
-  console.error('install it first:  cd frontend && npm ci && npx playwright install chromium');
+  console.error(`install it first:\n${fix('npm ci', 'npx playwright install chromium')}`);
   process.exit(1);
 }
+
+// The demo run and the still show the shipped sample, so they have no use for the owner's data.
+const DEMO = args.source === 'demo';
 
 console.log(`▶ footage · source=${args.source}${args.seconds ? ` seconds=${args.seconds}` : ''}`
   + `${args.shot ? ` shot=${args.shot}` : ''}`);
@@ -122,24 +140,31 @@ function freePort() {
   });
 }
 
-async function filmAction() {
+/* One run against a hub of its own. footage_hub.py fills the new folder and starts there. */
+async function filmApart(shot, extra = {}) {
   // Ctrl+C reaches Playwright too. Outlive it, so that the profile is removed then as well.
   const wait = () => {};
   process.on('SIGINT', wait);
   const profile = mkdtempSync(join(realpathSync(tmpdir()), 'nerva-footage-'));
   try {
-    return film(ACTION, { FOOTAGE_RUN_DIR: profile, E2E_PORT: String(await freePort()) });
+    return film(shot, { ...extra, FOOTAGE_RUN_DIR: profile, E2E_PORT: String(await freePort()) });
   } finally {
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     process.off('SIGINT', wait);
   }
 }
 
+if (args.still) {
+  const done = await filmApart(null, { FOOTAGE_STILL: '1' });
+  if (done === 0) console.log('\nthe README picture is docs/brand/readme-hero.png. Look at it before you publish it.');
+  process.exit(done);
+}
+
 let status = 0;
 let acted = null; // how the action's take ended, when there was one
-if (args.shot !== ACTION) status = film(args.shot);
-if (args.shot === ACTION || (!args.shot && args.source === 'live')) {
-  acted = await filmAction();
+if (args.shot !== ACTION) status = DEMO ? await filmApart(args.shot) : film(args.shot);
+if (args.shot === ACTION || (!args.shot && !DEMO)) {
+  acted = await filmApart(ACTION);
   status = acted || status;
 }
 
