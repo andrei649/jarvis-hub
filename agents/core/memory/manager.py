@@ -24,7 +24,8 @@ from ..security import taint
 from ..turn_runtime import TurnAbandoned, run_abandoned
 from . import earlier_turns, persistence
 from .conversation import ConversationMemory, UnverifiedRewind
-from .graph import KnowledgeGraph, create_graph
+from .graph import KnowledgeGraph, create_graph, keeps_its_own_data
+from .graph_edits import BACKEND, NATIVE, STAND_IN, GraphEdits
 from .seed_graph import seed_graph
 from .store import InMemoryVectorStore, VectorStore
 
@@ -183,7 +184,17 @@ class MemoryManager:
         self.turn_embeddings_withheld = 0
         # No-op on a public box (H23.30): seed_graph() self-gates on
         # NERVA_PUBLIC_PROFILE so the owner's personal facts stay private.
-        seed_graph(self.graph)
+        # H206: what the owner edited or deleted on the map outlives the restart: a deleted
+        # starter entity is not seeded again and an edited one is put back as they left it.
+        if keeps_its_own_data(self.graph):
+            mode = BACKEND
+        elif (graph_backend or os.getenv("KNOWLEDGE_GRAPH_BACKEND", "memory")) == "neo4j":
+            mode = STAND_IN               # Neo4j was asked for and did not answer
+        else:
+            mode = NATIVE
+        self.graph_edits = GraphEdits(mode=mode)
+        seed_graph(self.graph, skip=self.graph_edits.deleted)
+        self.graph_edits.restore(self.graph)
 
     def _init_sqlite(self) -> VectorStore:
         from ..ingestion.embedder import vector_size

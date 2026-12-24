@@ -412,6 +412,23 @@ describe('delete memory', () => {
   });
 });
 
+describe('the keys of the canvas', () => {
+  it('keeps the keys it moves with from the page shortcuts, and leaves chords to them', async () => {
+    const { container } = await ready();
+    const outside: string[] = [];
+    const listen = (event: KeyboardEvent) => outside.push((event.ctrlKey ? 'ctrl+' : '') + event.key);
+    window.addEventListener('keydown', listen);
+    try {
+      for (const key of ['0', 'ArrowLeft', '+']) fireEvent.keyDown(svgOf(container), { key });
+      const before = box(container);
+      fireEvent.keyDown(svgOf(container), { key: '-', ctrlKey: true });
+      fireEvent.keyDown(svgOf(container), { key: 'k', ctrlKey: true });
+      expect(box(container)).toEqual(before);
+    } finally { window.removeEventListener('keydown', listen); }
+    expect(outside).toEqual(['ctrl+-', 'ctrl+k']);
+  });
+});
+
 describe('skills on the map', () => {
   it('disables a skill through the existing switch and says it stays installed', async () => {
     vi.mocked(api.switchSkill).mockResolvedValue({ changed: ['web-search'], essential: [], pending: false, taskId: '' });
@@ -607,10 +624,37 @@ describe('fix round 1: a delete that did not happen is never reported as done', 
     await waitFor(() => expect(vi.mocked(api.loadMemoryMap).mock.calls.length).toBeGreaterThan(loads));
   });
 
-  it('tells the owner what the default in-memory graph forgets', async () => {
+  it('says a deletion is kept when the hub restarts', async () => {
     await ready();
     const dialog = await askDelete();
-    hasText(dialog, /lasts until the hub restarts/);
+    hasText(dialog, /kept when the hub restarts, and a starter entity you delete stays deleted/);
+  });
+
+  it('says so when a deletion or an edit could not be written down', async () => {
+    await ready();
+    vi.mocked(api.removeEntity).mockResolvedValue({ factsRetracted: 0, graphDeleted: true, durable: false });
+    fireEvent.click(within(await askDelete()).getByRole('button', { name: 'Delete memory' }));
+    await screen.findByText(/Deleted BMW.*lasts only until the hub restarts/);
+    vi.mocked(api.saveEntity).mockResolvedValue({ name: 'Andrei', type: 'person', properties: {}, durable: false });
+    fireEvent.click(within(openMenu('Andrei')).getByRole('menuitem', { name: 'Edit…' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByLabelText('Entity type');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText(/Saved Andrei.*lasts only until the hub restarts/);
+  });
+
+  it('lists a stored property whose name cannot be written back as kept, never as an editable row', async () => {
+    await ready();
+    vi.mocked(api.loadEntity).mockResolvedValue({ name: 'Andrei', type: 'person', properties: { aoi: 'north', 'event-id': '7', 'geo.lat': 44.4 } });
+    vi.mocked(api.saveEntity).mockResolvedValue({ name: 'Andrei', type: 'person', properties: {} });
+    fireEvent.click(within(openMenu('Andrei')).getByRole('menuitem', { name: 'Edit…' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByLabelText('Value of aoi')).toBeTruthy();
+    expect(within(dialog).queryByLabelText('Value of event-id')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Remove geo.lat' })).toBeNull();
+    hasText(dialog, /Kept unchanged[^:]*: event-id, geo\.lat/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveEntity).toHaveBeenCalledWith('Andrei', 'person', { aoi: 'north', 'event-id': '7', 'geo.lat': 44.4 }));
   });
 });
 

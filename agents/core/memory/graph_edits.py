@@ -1,0 +1,119 @@
+"""What the owner changed on the memory map, kept across restarts (H206).
+
+The default knowledge graph lives in memory: every start rebuilds it from the starter
+entities (``seed_graph``), so an edit made on the map was undone by the next start and a
+deleted starter entity came back. This small file holds only those deliberate changes,
+written by the owner-facing routes (``POST`` / ``DELETE /api/kg/entities``):
+
+* ``entities`` — each edited entity as the owner left it, put back after the seed;
+* ``deleted`` — the *starter* entities the owner deleted, which the seed then leaves out.
+
+It is not a store of the graph. What Nerva learns from chat stays on the bi-temporal
+timeline as before, and the name of a deleted entity that is not a starter is not written
+down: nothing would bring it back, so there is nothing to remember about it.
+
+A graph with its own storage (Neo4j) already keeps edits, so there only ``deleted`` is
+used. When Neo4j is configured but unreachable the hub runs on a stand-in graph; an edit
+made there is not recorded, because it would never reach the server it was meant for.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from ..paths import data_path
+from ..persistence import JsonStore
+from .seed_graph import starter_names
+
+logger = logging.getLogger("jarvis.memory.graph_edits")
+
+#: Under the profile; ``data_purge.PURGE_MEMORY_FILES`` erases it by this name.
+FILE = ("cognition", "graph_edits.json")
+
+#: Who keeps an edited entity: this file, the graph's own storage, or nobody.
+NATIVE, BACKEND, STAND_IN = "native", "backend", "stand_in"
+
+
+class GraphEdits(JsonStore):
+    def __init__(self, path: str | Path | None = None, *, mode: str = NATIVE) -> None:
+        self.mode = mode
+        super().__init__(data_path(*FILE) if path is None else path)
+
+    def _serialize(self):
+        return {"entities": self._entities, "deleted": sorted(self._deleted)}
+
+    def _deserialize(self, raw) -> None:
+        raw = raw if isinstance(raw, dict) else {}
+        entities, deleted = raw.get("entities"), raw.get("deleted")
+        self._entities = {
+            name: {"type": row["type"], "properties": row["properties"]}
+            for name, row in (entities.items() if isinstance(entities, dict) else ())
+            if name and isinstance(row, dict) and isinstance(row.get("type"), str)
+            and isinstance(row.get("properties"), dict)
+        }
+        self._deleted = {n for n in deleted if isinstance(n, str)} if isinstance(deleted, list) else set()
+
+    @property
+    def deleted(self) -> frozenset[str]:
+        """The starter entities the seed must leave out."""
+        with self._lock:
+            return frozenset(self._deleted)
+
+    @property
+    def edited(self) -> frozenset[str]:
+        """The entities ``restore`` puts back."""
+        with self._lock:
+            return frozenset(self._entities) if self.mode == NATIVE else frozenset()
+
+    def restore(self, graph) -> int:
+        """Put the edited entities back into a freshly seeded in-memory graph."""
+        if self.mode != NATIVE:
+            return 0
+        with self._lock:
+            rows = [(name, row["type"], dict(row["properties"])) for name, row in self._entities.items()]
+        for name, entity_type, properties in rows:
+            graph.replace_entity(name, entity_type, properties)
+        return len(rows)
+
+    def record_edit(self, name: str, entity_type: str, properties: dict) -> bool:
+        """Remember an edit the graph accepted. ``True`` when it will survive a restart."""
+        if self.mode != NATIVE:
+            return self.mode == BACKEND
+        with self._lock:
+            # A deleted starter made again stays in ``deleted``: its old relations must not
+            # return with the seed. The entity itself is put back from here.
+            self._entities[name] = {"type": entity_type, "properties": dict(properties)}
+            return self._saved()
+
+    def record_delete(self, name: str) -> bool:
+        """Remember a deletion. ``True`` when the entity stays gone after a restart."""
+        if self.mode == STAND_IN:
+            return False
+        with self._lock:
+            known = self._entities.pop(name, None) is not None
+            if name in starter_names() and name not in self._deleted:
+                self._deleted.add(name)
+                known = True
+            return self._saved() if known else True
+
+    def record_merge(self, name: str) -> bool:
+        """*name* is now another entity (H447), which keeps its own type and properties: an
+        edit kept under *name* must not bring it back beside that one."""
+        with self._lock:
+            return self._saved() if self._entities.pop(name, None) is not None else True
+
+    def clear_memory(self) -> None:
+        """Drop everything held here, in memory only: the forget that calls this backs the
+        file up first and then erases it (``data_purge``)."""
+        with self._lock:
+            self._entities, self._deleted = {}, set()
+
+    def _saved(self) -> bool:
+        try:
+            self._save()
+        except (OSError, TypeError, ValueError):
+            logger.warning("a change on the memory map could not be written down; it lasts until the restart",
+                           exc_info=True)
+            return False
+        return True

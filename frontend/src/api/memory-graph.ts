@@ -213,7 +213,8 @@ async function mutate<T>(run: () => Promise<T>, admin = false): Promise<T> {
 const notHeld = (body: any): any => (body?.pending === true
   ? fail('held', typeof body.proposal_id === 'string' ? body.proposal_id.slice(0, 80) : '') : body);
 
-export async function saveEntity(name: string, type: string, properties: Record<string, unknown>): Promise<EntityDetail> {
+/* `durable` false: the change is on the map now, but it could not be written down and the next restart undoes it. */
+export async function saveEntity(name: string, type: string, properties: Record<string, unknown>): Promise<EntityDetail & { durable?: boolean }> {
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
   if (name !== name.trim()) return fail('padded');
@@ -223,18 +224,20 @@ export async function saveEntity(name: string, type: string, properties: Record<
      lookup failed): the owner's edit was NOT kept, so it is never reported as saved. */
   if (body?.ok !== true) return fail('unavailable', 'the graph did not store the change');
   const e = body?.entity;
-  return { name, type: text(e?.type, 80) ? e.type : type.trim(), properties: e?.properties && typeof e.properties === 'object' ? e.properties : properties };
+  return { name, type: text(e?.type, 80) ? e.type : type.trim(), properties: e?.properties && typeof e.properties === 'object' ? e.properties : properties,
+    ...(body?.durable === false ? { durable: false } : {}) };
 }
 
 /* `graphDeleted` false: the live graph never held it (the default graph forgets at restart) and only timeline facts were closed.
    `factsKept`: what the owner said or confirmed about it, which stays because somebody else asked (H447). */
-export async function removeEntity(name: string): Promise<{ factsRetracted: number; graphDeleted: boolean; factsKept?: number }> {
+export async function removeEntity(name: string): Promise<{ factsRetracted: number; graphDeleted: boolean; factsKept?: number; durable?: boolean }> {
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
   /* H447: only the owner ends what the owner said, so their token goes along when one is stored. */
   const body = notHeld(await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name), { admin: true })));
   return { factsRetracted: num(body?.facts_retracted) ? body.facts_retracted : 0, graphDeleted: body?.graph_deleted !== false,
-    ...(num(body?.facts_kept) && body.facts_kept > 0 ? { factsKept: body.facts_kept } : {}) };
+    ...(num(body?.facts_kept) && body.facts_kept > 0 ? { factsKept: body.facts_kept } : {}),
+    ...(body?.durable === false ? { durable: false } : {}) };
 }
 
 const names = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string').slice(0, 50) : []);

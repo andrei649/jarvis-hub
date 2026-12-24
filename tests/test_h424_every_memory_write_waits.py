@@ -374,6 +374,40 @@ def test_a_public_install_neither_writes_nor_asks_about_the_start_up_facts(seede
     assert _pending(seeded) == [] and seeded.graph.list_entities() == []
 
 
+def test_a_start_up_fact_the_owner_deleted_on_the_map_is_not_asked_about(seeded):
+    """H206: the deletion outlives the restart, also when approval was switched on meanwhile."""
+    seeded.start()
+    assert seeded.client.delete("/api/kg/entities/Sample City", headers=ADMIN).json()["durable"] is True
+    _gate(seeded, True)
+    seeded.start()
+    (record,) = _pending(seeded)
+    assert [op["text"] for op in record["operations"]] == ["Andrei (Person), city: Sample City"]
+
+
+def test_an_entity_the_owner_edited_is_put_back_and_the_other_start_up_facts_are_still_asked_about(seeded):
+    seeded.start()
+    edit = {"name": "Andrei", "type": "Colleague", "properties": {"city": "Elsewhere"}}
+    assert seeded.client.post("/api/kg/entities", json=edit, headers=ADMIN).json()["durable"] is True
+    _gate(seeded, True)
+    seeded.start()
+    assert seeded.graph.get_entity("Andrei")["properties"] == {"city": "Elsewhere"}
+    (record,) = _pending(seeded)
+    assert [op["text"] for op in record["operations"]] == ["Sample City (City)", "Andrei LIVES_IN Sample City"]
+
+
+def test_an_edit_on_the_map_that_waited_is_kept_across_a_restart_once_approved_and_not_before(seeded):
+    _gate(seeded, True)
+    seeded.start()
+    edit = {"name": "Boromir", "type": "person", "properties": {"rank": "captain"}}
+    assert seeded.client.post("/api/kg/entities", json=edit, headers=ADMIN).status_code == 202
+    seeded.start()
+    assert seeded.graph.get_entity("Boromir") is None
+    (record,) = [r for r in _pending(seeded) if r["origin"] == "kg_api"]
+    assert _decide(seeded, record["id"]).status_code == 200
+    seeded.start()
+    assert seeded.graph.get_entity("Boromir")["properties"] == {"rank": "captain"}
+
+
 def test_the_hub_asks_about_the_start_up_facts_once_its_ledger_is_open():
     source = (repo_root / "agents/core/orchestrator.py").read_text(encoding="utf-8")
     opened = source.index('MemoryProposalStore, _dp("learning", "memory_proposals.json")')
@@ -798,6 +832,7 @@ WRITERS = {
     "agents/core/memory/bitemporal.py:add_fact": STORE,
     "agents/core/memory/bitemporal.py:retract_entity": STORE,
     "agents/core/memory/graph.py:merge_entity": STORE,
+    "agents/core/memory/graph_edits.py:restore": APPLIED,
     "agents/core/memory/incremental.py:ingest": STORE,
     "agents/core/memory/incremental.py:link": STORE,
     "agents/core/memory/incremental.py:unlink": STORE,

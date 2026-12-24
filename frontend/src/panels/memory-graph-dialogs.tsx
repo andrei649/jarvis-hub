@@ -24,8 +24,8 @@ export function describeError(error: any, action: string): string {
 
 const KERNEL_NOTE = 'This goes through the kernel-mediated knowledge-graph route. The action kernel is off by default; '
   + 'when it is on, a halt or a missing capability refuses it and the reason is shown here.';
-const PERSIST_NOTE = 'On the default in-memory graph an edit or a deletion lasts until the hub restarts; with the Neo4j backend it is stored. '
-  + 'Built-in starter entities are only added when missing, so they never overwrite an edit.';
+const PERSIST_NOTE = 'What you change here is kept when the hub restarts, and a starter entity you delete stays deleted. '
+  + 'If the change could not be written down, the map says so.';
 const TYPE_RULE = 'Type must start with a letter and use only letters, digits and underscores (max 64).';
 
 function Modal({ title, role, children, onClose, busy }: { title: string; role: 'dialog' | 'alertdialog'; children: React.ReactNode; onClose: () => void; busy: boolean }) {
@@ -43,8 +43,11 @@ function Modal({ title, role, children, onClose, busy }: { title: string; role: 
 
 type Row = { key: string; value: string; original: unknown };
 const isText = (v: unknown) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+/* A row the owner can change: a plain value under a name the graph can write back. A Neo4j node may carry
+   `event-id` or `geo.lat`; an edit of those would be dropped, so they are listed as kept, never as editable. */
+const isEditableRow = (key: string, v: unknown) => isText(v) && SAFE_PROPERTY_KEY.test(key);
 
-export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: string; onClose: () => void; onSaved: (name: string) => void; onRefresh?: () => void }) {
+export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: string; onClose: () => void; onSaved: (name: string, durable: boolean) => void; onRefresh?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [type, setType] = useState('');
@@ -63,8 +66,8 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
       if (controller.signal.aborted) return;
       setType(detail.type);
       const entries = Object.entries(detail.properties);
-      setRows(entries.filter(([, v]) => isText(v)).map(([key, v]) => ({ key, value: String(v), original: v })));
-      setKept(entries.filter(([, v]) => !isText(v)));
+      setRows(entries.filter(([key, v]) => isEditableRow(key, v)).map(([key, v]) => ({ key, value: String(v), original: v })));
+      setKept(entries.filter(([key, v]) => !isEditableRow(key, v)));
       setLoading(false);
     }).catch(err => { if (!controller.signal.aborted) { setLoadError(describeError(err, 'Reading this entity')); setLoading(false); } });
     return () => controller.abort();
@@ -83,7 +86,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
     }
     if (Object.keys(properties).length > 50) { setError('At most 50 properties.'); return; }
     setSaving(true); setError('');
-    try { await saveEntity(name, type.trim(), properties); onSaved(name); }
+    try { const saved = await saveEntity(name, type.trim(), properties); onSaved(name, saved.durable !== false); }
     catch (err: any) {
       setError(describeError(err, 'Saving')); setSaving(false);
       if (err?.code === 'held') setHeld(true);
@@ -104,7 +107,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
           onChange={event => setRows(list => list.map(r => (r.key === row.key ? { ...r, value: event.target.value } : r)))} />
         <button className="tool-btn" aria-label={`Remove ${row.key}`} onClick={() => setRows(list => list.filter(r => r.key !== row.key))}><span aria-hidden="true">×</span></button>
       </div>)}
-      {kept.length > 0 && <p style={{ color: 'var(--ink-2)', margin: '4px 0' }}>Kept unchanged (structured): {kept.map(([k]) => k).join(', ')}</p>}
+      {kept.length > 0 && <p style={{ color: 'var(--ink-2)', margin: '4px 0' }}>Kept unchanged (structured, or a name that cannot be written back): {kept.map(([k]) => k).join(', ')}</p>}
       {adding
         ? <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
             <input aria-label="New property name" placeholder="name" value={newKey} maxLength={64} onChange={event => setNewKey(event.target.value)} style={{ ...inpS, width: 110 }} />
@@ -121,7 +124,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
   </Modal>;
 }
 
-export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { name: string; onClose: () => void; onDeleted: (name: string, factsRetracted: number, graphDeleted: boolean, factsKept?: number) => void; onRefresh?: () => void }) {
+export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { name: string; onClose: () => void; onDeleted: (name: string, factsRetracted: number, graphDeleted: boolean, durable: boolean, factsKept?: number) => void; onRefresh?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [gone, setGone] = useState(false);
@@ -129,7 +132,7 @@ export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { na
   const confirm = async () => {
     if (gone) { onRefresh?.(); onClose(); return; }
     setBusy(true); setError('');
-    try { const result = await removeEntity(name); onDeleted(name, result.factsRetracted, result.graphDeleted, result.factsKept); }
+    try { const result = await removeEntity(name); onDeleted(name, result.factsRetracted, result.graphDeleted, result.durable !== false, result.factsKept); }
     catch (err: any) {
       /* A 404 means nothing was deleted: say that, never report a deletion that did not happen. */
       setError(describeError(err, 'Deleting')); setBusy(false);

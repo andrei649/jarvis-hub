@@ -220,6 +220,7 @@ export function MemoryGraphExplorer() {
   };
   const endDrag = () => { drag.current = null; };
   const onCanvasKey = (event: React.KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;      // the browser's own zoom, the desktop's own chords
     const step = PAN_STEP / camRef.current.k;
     const c = camRef.current;
     const move: Record<string, () => void> = {
@@ -227,7 +228,8 @@ export function MemoryGraphExplorer() {
       ArrowUp: () => setCam({ ...c, y: c.y - step }), ArrowDown: () => setCam({ ...c, y: c.y + step }),
       '+': () => setCam(zoomBy(c, 1.25)), '=': () => setCam(zoomBy(c, 1.25)), '-': () => setCam(zoomBy(c, 0.8)), '0': reset,
     };
-    if (move[event.key]) { event.preventDefault(); move[event.key](); }
+    /* The canvas owns the keys it moves with: a digit is also a page shortcut on the window. */
+    if (move[event.key]) { event.preventDefault(); event.stopPropagation(); move[event.key](); }
   };
 
   /* ── context menu ─────────────────────────────────────────────────────── */
@@ -246,6 +248,17 @@ export function MemoryGraphExplorer() {
     const away = (event: MouseEvent) => { if (!(event.target as Element).closest?.('[role="menu"]')) setMenu(null); };
     document.addEventListener('mousedown', away);
     return () => document.removeEventListener('mousedown', away);
+  }, [menu]);
+  /* The canvas clips what leaves it, so a menu asked for at its edge, or from the button below it, is moved inside. */
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = menuRef.current, wrap = wrapRef.current;
+    if (!menu || !el) return;
+    if (wrap && wrap.clientWidth > 0) {
+      el.style.left = Math.max(4, Math.min(menu.x, wrap.clientWidth - el.offsetWidth - 4)) + 'px';
+      el.style.top = Math.max(4, Math.min(menu.y, wrap.clientHeight - el.offsetHeight - 4)) + 'px';
+    }
+    if (!el.contains(document.activeElement)) el.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [menu]);
 
   /* ── share / import ───────────────────────────────────────────────────── */
@@ -328,6 +341,7 @@ export function MemoryGraphExplorer() {
     ? `Deleted ${name} · ${n} timeline fact${n === 1 ? '' : 's'} closed. A later mention can create it again.`
     : `Closed ${n} timeline fact${n === 1 ? '' : 's'} of ${name}. It was not in the live graph (the default graph forgets at restart); facts before now stay readable on the scrubber.`)
     + (kept > 0 ? ` ${kept} fact${kept === 1 ? '' : 's'} the owner said or confirmed stay${kept === 1 ? 's' : ''}.` : '');
+  const notKept = ' It could not be written down, so it lasts only until the hub restarts.';
   const afterWrite = (message: string) => { setDialog(null); setNote(message); setReloadKey(k => k + 1); };
 
   /* ── render ───────────────────────────────────────────────────────────── */
@@ -437,7 +451,7 @@ export function MemoryGraphExplorer() {
           {edgeList.some(e => !e.fact) && <li style={{ color: 'var(--ink-2)' }}>solid line = stored relation</li>}
           {view.mode === 'live' && <li style={{ color: 'var(--ink-2)' }}>core = oldest · outer = newer · skills outermost</li>}
         </ul>
-        {menu && nodeById.get(menu.id) && <div role="menu" aria-label={`Actions for ${nodeById.get(menu.id)!.label}`} ref={el => { if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('[role="menuitem"]')?.focus(); }}
+        {menu && nodeById.get(menu.id) && <div role="menu" aria-label={`Actions for ${nodeById.get(menu.id)!.label}`} ref={menuRef}
           onKeyDown={event => {
             const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
             const i = items.indexOf(document.activeElement as HTMLElement);
@@ -450,10 +464,10 @@ export function MemoryGraphExplorer() {
           {menuItems(nodeById.get(menu.id)!).map(([action, text]) => <button key={action} role="menuitem" className="tool-btn" style={{ border: 0, justifyContent: 'flex-start', background: 'transparent' }}
             onClick={() => act(action, nodeById.get(menu.id)!)}>{text}</button>)}
         </div>}
-        {dialog?.kind === 'edit' && <EditEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)} onSaved={name => afterWrite(`Saved ${name}.`)} />}
+        {dialog?.kind === 'edit' && <EditEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)} onSaved={(name, durable) => afterWrite(`Saved ${name}.` + (durable ? '' : notKept))} />}
         {dialog?.kind === 'delete' && <DeleteEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)}
-          onDeleted={(name, n, graphDeleted, kept) => { setSelectedId(id => (id === 'm:' + name ? null : id)); setFocusId(id => (id === 'm:' + name ? null : id));
-            afterWrite(deletedNote(name, n, graphDeleted, kept)); }} />}
+          onDeleted={(name, n, graphDeleted, durable, kept) => { setSelectedId(id => (id === 'm:' + name ? null : id)); setFocusId(id => (id === 'm:' + name ? null : id));
+            afterWrite(deletedNote(name, n, graphDeleted, kept) + (durable ? '' : notKept)); }} />}
       </>}
     </div>
 

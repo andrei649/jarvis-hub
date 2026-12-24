@@ -624,6 +624,11 @@ class Neo4jGraph(KnowledgeGraph):
         return len(results) > 0
 
 
+def keeps_its_own_data(graph) -> bool:
+    """Whether *graph* stores its entities outside this process (they survive a restart)."""
+    return isinstance(graph, Neo4jGraph)
+
+
 def create_graph(backend: str = None) -> KnowledgeGraph:
     """Factory: create a KnowledgeGraph from env or explicit backend."""
     backend = backend or os.getenv("KNOWLEDGE_GRAPH_BACKEND", "memory")

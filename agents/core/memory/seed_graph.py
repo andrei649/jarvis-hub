@@ -49,9 +49,16 @@ SEED_FACTS = [
 ]
 
 
-def seed_graph(graph) -> int:
+def starter_names() -> frozenset[str]:
+    """The entities the seed creates."""
+    return frozenset(fact[1] for fact in SEED_FACTS if fact[0] == "add_entity")
+
+
+def seed_graph(graph, skip: frozenset[str] = frozenset()) -> int:
     """Populate graph with known facts. Returns count of items seeded.
 
+    *skip* names the starter entities the owner deleted (``graph_edits``): neither they
+    nor the relations that touch them are created.
     Returns 0 without touching the graph when `NERVA_PUBLIC_PROFILE` is on, or while
     the owner approves memory writes (`hold_seed`).
     """
@@ -72,6 +79,8 @@ def seed_graph(graph) -> int:
     count = 0
     for fact in SEED_FACTS:
         action = fact[0]
+        if skip.intersection((fact[1],) if action == "add_entity" else (fact[1], fact[3])):
+            continue
         try:
             if action == "add_entity":
                 _, name, entity_type, props = fact
@@ -109,11 +118,18 @@ def hold_seed(orch) -> int:
                (proposals.STATUS_EXPIRED, proposals.STATUS_FAILED) for rec in store.list()):
             return 0
         graph = orch.memory.graph
-        if held_writes.graph_entity(graph, SEED_FACTS[0][1]) is not None:
+        # H206: an entity the owner edited is put back at every start, so it does not tell
+        # that the graph was seeded; one they deleted is not asked about again.
+        edits = getattr(orch.memory, "graph_edits", None)
+        edited, deleted = (edits.edited, edits.deleted) if edits is not None else (frozenset(), frozenset())
+        first = SEED_FACTS[0][1]
+        if first not in edited and held_writes.graph_entity(graph, first) is not None:
             return 0
         known = store.pending_texts() | store.rejected_texts()
         rows = []
         for action, *fact in SEED_FACTS:
+            if deleted.intersection((fact[0], fact[2]) if action == "add_relation" else (fact[0],)):
+                continue
             if action == "add_relation":
                 op = {"kind": "relation", "source": fact[0], "relation": fact[1], "target": fact[2]}
             elif held_writes.graph_entity(graph, fact[0]) is None:

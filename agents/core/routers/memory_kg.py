@@ -869,7 +869,12 @@ async def kg_write(orch, payload: dict, fields: dict, *, by: str) -> tuple[int, 
                 # An edit replaces the entity's properties: a fact edited out must not
                 # come back from a cached recall result (H428).
                 _recall_forget(orch)
-        return 200, {"ok": bool(ok), "entity": await _kg_call(g.get_entity, name)}
+        entity, edits = await _kg_call(g.get_entity, name), _graph_edits(orch)
+        kept = {}
+        if ok and entity is not None and edits is not None:
+            kept["durable"] = await _kg_call(edits.record_edit, name, entity.get("type") or payload["type"],
+                                             entity.get("properties") or {})
+        return 200, {"ok": bool(ok), "entity": entity, **kept}
     if op == "delete_entity":
         return await _kg_remove_entity(orch, g, payload["name"], by)
     if op == "add_relation":
@@ -911,6 +916,17 @@ async def kg_write(orch, payload: dict, fields: dict, *, by: str) -> tuple[int, 
     updater = orch.kg_updater
     count = await _kg_call(updater.ingest, fields["content"], source="pasted")
     return 200, {"ok": True, "added": count, "triples": updater.last_added, "held": updater.last_held}
+
+
+def _graph_edits(orch):
+    """The owner's own changes to the map, which a restart brings back (H206), or None."""
+    return getattr(getattr(orch, "memory", None), "graph_edits", None)
+
+
+async def _deletion_kept(orch, name: str) -> dict:
+    """``{"durable": …}``: whether *name* stays deleted after a restart."""
+    edits = _graph_edits(orch)
+    return {} if edits is None else {"durable": await _kg_call(edits.record_delete, name)}
 
 
 def _lookup(g, name: str):
@@ -972,7 +988,7 @@ async def _kg_remove_entity(orch, g, name: str, by: str) -> tuple[int, dict]:
                           "facts_kept": kept}) if kept else (404, {"error": "not found"})
         await _redraw(orch, ended, draw=False)
         return 200, {"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": len(ended),
-                     "facts_kept": kept}
+                     "facts_kept": kept, **await _deletion_kept(orch, name)}
     # H206: the timeline must stop asserting what was just deleted. The facts
     # naming the entity are closed (history before now is kept) in this same, already
     # authorised handler. Per-turn ingestion may still re-create the entity later.
@@ -981,7 +997,7 @@ async def _kg_remove_entity(orch, g, name: str, by: str) -> tuple[int, dict]:
     # H447: the map may hold it under another spelling too, or the name it was merged into.
     await _redraw(orch, ended, draw=False)
     return 200, {"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": len(ended),
-                 "facts_kept": kept}
+                 "facts_kept": kept, **await _deletion_kept(orch, name)}
 
 
 @router.post("/api/kg/relations", dependencies=[Depends(user_guard)])
@@ -1389,6 +1405,8 @@ async def kg_merge_entities(body: EntityMergeBody, req: Request):
     if on_map:
         try:
             drawn = await _kg_call(g.merge_entity, name, result["into"])
+            if drawn and (edits := _graph_edits(orch)) is not None:
+                drawn = await _kg_call(edits.record_merge, name)
         except Exception:
             logger.warning("the live map did not take an entity merge", exc_info=True)
             drawn = False

@@ -172,6 +172,8 @@ PURGE_MEMORY_FILES: tuple[str, ...] = (
     "cognition/user_core.json.sha256",
     "cognition/user_core.json.added",
     "cognition/living_tiers.json",
+    # H206: the entities the owner edited on the memory map, with their properties.
+    "cognition/graph_edits.json",
     "house/private_graph.enc",
     "house/private_graph.cipher.salt",
 )
@@ -742,6 +744,15 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                 cleared.append("memory_proposals")
         except Exception as exc:
             _note_failure("memory_proposals", exc)
+    # H206: the owner's map edits, in memory only as above: the live copy would otherwise
+    # write the forgotten entities back with the next edit.
+    edits = getattr(getattr(orch, "memory", None), "graph_edits", None)
+    if edits is not None and hasattr(edits, "clear_memory"):
+        try:
+            edits.clear_memory()
+            cleared.append("graph_edits")
+        except Exception as exc:
+            _note_failure("graph_edits", exc)
     # H403: the review summaries waiting for the owner's next reply can preview the facts
     # a review wrote or held. The live pool is emptied and saved at once, not left to the
     # sweep: they are derived lines with nothing to recover from the pre-forget archive,
