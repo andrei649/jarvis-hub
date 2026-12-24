@@ -1407,7 +1407,7 @@ hub's data folder is not opened. So it does not know the hub's settings or `.env
 port has to be named. The answer for each contract is `passed` with what answered and `local`,
 `not exercised on this host` with what is missing, or `FAILED` with the reason.
 The exit code is 0 when everything asked for passed, 1 when something failed and 2 when something was
-not exercised or nothing was run.
+not exercised, nothing was run, or the record could not be written where you asked.
 **What a pass does not do:** it promotes nothing in the readiness registry. It is a record of one run.
 **Cost:** one short model call, and one browser start.
 

@@ -453,12 +453,51 @@ def test_the_command_refuses_to_write_into_the_daily_hub(daily_hub, capsys):
     assert daily_hub[1] == set()
 
 
-def test_the_command_names_a_record_folder_that_is_not_there_before_it_asks_anything(daily_hub, tmp_path, capsys):
+@pytest.mark.parametrize("flag, where", [
+    ("--json-out", "missing/run.json"),     # a folder that is not there
+    ("--json-out", "."),                    # a folder where a file is meant
+    ("--store-root", "taken"),              # a file where a folder is meant
+])
+def test_a_record_that_cannot_be_kept_there_is_refused_before_anything_is_asked(
+        daily_hub, tmp_path, capsys, flag, where):
+    (tmp_path / "taken").write_text("the owner's file", encoding="utf-8")
+    with fake_local_model() as server:
+        code = main(["--local-live", "model", "--lm-studio-url", server.url, flag, str(tmp_path / where)])
+    said = capsys.readouterr().out
+    assert code == 2 and f"nothing was run: {flag}" in said and server.requests == []
+    assert (tmp_path / "taken").read_text(encoding="utf-8") == "the owner's file"
+
+
+def test_a_record_that_cannot_be_saved_after_the_run_still_leaves_the_result_on_screen(
+        daily_hub, tmp_path, capsys):
+    (tmp_path / "runs.jsonl").mkdir()       # the folder is fine, the file in it cannot be written
     with fake_local_model() as server:
         code = main(["--local-live", "model", "--lm-studio-url", server.url,
-                     "--json-out", str(tmp_path / "missing" / "run.json")])
+                     "--ollama-url", closed_local_url(), "--store-root", str(tmp_path)])
     said = capsys.readouterr().out
-    assert code == 2 and "nothing was run: --json-out" in said and server.requests == []
+    assert "local-model-live: passed" in said and "--store-root was not written" in said
+    assert code == 2
+
+
+def test_a_record_may_go_to_a_file_that_is_there_although_its_folder_takes_no_new_one(
+        daily_hub, monkeypatch, capsys):
+    monkeypatch.setenv("JARVIS_REALITY_HARNESS", "0")       # what is asked for is not the point here
+    assert main(["--local-live", "--json-out", os.devnull]) == 2
+    said = capsys.readouterr().out
+    assert "nothing was run" not in said and "skipped" in said
+
+
+@pytest.mark.parametrize("windows, address, path", [
+    (True, "file:///C:/Users/a%20b/settings.db?mode=ro", "C:/Users/a b/settings.db"),
+    (True, "file:C:/hub/settings.db", "C:/hub/settings.db"),
+    (False, "file:///hub/settings.db?mode=ro", "/hub/settings.db"),
+    (False, "file://localhost/hub/settings.db#part", "/hub/settings.db"),
+])
+def test_the_file_behind_an_sqlite_address_is_known_on_either_system(monkeypatch, windows, address, path):
+    from agents.core.observability import local_live_reality
+
+    monkeypatch.setattr(local_live_reality, "_WINDOWS", windows)
+    assert local_live_reality._sqlite_file(address) == path
 
 
 def test_the_isolated_child_cannot_open_the_daily_hub_or_leave_this_machine(tmp_path):
@@ -467,6 +506,12 @@ def test_the_isolated_child_cannot_open_the_daily_hub_or_leave_this_machine(tmp_
     daily, scratch = tmp_path / "daily", tmp_path / "daily" / "scratch"
     scratch.mkdir(parents=True)
     (daily / "settings.db").write_text("x", encoding="utf-8")
+    linked = [str(tmp_path / "linked"), str(scratch / "linked")]     # also inside the case's own folder
+    try:
+        for name in linked:
+            os.symlink(daily, name, target_is_directory=True)
+    except OSError:
+        linked = []                     # Windows without the right to make links
     probe = f"""
 import os, socket, sqlite3
 from agents.core.observability.local_live_reality import Isolation
@@ -484,13 +529,12 @@ assert guard.opened == 0
 assert refused(lambda: open(db)) and refused(lambda: sqlite3.connect(db))
 assert refused(lambda: sqlite3.connect("file:" + db + "?mode=ro", uri=True))
 assert refused(lambda: os.listdir({str(daily)!r})) and guard.opened == 4
-linked = {str(tmp_path / "linked")!r}
-try:
-    os.symlink({str(daily)!r}, linked)
-except OSError:
-    pass                                # Windows without the right to make links
-else:                                   # a file reached through a linked folder
-    assert refused(lambda: open(os.path.join(linked, "settings.db")))
+address = {(daily / "settings.db").as_uri()!r}      # as the hub's own code opens a database
+assert refused(lambda: sqlite3.connect(address + "?mode=ro", uri=True))
+assert refused(lambda: sqlite3.connect(address.replace("file://", "file://localhost"), uri=True))
+assert refused(lambda: os.link(db, os.path.join({str(scratch)!r}, "second-name")))
+for linked in {linked!r}:               # a file reached through a linked folder
+    assert refused(lambda: open(os.path.join(linked, "settings.db"))), linked
 assert refused(lambda: socket.create_connection(("192.0.2.7", 80), 0.1))
 assert refused(lambda: socket.getaddrinfo("models.example.com", 80))
 """

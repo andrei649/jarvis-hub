@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 - fixed argv, no shell, only this file's own child
 import sys
 import tempfile
 from collections.abc import Iterable, Mapping
@@ -79,6 +79,20 @@ def _spellings(path) -> set[str]:
     return {os.path.normcase(raw), os.path.normcase(os.path.realpath(raw))}
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _sqlite_file(address: str) -> str:
+    """The file an sqlite ``file:`` address names; the hub's code opens many databases by one."""
+    from urllib.parse import unquote
+
+    path = address.removeprefix("file:").split("#", 1)[0].split("?", 1)[0]
+    if path.startswith("//"):              # the machine's name, which is empty or localhost
+        path = "/" + path[2:].partition("/")[2]
+    path = unquote(path)
+    return path[1:] if _WINDOWS and path[:1] == "/" and path[2:3] == ":" else path
+
+
 def inside(path, roots: Iterable) -> bool:
     """Whether *path* is one of *roots* or lies under one."""
     bases = {base for root in roots for base in _spellings(root)}
@@ -99,7 +113,8 @@ class Isolation:
     """
 
     _FILES = frozenset({"open", "sqlite3.connect", "os.listdir", "os.scandir", "os.mkdir",
-                        "os.remove", "os.rename", "os.rmdir", "os.truncate"})
+                        "os.remove", "os.rename", "os.rmdir", "os.truncate", "os.link",
+                        "os.symlink", "os.chmod"})
 
     def __init__(self, protected: Iterable, allowed: Iterable) -> None:
         self._protected = {name for path in protected for name in _spellings(path)}
@@ -125,18 +140,13 @@ class Isolation:
         if not isinstance(value, (str, bytes, os.PathLike)):
             return False
         text = os.fsdecode(value)
-        if text.startswith("file:"):       # an sqlite address
-            from urllib.parse import unquote
-
-            text = unquote(text[5:].split("?", 1)[0])
-        # This runs at every open, so inside an allowed folder only a path that is itself a
-        # link is followed; anywhere else a folder on the way may be one too.
-        path = os.path.normcase(os.path.abspath(text))
-        blocked = _depth(path, self._protected)
-        if not blocked and (not _depth(path, self._allowed) or os.path.islink(path)):
-            path = os.path.normcase(os.path.realpath(path))
+        # As written and with every link followed: a folder on the way may be a link, inside an
+        # allowed folder too.
+        for path in _spellings(_sqlite_file(text) if text.startswith("file:") else text):
             blocked = _depth(path, self._protected)
-        return bool(blocked) and blocked >= _depth(path, self._allowed)
+            if blocked and blocked >= _depth(path, self._allowed):
+                return True
+        return False
 
 
 def _loopback(host) -> bool:
@@ -190,7 +200,7 @@ def _run_child(case: str, seconds: float, extra: Mapping[str, str], model: str =
         question.write_text(json.dumps({"case": case, "seconds": seconds, "protected": protected,
                                         "model": model}), encoding="utf-8")
         try:
-            done = subprocess.run(  # noqa: S603 - this interpreter, a fixed module, no shell
+            done = subprocess.run(  # noqa: S603  # nosec B603 - this interpreter, a fixed module, no shell
                 [sys.executable, "-m", "agents.core.observability.local_live_reality", str(home)],
                 cwd=app_root(), env=_child_environment(home, extra), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=seconds + _GRACE_SECONDS,

@@ -26,7 +26,8 @@ runs only the two local live contracts (``local_live_reality``): the model serve
 machine and the installed Chrome. It does not open the hub's data folder, so it does not
 know what the hub's settings or ``.env`` say: name a server on another port, or one of
 several models, on the command line. Exit code 0 means every contract that was asked for
-held, 1 that one failed, 2 that one was not exercised here or that nothing was run.
+held, 1 that one failed, 2 that one was not exercised here, that nothing was run or that the
+record could not be written where it was asked for.
 """
 
 from __future__ import annotations
@@ -224,7 +225,7 @@ async def _run_and_record(args) -> dict:
     )
 
 
-async def _run_local_live(args, store_root: Path) -> dict:
+async def _run_local_live(args, ledger: RealityEvidenceLedger) -> dict:
     from agents.core.observability.local_live_reality import (
         CHROME_CASE,
         MODEL_CASE,
@@ -239,9 +240,46 @@ async def _run_local_live(args, store_root: Path) -> dict:
              if case.name in wanted]
     started = _now_iso()
     run = await run_reality(cases, promote=False)
-    return RealityEvidenceLedger(store_root).record_run(
+    return ledger.record_run(
         run, cases, revision=args.revision, runner_id=args.runner_id, lane=args.lane,
         started_at=started, live_enabled=reality_enabled())
+
+
+def _record_refusal(args) -> str:
+    """Why the record cannot be kept where the owner asked; "" when it can. Known before the
+    run, which may take minutes."""
+    if args.json_out and Path(args.json_out).is_dir():
+        return "--json-out names a folder; give a file name in it"
+    if args.json_out and not Path(args.json_out).absolute().parent.is_dir():
+        return "--json-out names a folder that does not exist"
+    replaced = args.json_out and os.access(args.json_out, os.W_OK)     # a file that is there already
+    for flag, folder in (("--store-root", args.store_root and Path(args.store_root)),
+                         ("--json-out", args.json_out and Path(args.json_out).absolute().parent)):
+        if folder and not (flag == "--json-out" and replaced):
+            try:
+                if flag == "--store-root":
+                    folder.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=folder):
+                    pass
+            except OSError as exc:
+                return f"{flag}: this folder cannot be written to ({exc.strerror or exc})"
+    return ""
+
+
+def _keep_record(args, record: dict) -> list[str]:
+    """Write *record* where the owner asked. Returns what could not be written."""
+    refused = []
+    for flag, target in (("--store-root", args.store_root), ("--json-out", args.json_out)):
+        if not target:
+            continue
+        try:
+            if flag == "--store-root":
+                RealityEvidenceLedger(Path(target))._append(record)
+            else:
+                Path(target).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            refused.append(f"{flag} was not written: {getattr(exc, 'strerror', None) or exc}")
+    return refused
 
 
 def _local_live_main(args) -> int:
@@ -259,8 +297,9 @@ def _local_live_main(args) -> int:
             print(f"nothing was run: {flag} is in the hub's data folder, which this command leaves "
                   "alone. Give a folder outside it.")
             return 2
-    if args.json_out and not Path(args.json_out).absolute().parent.is_dir():
-        print("nothing was run: --json-out names a folder that does not exist")
+    refused = _record_refusal(args)
+    if refused:
+        print(f"nothing was run: {refused}")
         return 2
     name = "JARVIS_REALITY_HARNESS"
     asked = not os.environ.get(name, "").strip()
@@ -268,12 +307,10 @@ def _local_live_main(args) -> int:
         os.environ[name] = "1"
     try:
         with tempfile.TemporaryDirectory(prefix="nerva-reality-run-", ignore_cleanup_errors=True) as unkept:
-            record = asyncio.run(_run_local_live(args, Path(args.store_root or unkept)))
+            record = asyncio.run(_run_local_live(args, RealityEvidenceLedger(Path(unkept))))
     finally:
         if asked:
             os.environ.pop(name, None)
-    if args.json_out:
-        Path(args.json_out).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     codes = set()
     for row in record["cases"]:
         if row["skipped"]:
@@ -286,6 +323,9 @@ def _local_live_main(args) -> int:
             said, code = f"FAILED: {row['detail']}", 1
         codes.add(code)
         print(f"{row['name']}: {said}")
+    for problem in _keep_record(args, record):      # after the result, which is not lost with it
+        print(problem)
+        codes.add(2)
     return 1 if 1 in codes else max(codes)
 
 
