@@ -418,21 +418,29 @@ class LspClient:
 
         typescript-language-server names no version, publishes one file's answer in up to three
         parts that can lie seconds apart, and publishes nothing when a clean file stays clean, so
-        neither a push nor a silence says that the check is over. It does check its open files one
-        after another, the newest last: a fresh document with an unknown name of its own is
-        reported once everything before it is.
+        neither a push nor a silence says that the check is over. It checks its open files one
+        after another, first those that changed, in the order they changed, then all the others:
+        a small document changed right after the file is reported once that file's check is over.
         """
         if self.end_mark is None or self._end_lock is None:
             return 0
         uri = path_to_uri(self.end_mark)
         async with self._end_lock:
-            if self._end_sent:
-                # Closed and opened again, not changed: that is what puts it last.
-                await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            waiting = self._end_seen < self._end_sent
             self._end_sent += 1
+            text = _END_TEXT.format(n=self._end_sent)
+            if self._end_sent > 1 and not waiting:
+                await self.notify("textDocument/didChange", {
+                    "textDocument": {"uri": uri, "version": self._end_sent},
+                    "contentChanges": [{"text": text}]})
+                return self._end_sent
+            if waiting:
+                # A check that was not over starts again, and its file would now come after the
+                # changed ones. Closing a document queues every open file; opened again, the mark
+                # is the last. Not done each time: the answer then waits for all the open files.
+                await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
             await self.notify("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "typescript", "version": self._end_sent,
-                "text": _END_TEXT.format(n=self._end_sent)}})
+                "uri": uri, "languageId": "typescript", "version": self._end_sent, "text": text}})
             return self._end_sent
 
     async def _on_end_mark(self, diagnostics: object) -> None:

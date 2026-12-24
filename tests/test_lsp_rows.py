@@ -167,7 +167,12 @@ while True:
         params = {"uri": uri, "diagnostics": diags}
         if "NOVERSION" not in text:
             params["version"] = version
+        docs[uri] = params
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
+    elif method == "textDocument/didClose":   # typescript-language-server then checks every open file again
+        docs.pop(msg["params"]["textDocument"]["uri"], None)
+        for params in docs.values():
+            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
     elif "id" in msg:
         send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
 '''
@@ -450,14 +455,19 @@ def test_an_unversioned_push_counts_once_it_settles(tmp_path, no_bwrap):
     assert report["status"] == "ok" and report["new"][0]["message"] == '"q" is not defined'
 
 
-def test_typescript_answers_in_parts_and_a_clean_file_staying_clean_are_read_to_the_end(tmp_path, no_bwrap):
-    """The first part of an answer is not "no new errors", and no answer at all is not a timeout."""
-    root = _workspace(tmp_path)
-    manager = _manager(tmp_path, timeout=3.0)
+def _typescript(tmp_path: Path, **kw) -> LspManager:
+    manager = _manager(tmp_path, **kw)
     _install_fake(tmp_path / "tools", "typescript-language-server")
     bundled = tmp_path / "tools" / "npm" / "node_modules" / "typescript" / "lib" / "tsserver.js"
     bundled.parent.mkdir(parents=True)
     bundled.write_text("", encoding="utf-8")
+    return manager
+
+
+def test_typescript_answers_in_parts_and_a_clean_file_staying_clean_are_read_to_the_end(tmp_path, no_bwrap):
+    """The first part of an answer is not "no new errors", and no answer at all is not a timeout."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path, timeout=3.0)
     tools = _file_tools(root, tmp_path)
     target = root / "a.ts"
     target.write_text("ok; // PHASES\n", encoding="utf-8")
@@ -478,6 +488,52 @@ def test_typescript_answers_in_parts_and_a_clean_file_staying_clean_are_read_to_
     # The mark the server checks last is Nerva's own: in the private state, never in the workspace.
     assert client.end_mark.is_relative_to((tmp_path / "tools" / "state").resolve()) and not client.end_mark.exists()
     assert [p.name for p in root.iterdir() if p.name != ".git"] == ["a.ts"]
+
+
+def test_a_typescript_write_does_not_wait_for_the_files_written_before_it(tmp_path, no_bwrap):
+    """The server keeps every written file open: waiting for all of them made each write slower than the last."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path)
+    tools = _file_tools(root, tmp_path)
+
+    async def run():
+        pushes = []
+        for n in range(4):
+            before = sum(c.publishes for c in manager.clients.values())
+            result = await tools.write_file({"path": str(root / f"f{n}.ts"), "content": f"ERR(x{n})\n"}, approved=True)
+            assert result["lsp_diagnostics"]["new_count"] == 1
+            pushes.append(sum(c.publishes for c in manager.clients.values()) - before)
+        await manager.shutdown()
+        return pushes
+
+    pushes = asyncio.run(run())
+    assert len(set(pushes)) == 1, pushes
+
+
+def test_overlapping_typescript_checks_are_all_queued_again_before_the_mark(tmp_path, no_bwrap):
+    """A change cuts off the check that is running; without queueing it again its file would pass unread."""
+    root = _workspace(tmp_path)
+    manager = _typescript(tmp_path)
+
+    async def run():
+        client = await manager.client("typescript", root)
+        sent, notify = [], client.notify
+
+        async def seen(method, params):
+            if params["textDocument"]["uri"].endswith("nerva-end-of-check.ts"):
+                sent.append(method.removeprefix("textDocument/"))
+            await notify(method, params)
+
+        client.notify = seen
+        first = await client.sync(root / "a.ts", "ERR(a)\n", "typescript")
+        second = await client.sync(root / "b.ts", "ERR(b)\n", "typescript")
+        found = [len(await client.wait_diagnostics(*check)) for check in (first, second)]
+        await client.wait_diagnostics(*await client.sync(root / "a.ts", "ok\n", "typescript"))
+        await manager.shutdown()
+        return sent, found
+
+    sent, found = asyncio.run(run())
+    assert sent == ["didOpen", "didClose", "didOpen", "didChange"] and found == [1, 1]
 
 
 def test_an_oversized_frame_is_refused_and_the_server_cut_off(tmp_path, no_bwrap):
