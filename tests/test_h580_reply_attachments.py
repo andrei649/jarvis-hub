@@ -318,6 +318,32 @@ def test_a_reopened_chat_has_its_files_until_it_is_deleted(hub):
     assert not (hub.root / "reply-attachments" / first["attachments"][0]["id"]).exists()
 
 
+def test_a_reply_with_a_masked_key_in_it_keeps_its_file_in_a_reopened_chat(hub):
+    """The conversation holds the reply without the key; the file is found by those words."""
+    hub.client.portal.call(hub.orch.new_session, "h580-masked")
+    key = "sk-" + "ant-api03-" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH1234"
+    answer, _ = said(hub, f"The key {key} is old.\nMEDIA: outputs/report.pdf")
+    row = hub.client.get(f"/sessions/{answer['session_id']}/view", headers=ADMIN).json()["turns"][-1]
+    assert key not in row["content"] and row["content"].startswith("The key ")
+    assert (row.get("attachments"), row.get("attachment_notes")) == (answer["attachments"], None)
+
+
+def test_the_copies_are_records_to_the_skill_scan_and_to_a_profile_export(tmp_path, monkeypatch):
+    """A kept film or report is no text for a model: it neither stops a skill consolidation nor
+    counts as a mention of a skill, and an export names it for what it is."""
+    from agents.core import profile_bundle_files
+    from agents.core.skills import stored_text
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    big = media_delivery.DeliverableFile("film.mp4", b"x" * (stored_text.MAX_TREE_FILE_BYTES + 1), "video/mp4", "0" * 64)
+    note = media_delivery.DeliverableFile("note.txt", b"the weekly-report skill", "text/plain", "0" * 64)
+    reply_attachments.Store(tmp_path).keep("session:a", "r", [("outputs/film.mp4", big), ("outputs/note.txt", note)], ["n"])
+    texts, unread = stored_text.read(None)
+    assert not [row for row in texts + unread if "reply-attachments" in str(row.get("name"))]
+    assert {"reply-attachments", "reply-attachments.db"} <= set(
+        profile_bundle_files._RUN_TIME["its conversations and memory"])
+
+
 def test_a_copy_goes_when_its_time_or_the_room_is_up_and_a_changed_one_is_not_handed_over(hub, tmp_path, monkeypatch):
     store, item = reply_attachments.Store(tmp_path), _item()
     day = 86_400.0

@@ -101,7 +101,8 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
 ### In the browser and the terminal
 
 The answer to your own question carries files the same way, under the same folders, checks and limit
-of four. The line is taken out of the answer, also while it is being written.
+of four. The line is taken out of the answer, also while it is being written. A `/btw` side question
+carries no files.
 
 - In the console's chat the files stand under the answer. A picture is shown, a sound or a video opens
   with its player when you click **Show**, and every file has **Save**. Other types, a web page or a drawing in SVG

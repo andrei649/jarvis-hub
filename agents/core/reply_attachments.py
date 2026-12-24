@@ -269,7 +269,10 @@ class Store:
 
 
 def _digest(reply: str) -> str:
-    return hashlib.sha256(reply.strip().encode("utf-8", "replace")).hexdigest()
+    """Of *reply* as the conversation stores it, without its keys (H495), so both sides match."""
+    from .security.store_scrub import scrub_stored_text
+
+    return hashlib.sha256(scrub_stored_text(reply).strip().encode("utf-8", "replace")).hexdigest()
 
 
 def _reply(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:

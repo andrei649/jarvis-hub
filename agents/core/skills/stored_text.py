@@ -457,7 +457,7 @@ RECORDS: dict[str, tuple[str, ...]] = {
         "archive", "plans", "workspace", "worktrees", "code_sessions", "file_tools", "oracle", "kanban/kanban/workspaces",
         "kanban/kanban/attachments", "kanban/kanban/boards/*/workspaces", "kanban/kanban/boards/*/attachments"),
     "the output of earlier runs": (
-        "outputs", "media", "audio", "canvas.json", "reports", "research_reports", "code_review", "support_reports",
+        "outputs", "reply-attachments", "reply-attachments.db", "media", "audio", "canvas.json", "reports", "research_reports", "code_review", "support_reports",
         "trajectories", "checkpoints", "subagents", "arena.json", "run_history.json", "autonomy/tech_scout.json",
         "kanban/kanban/logs", "kanban/kanban/boards/*/logs", "diagnostics.md"),
     "logs, counters and ledgers": (
