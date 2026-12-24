@@ -896,10 +896,12 @@ def set_value(target: Target, value: Any, *, environ: Mapping[str, str], audit: 
     started with (:func:`live_environ` in the hub, the terminal's own environment there);
     *live* is this process being that hub. Raises :class:`Refused` or the managed layer's
     ``ManagedRefused``; on either, nothing was changed."""
-    from . import channel_config
+    from . import channel_config, secret_refs
     from . import env_provenance as ep
 
     _judge(target)
+    if why := secret_refs.problem(target.name, value, ask=False):      # H272
+        raise _invalid(target.shown, why)
     given = {"acknowledge_training": acknowledge_training is True, "confirm_expensive": confirm_expensive is True}
     if target.lane == ENV_FILE:
         text = normalise(target.env, value)

@@ -39,7 +39,7 @@ import re
 import stat
 from pathlib import Path
 
-from .env_config import env_str
+from .env_config import env_str, process_env
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +138,7 @@ def _known_secret_values() -> list[str]:
     """Values the process holds as secrets: environment variables named like one, and
     the encrypted settings. Masked wherever they appear, whatever their shape."""
     values = set()
-    for name, value in os.environ.items():
+    for name, value in process_env.items():       # H272: the value a stored reference stands for
         lowered, value = name.lower(), value.strip()
         if (any(hint in lowered for hint in _ENV_HINTS) and len(value) >= 6
                 and value.lower() not in ("true", "false", "enabled", "disabled")):

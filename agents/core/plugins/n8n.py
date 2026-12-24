@@ -12,7 +12,9 @@ import logging
 import os
 from typing import Any
 
+from ..env_config import env_str
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.n8n")
 
@@ -27,9 +29,12 @@ import httpx
 class N8NPlugin:
     """Async client for the n8n public REST API v1."""
 
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    api_key = Configured(env="N8N_API_KEY")
+
     def __init__(self, base_url: str = "", api_key: str = ""):
         self.base_url = (base_url or os.getenv("N8N_BASE_URL", "")).rstrip("/")
-        self.api_key = api_key or os.getenv("N8N_API_KEY", "")
+        self.api_key = api_key or env_str("N8N_API_KEY")
         self._client = PluginHTTPClient.for_plugin("n8n")
         # SEC-5b: n8n's host is config-driven; allow it through the egress gate.
         if self.base_url:

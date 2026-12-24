@@ -13,6 +13,7 @@ from typing import Optional
 
 from ..connector_failures import OTHER, ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from .oauth import (
     NotAuthenticated,
     ask_google,
@@ -32,6 +33,9 @@ logger = logging.getLogger("jarvis.plugins.gmail")
 
 
 class GmailPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    access_token = Configured(env="GMAIL_ACCESS_TOKEN")
+
     def __init__(self, access_token: str = ""):
         self.access_token = access_token
         self.api_base = "https://gmail.googleapis.com/gmail/v1/users/me"

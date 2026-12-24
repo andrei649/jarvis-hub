@@ -20,7 +20,9 @@ import os
 from typing import Any
 
 from ..connector_failures import connector_io, describe, log_failure
+from ..env_config import env_str
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.postiz")
 
@@ -32,9 +34,12 @@ _NOT_CONFIGURED = (
 class PostizPlugin:
     """Async client for the Postiz public API (v1)."""
 
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    api_key = Configured(env="POSTIZ_API_KEY")
+
     def __init__(self, base_url: str = "", api_key: str = "", client=None):
         self.base_url = (base_url or os.getenv("POSTIZ_URL", "")).rstrip("/")
-        self.api_key = api_key or os.getenv("POSTIZ_API_KEY", "")
+        self.api_key = api_key or env_str("POSTIZ_API_KEY")
         # Injectable network client (the host seam) — offline tests pass a fake.
         self._client = client or PluginHTTPClient.for_plugin("postiz")
         # SEC-5b: the Postiz host is config-driven; allow it through the egress gate.

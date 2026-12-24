@@ -12,6 +12,7 @@ from typing import Optional
 
 from ..connector_failures import ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from .oauth import (
     NotAuthenticated,
     ask_google,
@@ -31,6 +32,9 @@ logger = logging.getLogger("jarvis.plugins.google_calendar")
 
 
 class GoogleCalendarPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    access_token = Configured(env="GOOGLE_CALENDAR_TOKEN")
+
     def __init__(self, access_token: str = "", calendar_id: str = "primary"):
         self.access_token = access_token
         self.calendar_id = calendar_id

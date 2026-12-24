@@ -16,8 +16,10 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from typing import Any
 
+from agents.core import secret_refs
 from agents.core import settings_interpolation as _interp
 from agents.core.config_read_errors import report_unreadable
+from agents.core.env_config import names_secret
 from agents.core.llm import provider_routing as _routing
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
 from agents.core.llm.model_config import (
@@ -1172,6 +1174,10 @@ def _with_env_refs(category: str, row: dict) -> dict:
     refs = _env_refs(category, row["key"], row["value"])
     if refs:
         row["env_refs"] = refs
+    if names_secret(row["value"]) and _credential_setting(category, row["key"]):
+        # H272: the stored secrets it names, and whether the store has each now
+        row["secret_refs"] = [{"name": name, "set": secret_refs.value_of(name) is not None}
+                              for name in secret_refs.names(row["value"])]
     return row
 
 
@@ -1725,10 +1731,23 @@ def _interpolated(cat: str, key: str, value: Any) -> Any:
     not name (:func:`_refuser`). The expanded value must pass the same checks a write of
     it would; one that does not stays as written (a reference must not carry a value past
     the check its setting has), and outside a credential setting it must not look like a
-    credential the stored text did not already hold (``http://${U}:${P}@host``)."""
-    if is_literal(cat, key) or not _interp.has_refs(value):
+    credential the stored text did not already hold (``http://${U}:${P}@host``).
+
+    H272 — a credential setting may also name a stored secret, ``{{secret:NAME}}``: it reads
+    as that secret's value now, and as blank when it has none, never as the text."""
+    if is_literal(cat, key):
         return value
-    expanded = _interp.expand(value, setting=f"{cat}.{key}", refuse=_refuser(cat, key))
+    stored_secret = names_secret(value) and _credential_setting(cat, key)
+    if not stored_secret and not _interp.has_refs(value):
+        return value
+    refuse = _refuser(cat, key)
+    if stored_secret:
+        expanded = secret_refs.resolve_setting(
+            f"{cat}.{key}", value, lambda text: _interp.expand(text, setting=f"{cat}.{key}", refuse=refuse))
+        if not expanded:
+            return ""
+    else:
+        expanded = _interp.expand(value, setting=f"{cat}.{key}", refuse=refuse)
     if expanded == value:
         return value
     if (not _credential_setting(cat, key) and _looks_like_credential(expanded)
@@ -1746,8 +1765,9 @@ def _interpolated(cat: str, key: str, value: Any) -> Any:
     if problems:
         # The problem text may quote the value; only the name is logged.
         logger.warning("setting %s.%s: what its environment reference expands to is not a value "
-                       "it accepts; kept as written", _logsafe(cat), _logsafe(key))
-        return value
+                       "it accepts; %s", _logsafe(cat), _logsafe(key),
+                       "read as not set" if stored_secret else "kept as written")
+        return "" if stored_secret else value
     return expanded
 
 
@@ -1758,9 +1778,36 @@ def _env_refs(cat: str, key: str, value: Any) -> list[dict[str, Any]]:
     return [] if is_literal(cat, key) else _interp.references(value, refuse=_refuser(cat, key))
 
 
+def names_reference(cat: str, key: str) -> bool:
+    """H272 — whether the setting is stored as a reference (``${NAME}``, ``{{secret:NAME}}``),
+    so that what it stands for may change without a write. Never raises."""
+    try:
+        found, value = read_raw_setting(cat, key)
+    except SettingsUnreadable:
+        return False
+    return found and (names_secret(value) or _interp.has_refs(value))
+
+
+def _stored_secret_problem(cat: str, key: str, value: Any) -> str | None:
+    """H272 — why a value being written may not name a stored secret as it does."""
+    if not any(names_secret(text) for text in _strings(value)):
+        return None
+    if (cat, key) == ("mcp", "servers"):
+        return (f"{key}: a server does not read {{{{secret:NAME}}}}: give it the key in its own form on the MCP "
+                "screen, which stores it for that server only")
+    if is_literal(cat, key):
+        return None                             # its own rule judges the text
+    if not _credential_setting(cat, key):
+        return f"{key}: names a stored secret, which only a credential setting may name"
+    why = secret_refs.malformed(value)
+    return f"{key}: {why}" if why else None
+
+
 def _reference_problem(cat: str, key: str, value: Any) -> str | None:
     """H255 review — a write may not name a variable this setting must never expand: the
     write is refused, naming the variable and why (never its value)."""
+    if why := _stored_secret_problem(cat, key, value):
+        return why
     if is_literal(cat, key) or not _interp.has_refs(value):
         return None
     for ref in _env_refs(cat, key, value):
@@ -1792,6 +1839,10 @@ def env_ref_names(groups: dict[str, list[dict]]) -> list[str]:
             for ref in row.get("env_refs") or ():
                 if not ref.get("refused") and ref.get("name") not in names:
                     names.append(ref["name"])   # a refused name never expands: nothing to reload
+            # H272: the runtime settings hold what a stored secret was, so they load again
+            for ref in row.get("secret_refs") or ():
+                if (mark := "{{secret:" + ref["name"] + "}}") not in names:
+                    names.append(mark)
     return names
 
 
@@ -1814,6 +1865,8 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     except (TypeError, ValueError):
         return value
     kept = _interp.preserve(value, old, setting=f"{cat}.{key}", refuse=_refuser(cat, key))
+    if names_secret(old) and value and isinstance(value, str) and value == _interpolated(cat, key, old):
+        kept = old                              # H272: the reference, never what it stands for
     if kept != value:
         logger.info("setting %s.%s: kept its environment reference; the value written is what it "
                     "expands to", _logsafe(cat), _logsafe(key))
@@ -2238,9 +2291,11 @@ def masked_leaves(value: Any) -> Any:
 
 
 def _references_only(value: Any) -> bool:
-    """A text that is nothing but ``${…}`` references (H255): it names variables and holds
-    no credential, so a view shows it as written."""
-    return isinstance(value, str) and _interp.has_refs(value) and not _interp.without_refs(value).strip()
+    """A text that is nothing but ``${…}`` (H255) and ``{{secret:…}}`` (H272) references: it
+    says where a credential is and holds none, so a view and an export carry it as written."""
+    if not isinstance(value, str) or not (_interp.has_refs(value) or secret_refs.is_reference(value)):
+        return False
+    return not secret_refs.HANDLE.sub("", _interp.without_refs(value)).strip()
 
 
 def view_value(category: str, key: str, kind: str, value: Any) -> Any:
@@ -2321,7 +2376,7 @@ def export_settings() -> dict:
         elif (cat, key) in ROUTE_ONLY:
             reason = f"changed only in {ROUTE_ONLY[(cat, key)]}"
         elif is_secret_setting(cat, key):
-            reason = "a secret"
+            reason = None if _references_only(value) else "a secret"
         elif spec.get("kind") not in _CHOICE_KINDS and _looks_like_credential(value):
             reason = "the value looks like it holds a credential"
         if reason:

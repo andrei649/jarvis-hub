@@ -20,12 +20,16 @@ import logging
 from typing import Optional
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from .. import analytics_store
 
 logger = logging.getLogger("jarvis.stark.analytics")
 
 
 class AnalyticsPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    _ga4_account = Configured(setting="plugins.stark_ga4_service_account")
+
     def __init__(
         self,
         ga4_service_account: str = "",
@@ -33,11 +37,15 @@ class AnalyticsPlugin:
         ga4_enabled: bool = False,
     ):
         self.client = PluginHTTPClient.for_plugin("analytics")
-        self._sa = self._parse_service_account(ga4_service_account) if ga4_service_account else None
+        self._ga4_account = ga4_service_account
         self.property_id = ga4_property_id
         # GA4 is an opt-in legacy remote path, OFF by default. Local-first wins.
         self.ga4_enabled = bool(ga4_enabled)
         analytics_store.initialize()
+
+    @property
+    def _sa(self) -> Optional[dict]:
+        return self._parse_service_account(self._ga4_account) if self._ga4_account else None
 
     def _parse_service_account(self, raw: str) -> Optional[dict]:
         try:
@@ -139,7 +147,8 @@ class AnalyticsPlugin:
         return {"campaigns": [], "total_roas": 0.0, "mock": False}
 
     async def _get_access_token(self) -> str:
-        if not self._sa:
+        account = self._sa
+        if not account:
             return ""
         # A JWT-bearer grant needs a *signed* RS256 assertion, not the raw PEM
         # key: Google rejects the key verbatim with 400 (so GA4 never worked) and
@@ -153,14 +162,14 @@ class AnalyticsPlugin:
         import time as _time
         now = int(_time.time())
         claims = {
-            "iss": self._sa.get("client_email", ""),
+            "iss": account.get("client_email", ""),
             "scope": "https://www.googleapis.com/auth/analytics.readonly",
             "aud": "https://oauth2.googleapis.com/token",
             "iat": now,
             "exp": now + 3600,
         }
         try:
-            assertion = jwt.encode(claims, self._sa.get("private_key", ""), algorithm="RS256")
+            assertion = jwt.encode(claims, account.get("private_key", ""), algorithm="RS256")
         except Exception as e:
             logger.warning("GA4 JWT signing failed: %s", e)
             return ""

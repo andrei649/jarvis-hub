@@ -123,6 +123,16 @@ def hub_url(environ: Mapping[str, str] | None = None) -> str:
     return f"http://{host}:{port}"
 
 
+def _token(env: Mapping[str, str], name: str) -> str:
+    """The hub token *name* in *env*; one kept in the hub's own store (H272) is read there."""
+    value = env.get(name) or ""
+    if "{{" in value:
+        from agents.core.env_config import in_use
+
+        value = in_use(name, value) or ""
+    return value.strip()
+
+
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     """A redirect is refused: the 3xx stays an error. urllib carries every header but
     the content ones to wherever a redirect points, both tokens included."""
@@ -240,8 +250,8 @@ class HubClient:
                     url = f"http://127.0.0.1:{port}"
         client = cls(
             url,
-            admin_token=(env.get("JARVIS_ADMIN_TOKEN") or "").strip(),
-            user_token=(env.get("JARVIS_USER_TOKEN") or "").strip(),
+            admin_token=_token(env, "JARVIS_ADMIN_TOKEN"),
+            user_token=_token(env, "JARVIS_USER_TOKEN"),
             **kwargs,
         )
         client._profile_run = run

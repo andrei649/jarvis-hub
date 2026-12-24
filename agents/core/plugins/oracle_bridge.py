@@ -29,6 +29,7 @@ from agents.core.repository_address import REPOSITORY_API
 from agents.core.security import child_network
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.oracle")
 
@@ -98,6 +99,9 @@ class Conflict:
 
 
 class OracleBridgePlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    github_token = Configured(env="GITHUB_TOKEN")
+
     def __init__(
         self,
         github_token: str = "",

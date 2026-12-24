@@ -7,6 +7,8 @@ from typing import Optional
 
 import httpx
 
+from agents.core.env_config import env_plain, env_str
+from agents.core.secret_refs import reference_in_env
 from agents.core.validation import (
     coerce_kg_label,
     coerce_kg_rel_type,
@@ -19,7 +21,7 @@ logger = logging.getLogger("jarvis.memory.graph")
 
 NEO4J_URL = os.getenv("NEO4J_URL", "http://localhost:7474")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "neo4j")
+NEO4J_PASSWORD = env_plain("NEO4J_PASSWORD") if "NEO4J_PASSWORD" in os.environ else "neo4j"
 
 
 class KnowledgeGraph(ABC):
@@ -249,7 +251,7 @@ class Neo4jGraph(KnowledgeGraph):
         self.url = (url or NEO4J_URL).rstrip("/")
         self.user = user or NEO4J_USER
         self.password = password or NEO4J_PASSWORD
-        self._auth = httpx.BasicAuth(self.user, self.password)
+        self._own_password = bool(password)
         self._tx_url = f"{self.url}/db/neo4j/tx/commit"
         self._connected = None  # lazy check
         # Why the last _call_neo4j on THIS thread degraded to [] (None = it did not).
@@ -257,6 +259,12 @@ class Neo4jGraph(KnowledgeGraph):
         # swallow-and-return-[] contract every read here relies on.
         self._tls = threading.local()
         logger.info(f"Neo4jGraph configured at {self.url} (user={self.user})")
+
+    @property
+    def _auth(self) -> httpx.BasicAuth:
+        """One written as a reference to a stored secret (H272) is read there at each request."""
+        named = not self._own_password and reference_in_env("NEO4J_PASSWORD")
+        return httpx.BasicAuth(self.user, env_str("NEO4J_PASSWORD") if named else self.password)
 
     def _check_connection(self) -> bool:
         if self._connected is not None:

@@ -59,6 +59,13 @@ The rules here:
   bot key the owner mapped to a password manager or vault is answered from its live lease
   and reads as unset without one, whatever ``os.environ`` holds. Pins still come first.
 
+- **A value may name a stored secret (H272).** ``OPENAI_API_KEY={{secret:openai}}`` keeps
+  the value in the hub's encrypted store and the name in the environment. Every getter here
+  answers what the reference stands for at that moment (``secret_refs``, which installs its
+  resolver with :func:`install_secret_resolver`), and one that cannot be resolved reads as
+  unset: the text of a reference never reaches a caller that would send it to a vendor.
+  Code that takes a mapping takes :data:`process_env` for the same reads.
+
 What does NOT belong here: the settings-DB plane (``settings_db.get_value``
 is live-updatable /admin state with its own precedence at each call site),
 composition/override logic (JARVIS_HARDENED forcing strict egress or
@@ -71,6 +78,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 
 TRUTHY_SPELLINGS = frozenset({"1", "true", "yes", "on"})
 FALSY_SPELLINGS = frozenset({"0", "false", "no", "off", "disable", "disabled"})
@@ -222,7 +230,9 @@ def credential_values(is_credential, *, min_length: int = 12) -> list[tuple[str,
         for name, value in list(source.items()):
             if (isinstance(name, str) and isinstance(value, str) and len(value.strip()) >= min_length
                     and is_credential(name)):
-                found.setdefault(value, name)
+                value = in_use(name, value)         # H272: what is masked is the value, not its name
+                if value is not None and len(value.strip()) >= min_length:
+                    found.setdefault(value, name)
     return [(name, value) for value, name in found.items()]
 
 
@@ -231,7 +241,93 @@ def pinned_environment() -> dict[str, str]:
     return dict(_PINNED)
 
 
+#: H272 — ``(name, raw value) -> the value in use, or None``; ``secret_refs.resolve_env``, set
+#: when the core package is imported. This module keeps no secret and reads no store itself.
+_SECRET_RESOLVER = None
+
+
+def install_secret_resolver(resolver) -> None:
+    """H272 — who answers a value that names a stored secret (``secret_refs.resolve_env``)."""
+    global _SECRET_RESOLVER
+    _SECRET_RESOLVER = resolver
+
+
+def names_secret(value: object) -> bool:
+    """Whether *value* is written with a ``{{secret:…}}`` reference, well formed or not."""
+    if not isinstance(value, str) or "{{" not in value:
+        return False
+    for tail in value.split("{{")[1:]:
+        head, colon, _rest = tail.partition(":")
+        if colon and head.strip().lower() in ("secret", "secrets"):
+            return True
+    return False
+
+
+def env_plain(name: str) -> str:
+    """:func:`env_str`, or "" for a variable that names a stored secret: for the few readers
+    that keep the value for the life of the process, which must ask for that one each time."""
+    value = _read_raw(name)
+    return "" if value is None or names_secret(value) else value
+
+
+def in_use(name: str, value: str | None) -> str | None:
+    """*value* of the variable *name* as it is used: itself, or what the reference in it
+    stands for now. None (unset) when that cannot be said; the reference is never returned."""
+    if value is None or "{{" not in value or not names_secret(value):
+        return value
+    return _SECRET_RESOLVER(name, value) if _SECRET_RESOLVER is not None else None
+
+
 def _read(name: str) -> str | None:
+    """:func:`_read_raw`, with a reference to a stored secret resolved (H272). What an
+    external source answered is a value: text in it that looks like a reference is not one."""
+    value = _read_raw(name)
+    if value is None or "{{" not in value or external_value(name)[0]:
+        return value
+    return in_use(name, value)
+
+
+class _ProcessEnv(Mapping):
+    """The process environment as its readers use it: ``os.environ`` at the moment of the
+    read, pins, spellings and secret references included. For code that takes a mapping;
+    read-only. A name whose reference cannot be resolved is not in it."""
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        value = _read(name)
+        return default if value is None else value
+
+    def __getitem__(self, name: str) -> str:
+        value = _read(name)
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and _read(name) is not None
+
+    def __iter__(self):
+        return iter([name for name in list(os.environ) if name in self])
+
+    def __len__(self) -> int:
+        return len(list(iter(self)))
+
+    def keys(self) -> list[str]:
+        return list(self)
+
+    def items(self) -> list[tuple[str, str]]:
+        return [(name, value) for name in list(os.environ) if (value := _read(name)) is not None]
+
+    def values(self) -> list[str]:
+        return [value for _name, value in self.items()]
+
+    def __repr__(self) -> str:                      # never a value
+        return "<process environment>"
+
+
+process_env = _ProcessEnv()
+
+
+def _read_raw(name: str) -> str | None:
     """The process environment's value for *name*, under either spelling, at call time
     (``resolve_spellings``' rule, written out for the hot path). One dictionary lookup
     decides whether *name* has a second spelling; a name without one costs a single
@@ -273,7 +369,7 @@ def env_flag_is_malformed(name: str) -> bool:
     counts. Callers get the variable name, never the value (this module never
     logs or returns values).
     """
-    raw = _read(name)
+    raw = _read_raw(name)
     return raw is not None and raw.strip() != "" and not is_recognized_bool(raw)
 
 

@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
-from agents.core.env_config import env_flag, env_int, env_list, env_str
+from agents.core.env_config import env_flag, env_int, env_list, env_plain, env_str
 from agents.core.cors_policy import CORS_HEADERS, CORS_METHODS, normalize_cors_origins
 from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
@@ -82,7 +82,7 @@ DEV_MODE = env_flag("DEV_MODE")
 #     one from the machine itself, in the store this hub reads (it loads the hub's .env
 #     first) — no HTTP. A packaged build ships no Python to run it: remove
 #     security/tokens.db under the data home instead (review-H273g m2).
-ADMIN_TOKEN = os.environ.get("JARVIS_ADMIN_TOKEN", "").strip()
+ADMIN_TOKEN = env_plain("JARVIS_ADMIN_TOKEN").strip()
 _LOCALHOSTS = {"127.0.0.1", "::1", "localhost"}
 
 # token_store is a leaf module (imports only agents.core.paths), so there is no
@@ -104,12 +104,12 @@ def _admin_env_token() -> str:
     this module (PluginManager.build). The module global — the import-time value
     and the test suite's monkeypatch channel — wins when set; otherwise the
     environment is re-read at call time so a `.env`-only token still activates."""
-    return ADMIN_TOKEN or os.environ.get("JARVIS_ADMIN_TOKEN", "").strip()
+    return ADMIN_TOKEN or env_str("JARVIS_ADMIN_TOKEN").strip()
 
 
 def _user_env_token() -> str:
     """ENV-039: same late-`.env` resolution as `_admin_env_token`."""
-    return USER_TOKEN or os.environ.get("JARVIS_USER_TOKEN", "").strip()
+    return USER_TOKEN or env_str("JARVIS_USER_TOKEN").strip()
 
 
 def _env_admin_active() -> bool:
@@ -426,7 +426,7 @@ async def _admin_guard(request: Request):
 #     dev keeps working out of the box, but a networked deployment is locked
 #     down until a token is set. Forwarding headers mean we're behind a proxy
 #     and request.client.host can't be trusted, so we fail closed there (HF-7).
-USER_TOKEN = os.environ.get("JARVIS_USER_TOKEN", "").strip()
+USER_TOKEN = env_plain("JARVIS_USER_TOKEN").strip()
 
 
 def _env_user_active() -> bool:
@@ -858,7 +858,7 @@ async def lifespan(application: FastAPI):
     # H254: bound to an external source that has no value now, the channel is wired all the
     # same: it stays closed, says why, and opens when the source answers.
     tg_token = env_str("TELEGRAM_BOT_TOKEN")
-    if tg_token or secret_hub.leases.LEASES.bound("TELEGRAM_BOT_TOKEN"):
+    if tg_token or secret_hub.supplied_elsewhere("TELEGRAM_BOT_TOKEN"):
         # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
         # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
         # and ...` guards inside the channel were unreachable no-ops. The security-wave

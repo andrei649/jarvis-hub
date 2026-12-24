@@ -71,7 +71,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from agents.core.env_config import external_value
+from agents.core.env_config import external_value, in_use, names_secret
+from agents.core.secret_refs import is_reference, names, value_of
 
 logger = logging.getLogger("jarvis.settings")
 
@@ -107,12 +108,20 @@ class _HubEnviron(Mapping):
     holds its source's value, or is not set, whatever copy the process environment has."""
 
     def __getitem__(self, name: str) -> str:
-        claimed, value = external_value(name)
-        if not claimed:
-            return os.environ[name]
+        if is_reference(name):                  # H272: a name of settings_db.env_ref_names
+            value = value_of(names(name)[0])
+        else:
+            claimed, value = external_value(name)
+            if not claimed:
+                value = in_use(name, os.environ[name])
         if value is None:
             raise KeyError(name)
         return value
+
+    @staticmethod
+    def withheld(name: str) -> bool:
+        """H272 — *name* is set, to a stored secret that has no value now: it reads as blank."""
+        return names_secret(os.environ.get(name))
 
     def __iter__(self):
         return (name for name in os.environ if name in self)
@@ -308,6 +317,8 @@ def _expand_text(text: str, setting: str, env: Mapping[str, str], *, quiet: bool
                 if not quiet:
                     _warned_unset.discard((setting, name))   # warn again if it goes away
                 return env[name]
+            if name and isinstance(env, _HubEnviron) and env.withheld(name):
+                return ""                                # never the text of either reference
             if source == ENV and not quiet:
                 _warn_unset(setting, name)
             return match.group(0)

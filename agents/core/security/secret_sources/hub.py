@@ -17,6 +17,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from agents.core import secret_refs
 from agents.core.env_config import env_str
 
 from . import leases
@@ -45,6 +46,25 @@ async def open_leases(wait: float = START_WAIT_SECONDS) -> None:
         logger.warning("an external key source did not answer in time; its keys stay unset until it does")
     leases.LEASES.publish()
     integration_keys.withdraw_bound()
+    await asyncio.to_thread(secret_refs.moved)      # H272: what later looks are compared with
+
+
+def supplied_elsewhere(name: str) -> bool:
+    """Whether *name* takes its value from an external source or from the hub's own store
+    (H272), which may have none now and have one later."""
+    return leases.LEASES.bound(name) or secret_refs.reference_in_env(name) is not None
+
+
+def references_moved() -> set[str]:
+    """H272 — the variables naming a stored secret that read differently since the last look
+    (stored, rotated, deleted or ended): the old value is refused on the wire from here on,
+    and :func:`_apply` brings the hub to the new one."""
+    moved = secret_refs.moved()
+    for name, (old, new) in moved.items():
+        leases.LEASES.replaced(name, old, new)
+        logger.info("%s reads another stored value, or none, from now on", name)
+    UNAPPLIED.mark(set(moved))
+    return set(moved)
 
 
 _WATCHES: set[asyncio.Task] = set()      # a task nobody holds can be collected while it waits
@@ -117,6 +137,7 @@ def _look(*, now: bool = False) -> set[str]:
     cancelled meanwhile does not lose the change."""
     changed = leases.LEASES.tick(now=now)
     UNAPPLIED.mark(changed)
+    references_moved()
     return changed
 
 

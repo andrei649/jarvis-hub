@@ -926,9 +926,34 @@ def load_hub_env(*, refuse: bool = True) -> dict[str, dict]:
             _HUB_LOADED = load_layered_env(None, profile_env, **tolerant)
             _FILES[REPO_ENV] = {"path": None, "kind": PROFILE_NOT_READ, "present": False, "read": False}
         _apply_managed(refuse=refuse)
+        _check_stored_references(refuse=refuse)
     elif refuse and _PROBLEMS:
         raise env_alias.ConfigurationRefused(_PROBLEMS[0]["message"], permanent=_PROBLEMS[0]["layer"] == PROCESS)
     return _HUB_LOADED
+
+
+#: H272 — the kind of ``problems()`` row a hub key naming a secret it cannot use records.
+STORED_VALUE_UNUSABLE = "stored_value_unusable"
+
+
+def _check_stored_references(*, refuse: bool = True) -> None:
+    """H272 — one of the hub's own keys may be written ``{{secret:NAME}}``. When that secret is
+    not there (or the key is one that must stay outside the store) the hub would start with a
+    door open, or write its files under another key, so the load stops, as it does on a
+    ``${…}`` reference nothing sets. Names only, never a value."""
+    from .secret_refs import hub_problems
+
+    found = hub_problems()
+    if not found:
+        return
+    lines = "; ".join(f"{name}: {why}" for name, why in sorted(found.items()))
+    message = (f"Refusing to start: {lines}. Write the value itself there and start the hub; a "
+               "secret is stored in Console → Trust → Secrets, and may be named once it is there.")
+    for name in sorted(found):
+        _PROBLEMS.append({"kind": STORED_VALUE_UNUSABLE, "layer": (_TABLE.get(name) or {}).get("layer", PROCESS),
+                          "names": [name], "message": message})
+    if refuse:
+        raise env_alias.ConfigurationRefused(message, permanent=False)
 
 
 #: The kind of ``problems()`` row a managed file that cannot be read records.

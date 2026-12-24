@@ -44,6 +44,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from agents.core.env_config import names_secret
 from agents.core.paths import data_path
 
 logger = logging.getLogger("jarvis.secrets")
@@ -116,6 +117,8 @@ class SecretStore:
         """Return a 32-byte urlsafe-base64 key, deriving/persisting as needed."""
         env_key = explicit if explicit is not None else os.environ.get("JARVIS_SECRET_KEY", "")
         if env_key:
+            if names_secret(env_key):           # H272: it would be read as a passphrase
+                raise SecretStoreError("the key of the secret store may not name a stored secret")
             if _looks_like_fernet_key(env_key):
                 return env_key.encode("ascii")
             # Passphrase → stretch over a persisted per-store salt.

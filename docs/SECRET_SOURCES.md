@@ -91,6 +91,35 @@ also after you revoke it at the source: `set` and `list` say so. Take the copy o
 `HF_TOKEN` is both. Nerva's own requests to Hugging Face take it from the source, but the library that downloads
 the speech model reads the environment, so it uses a copy in `.env`; `set` and `list` say that as well.
 
+### A name in the configuration
+
+The value of a key does not have to be in `.env` or in a setting. Store it in the hub (Console, Trust,
+Secrets) or map its name to a source, and write the name:
+
+```
+OPENAI_API_KEY={{secret:openai}}
+nerva config set plugins.tuya_secret '{{secret:tuya}}'
+```
+
+- It works for a variable named like a credential (key, token, secret, password, client id), a key saved with
+  `nerva config set` or in the HUD, and a setting that holds a credential. Anywhere else a write is refused and a
+  line in `.env` reads as unset, because such a value is shown on screens. An MCP server has a form of its own
+  on its screen, for the same purpose.
+- It is read each time it is used. A stored value you change or delete counts from the next request; the model
+  provider and the Telegram bot reconnect within seconds, and a request with the old value is refused meanwhile.
+  A part that reads its key once, at the start (the end-to-end sync key, for example), takes a new one at the
+  next restart.
+- A secret that is missing, does not decrypt or is misspelled reads as unset. The hub's log names the variable
+  once; the text itself is never sent in place of the key.
+- The admin and user tokens, the A2A key, the skill signing key and the room fencing key may be written so. The hub
+  does not start while one of them cannot be read, and deleting such a secret in a running hub shuts everyone out who
+  used it. The four keys that open or prove the hub's own files (`NERVA_SECRET_KEY`, `NERVA_BACKUP_KEY`,
+  `NERVA_AUDIT_KEY`, `NERVA_TOKEN_KEY`) may not be written so.
+- Settings, their export and the environment page show the name as you wrote it, never the value.
+- A mapped name comes from its source only, as above. A program Nerva starts finds the text, not the value, in an
+  inherited environment; a local MCP server gets the value of a variable you listed in `NERVA_MCP_STDIO_ALLOWED_ENV`.
+  A library that reads the environment by itself (`HF_TOKEN`) also finds the text: write that one out.
+
 ## Rotation, expiry, revocation
 
 - **Rotate** at the source. The hub asks again after half the lease time (`--lease-seconds`, 5 to 900,

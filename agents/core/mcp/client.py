@@ -72,7 +72,7 @@ from agents.core.automation_contracts import (
     predicate,
 )
 from agents.core.env_alias import canonical
-from agents.core.env_config import env_flag, env_list, resolve_spellings
+from agents.core.env_config import env_flag, env_list, in_use, process_env, resolve_spellings
 from agents.core.mcp import process_guard, protocol
 from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool
 from agents.core.mcp.host_requests import (
@@ -491,7 +491,9 @@ def stdio_env_baseline(
         upper = name.upper()
         if canonical(upper) in extra_allowed:
             # under the name the hub reads (RB-2), whichever spelling this mapping holds
-            baseline[name if canonical(upper) == upper else canonical(upper)] = str(value)
+            shown = in_use(name, str(value))         # H272: the value a stored reference stands for
+            if shown is not None:
+                baseline[name if canonical(upper) == upper else canonical(upper)] = shown
             continue
         if upper not in STDIO_ENV_ALLOWLIST or _SECRET_LIKE.search(name):
             continue
@@ -1434,7 +1436,7 @@ class MCPServer:
             # not see: a per-server override that shadows a host variable keeps the
             # name but withholds the host's value, and the owner reading this line is
             # very often debugging exactly that case.
-            withheld = sum(1 for name, value in os.environ.items() if env.get(name) != value)
+            withheld = sum(1 for name, value in process_env.items() if env.get(name) != value)
             if withheld:
                 logger.info(
                     "MCP %s: %d host variables withheld (allowlist baseline)",

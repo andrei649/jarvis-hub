@@ -40,7 +40,7 @@ Where several places are named, the first one that exists is used.
 | The hub's own sign-in tokens | yes | `<data root>/security/tokens.db` (hashes only) | `python scripts/token_recover.py rotate admin` (or `issue user`) | at once |
 | A value one skill asks for | yes | `<data root>/security/secrets.enc` | the Skills screen; only that skill's own commands get it | at once |
 | An MCP server's credentials | yes | `<data root>/security/secrets.enc` | MCP in Settings, or `nerva mcp` | when that server is connected again |
-| A secret an approved action may use (`{{secret:NAME}}`) | yes | `<data root>/security/secrets.enc` | the secret broker; the model sees the handle, never the value | at once |
+| A secret an approved action, a key in .env or a credential setting may name (`{{secret:NAME}}`) | yes | `<data root>/security/secrets.enc` | the secret broker; the model sees the handle, never the value | at once, also where a key in .env or a setting names it |
 | The key that opens the encrypted store | yes | NERVA_SECRET_KEY in the environment, else a file beside `<data root>/security/secrets.enc` | made on first use; back it up with the store | restart the hub |
 
 ## Which source wins: a setting

@@ -1063,7 +1063,7 @@ function SecretsPanel() {
       <button className="tool-btn" onClick={store}>store</button>
     </div>
     <SaidLine said={said} />
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>just-in-time {'{{secret:NAME}}'} injection at approval time</div>
+    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>just-in-time {'{{secret:NAME}}'} injection at approval time. A key in .env and a credential setting may be written as {'{{secret:NAME}}'} too: it is read here each time it is used.</div>
   </Card>;
 }
 export function KillSwitchPanel() {

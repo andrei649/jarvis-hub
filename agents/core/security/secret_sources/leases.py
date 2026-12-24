@@ -41,7 +41,7 @@ from pathlib import Path
 
 import httpx
 
-from agents.core.env_config import env_str
+from agents.core.env_config import env_str, in_use
 
 from . import outgoing
 from .base import UNREACHABLE, ErrorKind, Resolution
@@ -136,7 +136,7 @@ def _several(name: str) -> str:
 
 def _copies(name: str) -> set[str]:
     """Every key the hub's environment holds for *name*'s provider under that name."""
-    found = {(os.environ.get(name) or "").strip()}
+    found = {(in_use(name, os.environ.get(name)) or "").strip()}
     if several := _several(name):
         from agents.core.llm.auth_rotation import _split_keys
 
@@ -221,6 +221,14 @@ class CredentialLeases:
             if row.value and len(row.value) >= MIN_WITHDRAWN and not row.live(now):
                 found.setdefault(row.value, name)
         return found
+
+    def replaced(self, name: str, old: str | None, new: str | None) -> None:
+        """H272 — the variable *name*, which names a stored secret, read *old* and reads *new*:
+        a client built with *old* may not send it any more."""
+        if old and len(old) >= MIN_WITHDRAWN:
+            self._withdrawn[old] = name
+        if new:
+            self._withdrawn.pop(new, None)
 
     def withdrawn(self, text: str) -> str | None:
         """The name of a key in *text* that may not be sent any more (:meth:`ended`), or None."""

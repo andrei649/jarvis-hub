@@ -49,7 +49,6 @@ import hmac
 import ipaddress
 import json
 import math
-import os
 import re
 import secrets
 import threading
@@ -59,6 +58,7 @@ from typing import Any, Optional, Union
 from urllib.parse import urlsplit
 
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
+from agents.core.env_config import env_plain, env_str
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
@@ -374,7 +374,7 @@ class A2ARegistry(JsonStore):
         super().__init__(path)
         #: peer_id -> monotonic times of its recent verified requests (H563 rate limit).
         self._recent: dict[str, list[float]] = {}
-        self._identity_secret = identity_secret or os.environ.get("JARVIS_A2A_KEY", "").strip() or None
+        self._identity_secret = identity_secret or env_plain("JARVIS_A2A_KEY").strip() or None
 
     def _serialize(self):
         return {"peers": self._peers, "inbox": self._inbox, "card": self._card, "seen": self._seen_list()}
@@ -401,7 +401,8 @@ class A2ARegistry(JsonStore):
         """Return the (optionally HMAC-signed) Agent Card we advertise to peers."""
         base = dict(self._card) if self._card else {"name": "jarvis", "capabilities": [], "version": "1.0"}
         card = {k: base[k] for k in sorted(base) if k != "signature"}
-        card["signature"] = sign_card(card, self._identity_secret) if self._identity_secret else None
+        key = self._identity_secret or env_str("JARVIS_A2A_KEY").strip()    # a stored one, as it is now (H272)
+        card["signature"] = sign_card(card, key) if key else None
         return card
 
     # ── Peers (allowlist) ────────────────────────────────────────────────────

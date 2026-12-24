@@ -16,11 +16,12 @@ import re
 import threading
 from collections.abc import Iterable
 
+from agents.core.secret_refs import HANDLE as _HANDLE  # H272: the one grammar of a handle
+from agents.core.secret_refs import is_reference
 from agents.core.secrets import SecretStore, SecretStoreError
 
 logger = logging.getLogger("jarvis.security.secret_broker")
 
-_HANDLE = re.compile(r"\{\{\s*secret:([A-Za-z0-9_.\-]+)\s*\}\}")
 # ``h034.``: the external secret sources' own config and bootstrap tokens.
 # ``integration.``: keys the owner set in the HUD's Integrations panel (integration_keys);
 # they reach their provider through the process environment, never through a handle.
@@ -119,6 +120,25 @@ class SecretBroker:
             logger.warning("secret %r could not be decrypted — skipping", name)
             return None
 
+    # ── the hub's own configuration (H272: secret_refs) ──────────────────────
+
+    @property
+    def sources(self):
+        """The external sources (H254), or None."""
+        return self._sources
+
+    @staticmethod
+    def internal(name: str) -> bool:
+        """Whether *name* is one of the hub's own entries, which no reference may name."""
+        return name.startswith(_INTERNAL_PREFIX)
+
+    def configured_value(self, name: str) -> str | None:
+        """The stored value a reference in the hub's *configuration* stands for, or None. The
+        owner wrote that reference, so there is no approval to ask for; a handle in an action an
+        agent wrote goes through :meth:`inject`. An entry that cannot be decrypted raises
+        (``secret_refs`` says so, once)."""
+        return None if self.internal(name) else self._store.get(name)
+
     # ── management (values in, never out) ────────────────────────────────────
 
     def put(self, name: str, value: str) -> None:
@@ -216,7 +236,7 @@ class SecretBroker:
                     raise
                 logger.warning("secret %r could not be decrypted — skipping", name)
                 value = None
-            if value:
+            if value and not is_reference(value):       # H272: an entry may name another one
                 yield name, value
         if self._sources is not None:
             for name, value in self._sources.redaction_values():

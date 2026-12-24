@@ -51,6 +51,7 @@ from time import monotonic
 from . import code_interruptions
 from .action_origin import current_action_origin
 from .capability_manifests import RollbackContract
+from .env_config import process_env
 from .environments.output_limits import (
     MAX_LINE_LENGTH,
     MAX_OUTPUT_BYTES,
@@ -345,7 +346,7 @@ class CodeExecutionTool:
         # feature adds a complete copy, it never becomes a dependency.
         self._result_store = result_store
         self._environment_registry = environment_registry
-        self._environment_source = os.environ if environment_source is None else environment_source
+        self._environment_source = process_env if environment_source is None else environment_source
         self._project_redactor = project_redactor
         # H035/H493. Absent, and a credential is withheld from every script: there is no
         # way to use one, and the value itself is never handed over instead.

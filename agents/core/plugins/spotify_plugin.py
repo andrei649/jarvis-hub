@@ -9,6 +9,7 @@ import logging
 from typing import Optional
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from .oauth import refresh_spotify_token, load_token
 from ..resilience import resilient_call
 
@@ -16,6 +17,12 @@ logger = logging.getLogger("jarvis.plugins.spotify")
 
 
 class SpotifyPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    access_token = Configured(env="SPOTIFY_ACCESS_TOKEN")
+    refresh_token = Configured(env="SPOTIFY_REFRESH_TOKEN")
+    client_id = Configured(env="SPOTIFY_CLIENT_ID")
+    client_secret = Configured(env="SPOTIFY_CLIENT_SECRET")
+
     def __init__(self, access_token: str = "", refresh_token: str = "",
                  client_id: str = "", client_secret: str = ""):
         self.access_token = access_token

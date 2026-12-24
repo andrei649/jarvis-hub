@@ -1867,6 +1867,8 @@ class Orchestrator:
             load_hub_env()
             safe_mode.note("plugins")
             return
+        if not self._runtime_settings:      # the ``plugins.*`` settings are read while they are built
+            self.load_runtime_settings()
         self.plugin_manager.build(self)
 
     def _build_background_reviewer(self):

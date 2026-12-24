@@ -88,6 +88,10 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
         layers.append({"plane": "environment reference", "source": "${env:…} in the stored value",
                        "names": [{"name": r.get("name"), "set": bool(r.get("set")),
                                   **({"refused": r["refused"]} if r.get("refused") else {})} for r in refs]})
+    stored_secrets = (row or {}).get("secret_refs") or []
+    if stored_secrets:                          # H272: names only, as above
+        layers.append({"plane": "stored secret", "source": "{{secret:…}} in the stored value",
+                       "names": stored_secrets})
     managed = (row or {}).get("managed")
     # an invalid pin is never applied, but the last valid pin this process read stays in
     # force: then the managed plane still supplies what every reader here gets

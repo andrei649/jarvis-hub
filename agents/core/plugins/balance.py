@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from . import bank_csv
 from .degradation import degraded, is_degraded
 
@@ -73,6 +74,11 @@ def _mask_accounts(data: dict) -> dict:
 
 
 class BalanceReaderPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    ing_client_id = Configured(setting="plugins.gecko_ing_client_id")
+    ing_client_secret = Configured(setting="plugins.gecko_ing_client_secret")
+    libra_token = Configured(setting="plugins.gecko_libra_token")
+
     def __init__(self, ing_client_id: str = "", ing_client_secret: str = "",
                  libra_token: str = "", csv_path: str = "", tx_csv_path: str = "", get_setting=None):
         self.client = PluginHTTPClient.for_plugin("balance")

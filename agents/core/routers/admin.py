@@ -43,6 +43,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
+from agents.core import secret_refs
 from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
 from agents.core.log_safe import log_safe
@@ -1342,7 +1343,7 @@ async def admin_get_env():
         if key.startswith("_"):
             continue
         if masked(key):
-            out[key] = mask_secret(val)
+            out[key] = val if secret_refs.is_reference(val) else mask_secret(val)   # H272: a name, not a value
         else:
             out[key] = val
     return out
@@ -1374,6 +1375,9 @@ async def admin_env_sources():
         item = {"key": key, "layer": row["layer"], "label": env_provenance.LABELS[row["layer"]],
                 "shadowed": row["shadowed"], "masked": masked(key)}
         note = env_provenance.note_for(key, row["layer"])
+        if reference := secret_refs.reference_in_env(key):      # H272
+            item["stored_secrets"] = secret_refs.names(reference)
+            note = secret_refs.problem(key, reference) or note
         if note:
             item["note"] = note
         spelled = env_provenance.spelling(key)

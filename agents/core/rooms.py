@@ -29,8 +29,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from agents.core.env_config import env_str
+from agents.core.env_config import env_plain, env_str
 from agents.core.paths import data_path, profile_name
+from agents.core.secret_refs import reference_in_env
 
 from .config import ROOM_HISTORY_CAP as _HISTORY_CAP  # Q4: centralized limit
 from .persistence import JsonStore
@@ -118,9 +119,15 @@ class RoomStore(JsonStore):
         signing_secret: Optional[str] = None,
     ) -> None:
         self.host_id = (host_id or _default_host_id()).strip() or "local-hub"
-        env_secret = env_str("JARVIS_ROOM_FENCING_SECRET")
-        self._signing_secret = signing_secret if signing_secret is not None else env_secret
+        self._given_secret = signing_secret if signing_secret is not None else env_plain("JARVIS_ROOM_FENCING_SECRET")
         super().__init__(path)
+
+    @property
+    def _signing_secret(self) -> str:
+        """The key of the fencing proofs; one kept in the hub's store (H272) is read there."""
+        if not self._given_secret and reference_in_env("JARVIS_ROOM_FENCING_SECRET"):
+            return env_str("JARVIS_ROOM_FENCING_SECRET")
+        return self._given_secret
 
     def _serialize(self):
         return self._rooms

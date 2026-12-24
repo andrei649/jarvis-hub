@@ -11,6 +11,7 @@ Both surfaces reach state only through the live orchestrator (`orch.secret_broke
 needed. `orch` is read at request time via `get_orch()`.
 """
 
+import asyncio
 import re
 
 from fastapi import APIRouter, Depends, Request
@@ -27,6 +28,15 @@ router = APIRouter(tags=["secrets"])
 
 _BROKER_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,128}")
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
+
+
+async def _follow_references() -> None:
+    """H272 — a variable may name the secret just written: requests with its old value are
+    refused before this route answers, and the hub's watch rebuilds what was made with it."""
+    from agents.core.security.secret_sources import hub
+
+    if hub.leases.running():
+        await asyncio.to_thread(hub.references_moved)
 
 
 # ── H15.4 Secret broker (JIT credential injection; handles never expose value) ─
@@ -62,6 +72,7 @@ async def secret_broker_put(req: Request):
         audit_refusal(exc, "secret broker write")
         return nocache_json(exc.payload(), status_code=409)
     broker.put(name, value)
+    await _follow_references()
     return nocache_json({"ok": True, "name": name, "reference": broker.reference(name)})
 
 
@@ -81,6 +92,7 @@ async def secret_broker_delete(name: str):
     broker = getattr(orch, "secret_broker", None) if orch else None
     if broker is None or not broker.delete(name):
         return JSONResponse({"error": "not found"}, status_code=404)
+    await _follow_references()
     return nocache_json({"ok": True, "deleted": name})
 
 

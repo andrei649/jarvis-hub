@@ -54,6 +54,8 @@ import os
 import threading
 from pathlib import Path
 
+from agents.core.env_config import env_str, names_secret
+
 logger = logging.getLogger("jarvis.integration_keys")
 
 #: The secret-store namespace (the secret broker keeps it internal).
@@ -259,6 +261,11 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
     value = clean_key(value)
+    if names_secret(value):             # H272: a reference that would read as unset is not stored
+        from agents.core.secret_refs import problem
+
+        if why := problem(name, value, ask=False):
+            raise InvalidKey(why)
     with _LOCK:
         if externally_bound(name):
             raise ExternalManaged(name)
@@ -326,6 +333,8 @@ def status(name: str) -> dict:
         source = ("managed" if admin_managed(spelling)          # G1: pinned by the administrator
                   else "hub" if placed_here(spelling) else "env")
         value = value.strip()
+        if names_secret(value):                                 # H272: set when the store has it
+            return {"set": bool(env_str(spelling).strip()), "source": source, "hint": value}
         hint = f"…{value[-4:]}" if len(value) >= HINT_MIN_LENGTH else None
         return {"set": True, "source": source, "hint": hint}
     return {"set": False, "source": None, "hint": None}

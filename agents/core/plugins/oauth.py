@@ -16,8 +16,10 @@ from typing import Optional
 import httpx
 from cryptography.fernet import Fernet
 
+from agents.core.env_config import env_plain, env_str
 from agents.core.http_client import PluginEgressError, PluginHTTPClient
 from agents.core.paths import data_path
+from agents.core.secret_refs import reference_in_env
 
 from ..connector_failures import (
     LABELS,
@@ -31,7 +33,6 @@ from ..connector_failures import (
     may_be_done,
     next_step,
 )
-from ..env_config import env_str
 
 logger = logging.getLogger("jarvis.oauth")
 
@@ -251,14 +252,19 @@ SPOTIFY_CLIENT_SECRET = ""
 REDIRECT_URI = "http://127.0.0.1:8080/api/oauth/callback"
 
 
+def _app(name: str) -> str:
+    """The owner's app at an account: what :func:`init_from_env` read, or, for one written as a
+    reference to a stored secret (H272), what the store holds now."""
+    return env_str(name).strip() if reference_in_env(name) else globals()[name]
+
+
 def init_from_env():
-    import os
     global GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
     global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET
-    GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
-    GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
-    SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
-    SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
+    GOOGLE_CLIENT_ID = env_plain("GOOGLE_CLIENT_ID")
+    GOOGLE_CLIENT_SECRET = env_plain("GOOGLE_CLIENT_SECRET")
+    SPOTIFY_CLIENT_ID = env_plain("SPOTIFY_CLIENT_ID")
+    SPOTIFY_CLIENT_SECRET = env_plain("SPOTIFY_CLIENT_SECRET")
 
 
 #: The permission each Google service needs.
@@ -288,7 +294,7 @@ def get_google_auth_url(service: str = "gmail") -> str:
     _expected_states.add(state)
     return (
         f"https://accounts.google.com/o/oauth2/v2/auth"
-        f"?client_id={GOOGLE_CLIENT_ID}"
+        f"?client_id={_app('GOOGLE_CLIENT_ID')}"
         f"&redirect_uri={REDIRECT_URI}"
         f"&response_type=code"
         f"&scope={scope}"
@@ -308,7 +314,7 @@ def get_spotify_auth_url() -> str:
     _expected_states.add(state)
     return (
         f"https://accounts.spotify.com/authorize"
-        f"?client_id={SPOTIFY_CLIENT_ID}"
+        f"?client_id={_app('SPOTIFY_CLIENT_ID')}"
         f"&redirect_uri={REDIRECT_URI}"
         f"&response_type=code"
         f"&scope={scope}"
@@ -324,8 +330,8 @@ async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
         "https://oauth2.googleapis.com/token",
         data={
             "code": code,
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
+            "client_id": _app("GOOGLE_CLIENT_ID"),
+            "client_secret": _app("GOOGLE_CLIENT_SECRET"),
             "redirect_uri": REDIRECT_URI,
             "grant_type": "authorization_code",
             "code_verifier": code_verifier,
@@ -343,7 +349,7 @@ async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
 
 async def exchange_spotify_code(code: str, state: str = "") -> Optional[dict]:
     code_verifier = _pending_verifiers.pop(state, "")
-    auth = httpx.BasicAuth(SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET)
+    auth = httpx.BasicAuth(_app("SPOTIFY_CLIENT_ID"), _app("SPOTIFY_CLIENT_SECRET"))
     resp = await PluginHTTPClient.for_plugin("spotify").post(
         "https://accounts.spotify.com/api/token",
         data={
@@ -436,8 +442,8 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
             "https://oauth2.googleapis.com/token",
             data={
                 "refresh_token": token_data["refresh_token"],
-                "client_id": GOOGLE_CLIENT_ID,
-                "client_secret": GOOGLE_CLIENT_SECRET,
+                "client_id": _app("GOOGLE_CLIENT_ID"),
+                "client_secret": _app("GOOGLE_CLIENT_SECRET"),
                 "grant_type": "refresh_token",
             },
             timeout=15.0,
@@ -470,7 +476,7 @@ async def refresh_spotify_token() -> Optional[str]:
     if not token_data or "refresh_token" not in token_data:
         logger.warning("No Spotify refresh token available")
         return None
-    auth = httpx.BasicAuth(SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET)
+    auth = httpx.BasicAuth(_app("SPOTIFY_CLIENT_ID"), _app("SPOTIFY_CLIENT_SECRET"))
     resp = await PluginHTTPClient.for_plugin("spotify").post(
         "https://accounts.spotify.com/api/token",
         data={
