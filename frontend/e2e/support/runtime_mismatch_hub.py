@@ -8,12 +8,14 @@ the lines of its standard input say, one JSON answer for each:
 * ``update``: the clone changes on disk as an update of the checkout does, the hub is not told;
 * ``stop``: the hub is asked to stop and has ended when the answer comes.
 
-When its input closes, also because the spec was killed, the hub ends and the clone is removed.
+When its input closes, also because the spec was killed, the hub ends and the clone is removed,
+with the temporary files of both.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -62,8 +64,14 @@ def main() -> None:
     port = int(sys.argv[1])
     if not 1024 < port < 65536 or port == 8080:
         raise SystemExit("choose a separate loopback test port")
-    with tempfile.TemporaryDirectory(prefix="nerva-runtime-mismatch-", ignore_cleanup_errors=True) as folder, \
-            rehearsal(Path(folder), seconds=SECONDS) as hub:
+    with tempfile.TemporaryDirectory(prefix="nerva-runtime-mismatch-", ignore_cleanup_errors=True) as folder:
+        # A hub that is ended at once leaves its own temporary folders: they go with this one.
+        os.environ.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), folder))
+        serve(Path(folder), port)
+
+
+def serve(folder: Path, port: int) -> None:
+    with rehearsal(folder, seconds=SECONDS) as hub:
         for line in iter(sys.stdin.readline, ""):
             match line.strip():
                 case "start":
