@@ -43,11 +43,11 @@ describe('AutonomyMode — speak the morning brief', () => {
       expect(call).toBeTruthy();
       expect(call[1].method).toBe('POST');
       const body = JSON.parse(call[1].body);
-      expect(body.text).toContain('Raiffeisen review is today at 14:00');
+      expect(body.text).toContain('Northwind review is today at 14:00');
     });
     // Server refused → the local fallback actually spoke the same text.
     await waitFor(() => expect(spoken.length).toBe(1));
-    expect(spoken[0]).toContain('Raiffeisen review is today at 14:00');
+    expect(spoken[0]).toContain('Northwind review is today at 14:00');
     // Button re-enables after playback (no stuck "SPEAKING…" state).
     await waitFor(() => expect(screen.getByLabelText('speak brief').disabled).toBe(false));
   });

@@ -289,7 +289,8 @@ second brand. Marketing material always shows Ledger.
 
 **Social preview image:** the Today page in Carbon (Ledger), cropped to the docket and the
 conversation, with the serif wordmark and the primary tagline; same asset doubles as the README
-hero until the demo GIF lands. (Before 2026-11-23 this was the HUD v2 cockpit on void black.)
+hero until the demo GIF lands: `docs/brand/readme-hero.png`, taken from the demo sample with its notice
+in frame. `node scripts/hud_footage.mjs --still` takes it again. (Before 2026-11-23 this was the HUD v2 cockpit on void black.)
 
 ---
 

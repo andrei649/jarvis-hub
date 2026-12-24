@@ -57,7 +57,7 @@ describe('canvas of the real stored graph', () => {
     expect(container.querySelectorAll('.kg-node:not(.kg-skill)')).toHaveLength(4);
     expect(container.querySelectorAll('.kg-node.kg-skill')).toHaveLength(2);
     expect(container.querySelectorAll('.kg-edge')).toHaveLength(2);
-    for (const demo of ['Digitaholic', 'Raiffeisen', 'Cosmina']) expect(screen.queryByText(demo)).toBeNull();
+    for (const demo of ['Digitaholic', 'Northwind', 'Cosmina']) expect(screen.queryByText(demo)).toBeNull();
     expect(api.loadMemoryMap).toHaveBeenCalledWith(expect.any(AbortSignal));
   });
 

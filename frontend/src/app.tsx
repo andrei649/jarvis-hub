@@ -2024,7 +2024,7 @@ function App({ floating = false }: {
 /** The demo sample's staged replies (runMock), by the agent the owner wrote to. */
 function demoReplyFor(agent: string): string {
   const map: Record<string, string> = {
-    pepper: 'Pepper has it — your calendar is reconciled and the **14:00 Raiffeisen review** is protected with prep at 13:15.',
+    pepper: 'Pepper has it — your calendar is reconciled and the **14:00 Northwind review** is protected with prep at 13:15.',
     stark: 'Stark pulled the numbers — **Digitaholic MRR is +6.2% WoW**; I flagged the missing churn-cohort slide for the review.',
     vision: "Vision is on it — indexing sources now; I'll have a cited brief in your queue within the hour.",
     veronica: 'Veronica drafted it — held for your review since Ultron flagged a **client name** as sensitive.',
