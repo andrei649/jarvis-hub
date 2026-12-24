@@ -830,7 +830,7 @@ def _footage_hub(monkeypatch):
     return module
 
 
-def test_the_filmed_hub_reads_nothing_of_the_person_who_films(tmp_path, monkeypatch):
+def test_the_filmed_hub_inherits_only_what_the_operating_system_needs(tmp_path, monkeypatch):
     hub = _footage_hub(monkeypatch)
     hub.prepare(tmp_path)
     assert (tmp_path / hub.FOLDER / hub.NOTE).is_file()
@@ -843,6 +843,35 @@ def test_the_filmed_hub_reads_nothing_of_the_person_who_films(tmp_path, monkeypa
     assert "/mine" not in env.values() and env["PYTHON_DOTENV_DISABLED"] == "1"
     assert env["JARVIS_HOST"] == "127.0.0.1" and env["JARVIS_STRICT_LOCAL"] == "1"
     assert env["NERVA_FILE_BROWSER_DIRS"] == str(tmp_path / hub.FOLDER)
+
+
+def test_the_filmed_hub_uses_the_shipped_personas_and_schedules_not_the_checkouts_own(tmp_path, monkeypatch):
+    from agents.core.agent import identity_path, soul_path_for
+    from agents.core.heartbeat import HeartbeatScheduler
+
+    hub = _footage_hub(monkeypatch)
+    app, run = tmp_path / "app", tmp_path / "run"
+    run.mkdir()
+    beat = "---\nagent: {}\ncadence: every 1h\nenabled: {}\n---\nHello\n"
+    for name, text in {"_identity/IDENTITY": "shipped", "friday/SOUL": "shipped",
+                       "friday/HEARTBEAT": beat.format("friday", "false")}.items():
+        shipped = app / "agents" / f"{name}.md"
+        shipped.parent.mkdir(parents=True, exist_ok=True)
+        shipped.write_text(text, encoding="utf-8")
+        shipped.with_name(f"{shipped.stem}.local.md").write_text("mine", encoding="utf-8")
+    (app / "agents" / "friday" / "HEARTBEAT.local.md").write_text(beat.format("friday", "true"), encoding="utf-8")
+    # One of the owner's own, with no shipped file behind it.
+    (app / "agents" / "mine").mkdir()
+    (app / "agents" / "mine" / "HEARTBEAT.local.md").write_text(beat.format("mine", "true"), encoding="utf-8")
+    monkeypatch.setattr(hub, "REPO", app)
+    hub.prepare(run)
+    monkeypatch.setenv("JARVIS_APP_ROOT", str(app))
+    monkeypatch.setenv("JARVIS_USER_HOME", hub.environment(run, 45000, {})["JARVIS_USER_HOME"])
+    assert soul_path_for("friday").read_text(encoding="utf-8") == "shipped"
+    assert identity_path().read_text(encoding="utf-8") == "shipped"
+    beats = HeartbeatScheduler(app / "agents")
+    beats.load_all()
+    assert beats._heartbeat_configs == {}
 
 
 def test_the_filmed_hub_refuses_a_folder_that_holds_anything(tmp_path, monkeypatch):

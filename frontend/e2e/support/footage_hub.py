@@ -3,8 +3,9 @@
 ``scripts/hud_footage.mjs`` makes a new empty folder, names it in ``FOOTAGE_RUN_DIR``, and removes
 it after the take. Everything this hub writes goes there: its data, its keys, its home folder, and
 ``nerva-footage/old-notes.txt``, the one file the shot asks to delete. Nothing of the person who
-films is read: no ``.env``, no settings, no provider keys, no vault. A folder that already holds
-something is refused, so the delete on film can only ever reach the file made here.
+films is read: no ``.env``, no settings, no provider keys, no vault, and none of the ``*.local.md``
+personas and schedules this checkout may hold. A folder that already holds something is refused, so the
+delete on film can only ever reach the file made here.
 
 Nothing is mocked. This is ``serve.py`` with its own queue, worker, policy and audit log at their
 default settings; only the profile is new. The addresses of the local model servers stay at their
@@ -37,6 +38,13 @@ def prepare(run: Path) -> None:
     for name in ("home", "keys", "user", "tmp", "vault", FOLDER):
         (run / name).mkdir()
     (run / FOLDER / NOTE).write_text("Notes from last spring\n", encoding="utf-8")
+    # A profile's own persona or schedule wins over the checkout's, so each ``*.local.md`` here is
+    # covered by the shipped file, or by an empty one where nothing is shipped.
+    for own in (REPO / "agents").glob("*/*.local.md"):
+        shipped = own.with_name(own.name.replace(".local.md", ".md"))
+        covers = run / "user" / "souls" / ("" if own.parent.name == "_identity" else own.parent.name)
+        covers.mkdir(parents=True, exist_ok=True)
+        (covers / own.name).write_bytes(shipped.read_bytes() if shipped.is_file() else b"")
 
 
 def environment(run: Path, port: int, environ: dict[str, str]) -> dict[str, str]:
