@@ -356,6 +356,189 @@ def _confirm_choices(values, *, confirm_expensive, acknowledge_training, surface
     return None
 
 
+class AuxiliaryRouteEdit(BaseModel):
+    """H379 - one task's provider pin. ``provider: null`` brings the task back to this machine;
+    an empty ``model`` takes the provider's own cheap (or image-reading) default."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    task: str = Field(min_length=1, max_length=64)
+    provider: str | None = Field(max_length=64)
+    model: str = Field(default="", max_length=256)
+    acknowledge_egress: bool = False
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
+
+
+#: What leaves this machine when a task is given a cloud provider.
+_FROM_YOU = (": whatever is sent from the chat page, the terminal, an API client or a channel, pasted and piped "
+             "text included.")
+_EGRESS_SENDS = {
+    "session_title": "The first message of a new conversation, to name it" + _FROM_YOU,
+    "query_rewrite": "Your current message, to phrase the memory search" + _FROM_YOU,
+    "compression": ("Earlier turns of a conversation held on a channel, to summarise them. Never a conversation "
+                    "that has a message from the chat page, the terminal or an API client, a message you did not "
+                    "send yourself, or an answer that drew on a tool, saved memory, looked-up data, a file or a "
+                    "command."),
+    "vision": "The image and the question asked about it.",
+}
+
+
+def _auxiliary_usage(agents: dict, task: str) -> dict | None:
+    """What the ledger holds for one task, whatever row its caller charges."""
+    from agents.core.llm.auxiliary_routes import ledger_name
+
+    names = {"review": ("background_review",), "oneshot": (ledger_name(task), "btw")}.get(task, (ledger_name(task),))
+    rows = [agents[name] for name in names if name in agents]
+    if not rows:
+        return None
+    return {"calls": sum(int(r.get("calls", 0)) for r in rows),
+            "unmeasured_calls": sum(int(r.get("unmeasured_calls", 0)) for r in rows),
+            "unpriced_calls": sum(int(r.get("unpriced_calls", 0)) for r in rows),
+            "input_tokens": sum(int(r.get("input_tokens", 0)) for r in rows),
+            "output_tokens": sum(int(r.get("output_tokens", 0)) for r in rows),
+            "cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in rows), 6),
+            "ledger": list(names)}
+
+
+def _auxiliary_view(identity):
+    from agents.core import cost_tracker, settings_db
+    from agents.core.llm import auxiliary_routes as routes
+
+    local, _ = _task_view(identity)
+    saved, pinned = routes.saved_routes()
+    if any(row["model"] and not _displayable_model(row["model"]) for row in saved.values()):
+        raise ValueError("unavailable background model")
+    providers = routes.provider_choices()
+    by_id = {row["id"]: row for row in providers}
+    tasks = []
+    for task in (*(row["task"] for row in local["tasks"]), routes.VISION):
+        own = next((row for row in local["tasks"] if row["task"] == task), None)
+        # The environment's vision settings win over a saved choice, so they are what is shown.
+        by_environment = task == routes.VISION and routes.vision_from_environment()
+        route = None if by_environment else saved.get(task)
+        row = {"task": task, "cloud_allowed": task not in routes.LOCAL_ONLY,
+               "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": _EGRESS_SENDS.get(task, ""),
+               "managed": task in pinned, "local": own, "by_environment": by_environment,
+               "saved": task in saved}
+        if route is not None:
+            provider = by_id.get(route["provider"], {})
+            model = route["model"] or routes.default_model(task, route["provider"]) or None
+            row.update(provider=route["provider"], model=model, base_url=provider.get("base_url", ""),
+                       auto=False, egress=True, provider_default=not route["model"],
+                       source="managed setting" if task in pinned else "profile")
+        elif own is not None:
+            row.update(provider=local["provider"], model=own["model"], base_url=local["origin"] or "",
+                       auto=own["model"] is None, egress=False, provider_default=False,
+                       source=own["source"])
+        else:
+            row.update(_vision_row())
+        tasks.append(row)
+    view = {"profile": local["profile"], "scope": local["scope"], "active_model": local["active_model"],
+            "local_provider": local["provider"], "tasks": tasks, "providers": providers}
+    payload = json.dumps([str(settings_db.DB_PATH), local["revision"], saved, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    # Below the revision: what already happened never makes a tab stale.
+    agents = cost_tracker.get_summary()["agents"]
+    orch = get_orch()
+    router_, setting = getattr(orch, "llm_router", None), getattr(orch, "get_setting", None)
+    for row in tasks:
+        off = routes.features_off(row["task"], setting) if callable(setting) else ()
+        row["hold"] = (routes.standing_hold(router_, row["task"], row["provider"], row["model"] or "", off=off)
+                       if row["task"] in saved else None)
+        row["hold_text"] = routes.hold_text(row["hold"], off)
+        row["usage"] = _auxiliary_usage(agents, row["task"])
+        last = routes.last_outcome(row["task"])
+        row["last"] = None if last is None else {**last, "text": routes.HOLDS.get(last["reason"], "")}
+    return view, saved
+
+
+def _vision_row() -> dict:
+    """The vision role as the environment sets it (nothing is saved for it)."""
+    from agents.core.llm import model_roles
+    from agents.core.llm.auxiliary_routes import public_origin
+
+    row = model_roles.describe(only="vision")[0]
+    model = row.get("model") or None
+    if model is not None and not _displayable_model(model):
+        model = None
+    on = bool(row.get("configured"))
+    return {"provider": row.get("provider") or None, "model": model,
+            "base_url": public_origin(row.get("base_url")), "auto": not on,
+            "egress": on and row.get("local") is False, "provider_default": False,
+            "source": "environment" if on else "off"}
+
+
+def _edit_auxiliary_route(identity, edit):
+    """Under the settings lock: compare, check, record the consent, then store one leaf."""
+    from agents.core.llm import selection_guards as sg
+
+    view, saved = _auxiliary_view(identity)
+    row = next((r for r in view["tasks"] if r["task"] == edit.task), None)
+    invalid = nocache_json({"error": "invalid_auxiliary_route"}, status_code=422)
+    if row is None:
+        return invalid
+    if edit.revision != view["revision"] or row["managed"]:
+        return nocache_json({"error": "review_auxiliary_routes"}, status_code=409)
+    if row["by_environment"] and not (edit.provider is None and row["saved"]):
+        return nocache_json({"error": "environment_decides", "detail": (
+            "The JARVIS_ROLE_VISION_* or JARVIS_VLM_* variables in the environment decide who reads images. "
+            "Change them there and restart; nothing was saved.")}, status_code=409)
+    if edit.provider is None:
+        saved.pop(edit.task, None)
+    else:
+        if not row["cloud_allowed"]:
+            return nocache_json({"error": "local_only_task", "detail": row["local_only_reason"]}, status_code=422)
+        if edit.model and not _displayable_model(edit.model):
+            return invalid
+        saved[edit.task] = {"provider": edit.provider, "model": edit.model}
+    # Not route_only_problems: this is the route those rows are changed in.
+    problems = validate_category("llm", {"auxiliary_routes": saved})
+    if problems:
+        return nocache_json({"error": "invalid_auxiliary_route", "detail": problems[0]}, status_code=422)
+    if edit.provider is not None:
+        if not edit.acknowledge_egress:
+            return nocache_json({"error": "acknowledge_egress", "detail": row["sends"]}, status_code=409)
+        orch = get_orch()
+        choices = sg.choices_from_settings(
+            "llm", {"auxiliary_routes": {edit.task: saved[edit.task]}}, lambda key: None)
+        try:
+            findings = sg.enforce(choices, confirm_expensive=edit.confirm_expensive,
+                                  acknowledge_training=edit.acknowledge_training)
+            sg.record(findings, "background route", getattr(orch, "audit", None) if orch else None)
+        except sg.SelectionRefused as refused:
+            return nocache_json(refused.payload(), status_code=409)
+        except sg.ConsentNotRecorded as exc:
+            return nocache_json({"error": "consent_not_recorded", "detail": str(exc)}, status_code=503)
+    if put_category("llm", {"auxiliary_routes": saved}) != (1, []):
+        return nocache_json({"error": "review_auxiliary_routes"}, status_code=409)
+    logger.info("background route set: task=%s provider=%s", edit.task, edit.provider or "local")
+    return None
+
+
+@router.get("/api/model/auxiliary", dependencies=[Depends(admin_guard)])
+async def model_auxiliary(request: Request):
+    """H379 - every background task with its provider, model and address (or auto), why it
+    may stay local, and what it has used. No model is contacted and no key is returned."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view, _ = await asyncio.to_thread(_auxiliary_view, identity)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "auxiliary_routes_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/model/auxiliary", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True,
+                    "content": {"application/json": {"schema": AuxiliaryRouteEdit.model_json_schema()}}},
+})
+async def model_auxiliary_edit(request: Request):
+    """H379 - give one background task a cloud provider, or bring it back to this machine.
+    409 names what the owner has not yet acknowledged; nothing is stored until then."""
+    return await _reviewed_model_write(request, AuxiliaryRouteEdit, _edit_auxiliary_route, model_auxiliary,
+                                       "auxiliary_routes", "auxiliary_routes", "invalid_auxiliary_route")
+
+
 class FallbackEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")

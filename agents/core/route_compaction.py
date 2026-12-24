@@ -121,7 +121,7 @@ class PreparedRoute:
         if (
             type(self.prompt) is not str
             or type(prompt) is not str
-            or type(system) is not str
+            or not isinstance(system, str)      # the operating prompt is a str with its tiers on it
             or type(cached_input_tokens) is not int
             or cached_input_tokens < 0
             or type(tools) not in (tuple, list)

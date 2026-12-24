@@ -283,9 +283,10 @@ class PreparedComposerVisionBody(ComposerVisionBody):
 
 async def _prepare_config(*, refresh_catalog: bool = False, main_config=None):
     from agents.core.env_config import env_str
+    from agents.core.llm.auxiliary_routes import vision_env
     from agents.core.llm.vlm import resolve_vlm_config
 
-    provider = env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower()
+    provider = vision_env("JARVIS_ROLE_VISION_PROVIDER", env_str).strip().lower()
     if provider == "deepinfra":
         from agents.core.llm.vision_deepinfra import prepare_config
         return await prepare_config(force_refresh=refresh_catalog)
@@ -330,6 +331,14 @@ async def _selected_config(*, prompt: str, agent: str, session_id: str | None,
     if agent in LOCAL_ONLY_AGENTS and not config.is_local:
         raise VLMNotConfigured("vlm_local_only_unavailable")
     return turn, config
+
+
+def _refuse_local_only(agent: str, config) -> None:
+    """A strictly local agent's image is never offered to a cloud, reviewed or not."""
+    from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+    if agent in LOCAL_ONLY_AGENTS and not config.is_local:
+        raise VisionReviewRefused("vlm_local_only_unavailable")
 
 
 def _main_candidate(backend, model, route):
@@ -462,6 +471,7 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
             prompt=body.prompt, agent=body.agent, session_id=body.session_id,
             refresh_catalog=refresh_catalog,
         ) if body.selected_turn else (None, await _prepare_config(refresh_catalog=refresh_catalog)))
+        _refuse_local_only(body.agent, config)
         active_signature = None
         active_count = 0
         if body.active_image_handles:
@@ -540,6 +550,7 @@ async def _consume_prepared_review(body: PreparedComposerVisionBody, *, require_
         turn, config = (await _selected_config(
             prompt=body.prompt, agent=body.agent, session_id=body.session_id,
         ) if body.selected_turn else (None, resolve_vlm_config()))
+        _refuse_local_only(body.agent, config)
         if require_main and (turn is None or config.route_source != "auto:main"):
             raise VLMNotConfigured("vlm_main_image_route_unavailable")
         if body.active_image_handles and not require_main:

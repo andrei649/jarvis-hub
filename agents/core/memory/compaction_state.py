@@ -50,7 +50,7 @@ def commit(manager, clock, *, history_revision: int, history_digest: str,
         append_revision = history_revision
     if type(append_revision) is not int or append_revision != history_revision:
         return False
-    if tier not in {"local-digest", "local-auxiliary"}:
+    if tier not in {"local-digest", "local-auxiliary", "cloud-auxiliary"}:
         return False
     try:
         with manager._lock, persistence.session_snapshot_lock(clock.session_id):

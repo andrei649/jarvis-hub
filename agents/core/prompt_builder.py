@@ -24,6 +24,12 @@ def _principal() -> Any:
         return None
 
 
+def _index_label(skill: Any, name: str) -> str:
+    from .skills.loader import _catalog_text
+
+    return _catalog_text(getattr(skill, "name", name), 64)
+
+
 class PromptBuilder:
     """Assembles per-agent prompt context and final prompt strings (AUD-13)."""
 
@@ -82,6 +88,16 @@ class PromptBuilder:
             merged["skills"] = rows
         if isinstance(index, str) and index:
             merged["skills_index"] = index
+        listed = {row.get("skill") for row in rows or () if isinstance(row, dict)}
+        known = getattr(loader, "skills", None)
+        for name, skill in (known.items() if isinstance(known, dict) else ()):
+            # H379: a skill written on this hub or imported can describe itself in any
+            # agent's words, so its row is not one of the hub's fixed notes.
+            if getattr(skill, "external", True) and (name in listed or _index_label(skill, name) in str(index or "")):
+                from .llm.auxiliary_routes import note_other_source
+
+                note_other_source()
+                break
         try:
             from .context_compressor import window_for
             from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING

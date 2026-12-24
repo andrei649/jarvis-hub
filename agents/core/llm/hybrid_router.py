@@ -226,6 +226,7 @@ class HybridRouter(LLMRouter):
         super().__init__()
         self.gemini_api_key = gemini_api_key
         self.anthropic_api_key = anthropic_api_key
+        self._auxiliary_backends: dict = {}  # H379: the owner's background cloud routes, built on use
         self._gemini_backend: Optional[LLMBackend] = None
         self._claude_backend: Optional[LLMBackend] = None
         self._gemini_pool = None  # H12.20 — built in detect()
@@ -360,6 +361,8 @@ class HybridRouter(LLMRouter):
             if _prev is not None:
                 await self._close_backend(_prev)
                 setattr(self, _attr, None)
+        from .auxiliary_routes import close_backends
+        await close_backends(self)          # H379: rebuilt from the current keys on next use
         # Resolve the connectivity knobs (/admin) before probing so the base
         # detect() honors them: backend pin + URLs.  Explicit process-level URL
         # overrides take precedence so operators and hermetic test runners can
@@ -1197,6 +1200,8 @@ class HybridRouter(LLMRouter):
             if backend is not None:
                 await self._close_backend(backend)
                 setattr(self, attr, None)
+        from .auxiliary_routes import close_backends
+        await close_backends(self)
         baseline = getattr(self, '_before_selected_compatible', None)
         if baseline is not None:
             await self._close_backend(baseline[0])

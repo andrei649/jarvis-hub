@@ -970,7 +970,11 @@ class Agent:
             f"Respond as {self.name}.\n\n"
             f"{skill_hint}You can also hand off to another agent with '[handoff:agent_id]'."
         )
-        return append_reply_language(prompt, context.get("_reply_language"))
+        prompt = append_reply_language(prompt, context.get("_reply_language"))
+        from .llm.auxiliary_routes import prompt_built
+
+        prompt_built(prompt, text, (agent_context, loaded, rag_block))      # H379
+        return prompt
 
     @staticmethod
     def _note_archive_recall(basis: str, wrapped=None) -> None:
@@ -1259,7 +1263,9 @@ class Agent:
             prompt = build_cloud_prompt(self, prompt)
         system = self.model_system_prompt(backend, model, system)
         from . import trajectory
+        from .llm.auxiliary_routes import prompt_read
         trajectory.note_system(system)
+        prompt_read(prompt)         # H379: whether it holds more than this conversation
         pinned_window = selected_window(model)
         if pinned_window is not None:
             cap = pinned_window // 4

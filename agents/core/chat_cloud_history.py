@@ -129,6 +129,12 @@ def web_turn_active():
     return _turn.get() is not None
 
 
+def web_message() -> str | None:
+    """The HTTP request's own words in a web chat turn, before anything was added."""
+    scope = _turn.get()
+    return None if scope is None else scope.turn.message
+
+
 def selected_agent() -> str | None:
     """The desktop recipient, including the default normally left to classification."""
     scope = _turn.get()
@@ -228,6 +234,37 @@ def cloud_dispatch(dispatch):
     finally:
         physical.active = False
         _dispatch.reset(token)
+
+
+@contextmanager
+def background_dispatch(task, prompt, target, model, origin):
+    """H379 - an owner-approved background route inside a web chat turn.
+
+    The per-message choice still governs earlier turns: only a prompt built from this
+    message and nothing else may leave, so a title or a recall question of the message is
+    sent, and a summary of the conversation, or a message with notes or files composed
+    around it, is refused and stays local. The title is written after the reply, when the
+    turn's own scope has closed, so the permission is a new scope that lives for this one
+    call and carries the same destination, model and payload checks as a reply.
+    Outside a web turn there is nothing to add."""
+    scope = _turn.get()
+    if scope is None:
+        yield
+        return
+    from .llm.auxiliary_routes import RouteHeld, background_prompt
+
+    turn = scope.turn
+    if (turn.preload_skills or turn.message.lstrip().startswith("/")
+            or not prompt or prompt != background_prompt(task, turn.message)):
+        raise RouteHeld("web_history")
+    own = _TurnScope(turn)
+    token = _turn.set(own)
+    try:
+        with cloud_dispatch(_Dispatch(target.provider, model, target.scope, origin)):
+            yield
+    finally:
+        own.active = False
+        _turn.reset(token)
 
 
 @contextmanager

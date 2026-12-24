@@ -414,6 +414,22 @@ def _configured(router):
             continue
         seen.add(id(backend))
         yield resolve(router, backend, getattr(router, model_attr, "") or "")
+    # H379: a background route the owner chose is listed (and acknowledged) like the
+    # others, before its first call. The router's own adapter is not repeated.
+    from .auxiliary_routes import configured_backends
+
+    for backend, model in configured_backends(router):
+        if id(backend) not in seen:
+            seen.add(id(backend))
+            yield resolve(router, backend, model)
+
+
+def needs_acknowledgment(router, backend, model) -> bool:
+    """Whether unattended use of this route waits for the owner's acknowledgment."""
+    resolved = resolve(router, backend, model)
+    acks, readable = _read_ack()
+    return bool(resolved.warning) and not (readable and bool(resolved.scope)
+                                           and acks.get(resolved.provider) == resolved.scope)
 
 
 def posture(router, *, role_context=None):

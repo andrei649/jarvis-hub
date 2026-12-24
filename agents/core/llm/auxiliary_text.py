@@ -258,8 +258,11 @@ def local_json_schema_supported(router, task: str) -> bool:
     return json_schema_supported(router.local_backend, resolve_auxiliary_model(task, active_model))
 
 
-def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
-    """Bind one local route; private calls also bind the final HTTP request."""
+def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, charge: bool = True):
+    """Bind one local route; private calls also bind the final HTTP request.
+
+    H379: what the call used goes to the task's own row of the cost ledger, except where
+    the caller charges it itself (``review`` and ``/btw``, to their conversation)."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
     private_direct = private_direct or task == "review"
@@ -283,6 +286,19 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
         request_check = (_direct_local_request_check(
             router, backend, wire_model, prompt, system, max_tokens, temperature)
                          if task == "soul_description" or private_direct else None)
+        from .auxiliary_routes import metered
+
+        if not charge or task == "review":
+            return await run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                             json_schema, recover_reasoning, prefer_no_think, request_check)
+        with metered(task, wire_model, "local") as meter:
+            answer = await run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                               json_schema, recover_reasoning, prefer_no_think, request_check)
+            meter.dispatched = max(1, len(meter.usages))    # answered: at least one request went out
+            return answer
+
+    async def run(system, prompt, max_tokens, temperature, summary_idle, on_token,
+                  json_schema, recover_reasoning, prefer_no_think, request_check) -> str:
         from agents.core.session_runtime import answering
         from agents.core.turn_usage import model_usage_scope
         with answering(False), auxiliary_request_scope(
@@ -426,7 +442,8 @@ async def run_oneshot(
     prompt_chars = len(prompt) + len(system)
     model = None
     try:
-        generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct)
+        generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct,
+                                           charge=purpose != "btw")
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         options = {"recover_reasoning": True} if recover_reasoning else {}
         if prefer_no_think:
@@ -512,7 +529,7 @@ async def run_side_fork(router, conversation: str, question: str, *, system: str
     prompt = f"Conversation:\n{conversation}\n\nQuestion about this conversation: {question}"
     model = None
     try:
-        generate = prepare_local_auxiliary(router, "oneshot")
+        generate = prepare_local_auxiliary(router, "oneshot", charge=False)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         answer = await generate(system=system, prompt=prompt, max_tokens=max_tokens,
                                 temperature=temperature)

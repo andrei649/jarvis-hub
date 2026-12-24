@@ -1088,6 +1088,42 @@ at most 256 raw characters; surrounding ASCII spaces are removed. Invalid types,
 controls/nonprintable characters or oversized values refuse that auxiliary call without echoing
 the value or silently selecting another model. These settings do not install a
 model, choose a provider/URL/key, enable a feature, or add retries/cloud fallback.
+
+**Background routes (H379).** `GET /api/model/auxiliary` lists every task above plus
+image reading, with its provider, model, address, recorded use and why a saved route is
+not used now. `PUT` stores the owner's choice in the setting `llm.auxiliary_routes`,
+empty by default, so every task stays on this machine until the owner chooses otherwise.
+Only titles, recall rewriting and compression may name a cloud provider; review,
+acquisition, SOUL drafts and side calls stay local. A provider chosen without a model
+uses that provider's own low-cost default. The owner acknowledges what is sent when
+choosing. The agent's policy is read first: text of `frigga`, `ultron` and `howard`, of an
+unknown agent, of a guest or of a private turn stays local, as does everything when
+strict-local is on, cloud use is off or the turn itself must stay local. A title or a
+recall question leaves only when it is exactly the message sent to the chat route or on a
+channel. The chat route serves the chat page, the terminal and API clients alike, and the
+hub cannot tell typed text from pasted or piped text: a reply of `frigga` that is pasted or
+piped into a message to another agent counts as that message. Text the hub put together (a
+workflow step, a room, a webhook, a forward, an attachment) stays local. Older turns are
+summarised by a cloud only when the hub followed the conversation from its first message
+since it last started, every message in it was sent by the owner on a channel, and every
+answer was made from that conversation alone (beside the agent's own persona and the hub's
+fixed notes). One message through the chat route (chat page,
+terminal or API client) keeps the conversation's summaries local for good. So does one answer
+that drew on a tool, core or recalled memory, looked-up data such as mail or calendar, a
+file, a project file, a loaded skill, a skill that did not ship with the hub, or an approval
+result, and one reply no model wrote, such as a command's. Once core memory holds anything,
+every answer draws on it, so summaries always stay local.
+`memory.recall_enabled`, `memory.recall_query_rewrite`, `memory.compression_summarizer` and
+`memory.context_compression` are off as shipped; the panel names the setting that keeps a
+chosen task from running. A saved image-reading choice is not used when strict-local is on
+or cloud use is off; `JARVIS_ROLE_VISION_*` and `JARVIS_VLM_*` variables win over it, keep
+their own rules, and cannot be changed from the panel. An image sent to `frigga`, `ultron`
+or `howard` never goes to a remote model. The policy is checked again before each physical
+request. A cloud failure falls back to the local model, and a local failure never goes
+to a cloud. Use is recorded as `background:<task>` in the cost ledger. The
+`JARVIS_AUX_*` settings name the local model used when a task stays local. Console →
+Admin → Model Panel edits both, along with the main model and ensembles.
+
 SOUL drafts also require a proven direct loopback LM Studio or Ollama transport;
 their private persona text is checked against the selected model, prompt and
 request budget at dispatch.

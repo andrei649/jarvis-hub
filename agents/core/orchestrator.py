@@ -2546,6 +2546,12 @@ class Orchestrator:
             chat_type=chat_type,
         )
         try:
+            # H379: only a message the adapter marks as directly written (not a forward, an edit,
+            # an attachment's text or an observed one) may be titled or reworded by a cloud.
+            from .llm.auxiliary_routes import own_message
+
+            pending_scope.enter_context(own_message(
+                text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"
                     and chat_type in (None, "private") and current_principal().scope == "dm"):
                 # Fixed control commands read no conversation/project context.
@@ -3252,6 +3258,7 @@ class Orchestrator:
             # owner's word: the conversation leaves the clean list before it is stored
             # (the history write guard does too; this holds without it).
             await Orchestrator._note_turn_taint(self, self.session_id, "observed")
+            await Orchestrator._note_turn_message(self, text, channel)   # H379
             await self.memory.add_turn(self.session_id, "user", text, channel=channel,
                                        **({"contributors": []} if isinstance(self.memory, MemoryManager) else {}))
             own_messages.note_others(self.__dict__.get("checkpoints"), self.session_id)
@@ -4201,6 +4208,7 @@ class Orchestrator:
 
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
+        await Orchestrator._note_turn_message(self, text, channel)   # H379
         await self.memory.add_turn(self.session_id, "user", text, channel=channel,
                                    **Orchestrator._exchange_mark(self, local_hold.ask))
         self._note_own_message(text)
@@ -4585,6 +4593,7 @@ class Orchestrator:
 
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
+        await Orchestrator._note_turn_message(self, text, channel)   # H379
         await self.memory.add_turn(self.session_id, "user", text, channel=channel,
                                    **Orchestrator._exchange_mark(self, local_hold.ask))
         self._note_own_message(text)
@@ -4687,6 +4696,7 @@ class Orchestrator:
             return _retired_chat_agent_reply()
         else:
             target = self._route_candidates(intent) if intent.target_agents else ["jarvis"]
+        Orchestrator._note_turn_agents(self, target)                # H379
 
         context_window = self.get_setting("memory.context_window", 6)
         managed = self.get_setting("memory.context_compression", False)
@@ -5464,12 +5474,48 @@ class Orchestrator:
             manager.set_session_title, session, title, session_titles.MODEL,
             replace=(session_titles.FIRST_WORDS,)))
 
+    def _conversation_tracker(self):
+        """H379 — whose words each conversation holds, for the background cloud routes."""
+        tracker = self.__dict__.get("_conversation_agents")
+        if tracker is None:
+            from .llm.auxiliary_routes import ConversationAgents
+
+            tracker = self._conversation_agents = ConversationAgents()
+        return tracker
+
+    async def _note_turn_message(self, text: str, channel: str) -> None:
+        """H379 — called before a user message is stored: a message that is not the owner's
+        own, or a web chat's, keeps this conversation's summaries on this machine."""
+        await Orchestrator._conversation_tracker(self).note_message(
+            getattr(self, "memory", None), getattr(self, "session_id", None), text, channel,
+            owner=current_principal().admin is True)
+
+    def _note_turn_agents(self, agent_ids) -> None:
+        """H379 — remember who answers in this conversation, before any background work
+        reads it: a cloud background route needs every one of them to allow a cloud."""
+        Orchestrator._conversation_tracker(self).note_agents(getattr(self, "session_id", None), agent_ids)
+
+    def _conversation_agents_of(self, session_id: str, *, history: bool = False):
+        """An async callable naming the agents of *session_id*, or None when unknown.
+        *history* also checks every stored turn (a summary reads them all)."""
+        async def agents():
+            tracker = Orchestrator._conversation_tracker(self)
+            if not history:
+                return tracker.of(session_id)
+            return await tracker.in_history(self.memory, session_id, self.agents)
+        return agents
+
     def _session_titler(self):
-        """Strict-local generate() for the H413 session title, or ``None`` (as the H433
-        query rewrite: ``LLMRouter.local_backend`` only, never a cloud backend)."""
+        """generate() for the H413 session title, or ``None``. Strict-local
+        (``LLMRouter.local_backend`` only) unless the owner chose a cloud for this task
+        and every agent of the conversation may use one (H379)."""
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
+        from .llm.auxiliary_routes import capture_caller, cloud_route, generate_auxiliary
+
+        # The upgrade runs after the reply, when the turn's principal is gone.
+        caller, session = capture_caller(), str(getattr(self, "session_id", "") or "")
 
         def _supports_json_schema() -> bool:
             """H440 — whether the strict-local backend constrains an answer to a schema for
@@ -5477,16 +5523,17 @@ class Orchestrator:
             server address, so a model swap asks again)."""
             try:
                 from .llm.auxiliary_text import local_json_schema_supported
-                return local_json_schema_supported(router, "session_title")
+                return (cloud_route("session_title") is None
+                        and local_json_schema_supported(router, "session_title"))
             except Exception:           # no local backend, a bad override: no schema
                 return False
 
         async def _generate(*, system: str, prompt: str, json_schema: dict | None = None) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
             from .session_titles import MAX_TOKENS, SCHEMA_MAX_TOKENS, TEMPERATURE
             constrained = json_schema is not None and _supports_json_schema()
-            return await generate_local_auxiliary(
-                router, "session_title", system=system, prompt=prompt,
+            return await generate_auxiliary(
+                router, "session_title", agents=self._conversation_agents_of(session), caller=caller,
+                session_id=session, system=system, prompt=prompt,
                 max_tokens=SCHEMA_MAX_TOKENS if constrained else MAX_TOKENS, temperature=TEMPERATURE,
                 json_schema=json_schema if constrained else None)
 
@@ -5494,22 +5541,30 @@ class Orchestrator:
         return _generate
 
     def _query_rewriter(self):
-        """Strict-local generate() for the H433 query rewrite, or ``None``.
+        """generate() for the H433 query rewrite, or ``None``.
 
         The message is raw conversation content, so like _compression_summarizer
         this uses ``LLMRouter.local_backend`` only — the fail-closed accessor that
         never falls through to a cloud backend (no local backend ⇒ it raises and
-        the rewrite returns ""). Temperature 0 and 96 tokens, as in Hermes.
+        the rewrite returns "") — unless the owner chose a cloud for this task, the message is
+        exactly what came through the chat route or a channel, and every agent it goes to may
+        use a cloud (H379).
+        Temperature 0 and 96 tokens, as in Hermes.
         """
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
 
+        async def _turn_agents():
+            from .llm.auxiliary_routes import turn_agents
+            return turn_agents()
+
         async def _generate(*, system: str, prompt: str) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
+            from .llm.auxiliary_routes import generate_auxiliary
             from .memory.query_rewrite import MAX_TOKENS, TEMPERATURE
-            return await generate_local_auxiliary(
-                router, "query_rewrite", system=system, prompt=prompt,
+            return await generate_auxiliary(
+                router, "query_rewrite", agents=_turn_agents,
+                session_id=str(getattr(self, "session_id", "") or ""), system=system, prompt=prompt,
                 max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
 
         return _generate
@@ -6007,6 +6062,7 @@ class Orchestrator:
         channel_block = session_runtime.instructions_block()   # H076: this turn's prompt only
         remember_current_inputs(agent_id, text, plugin_block, runtime_block,
                                 "\n\n".join(b for b in (overlay, channel_block) if b))
+        message = text
         attachments = attached_block()   # H579: this turn's @file: section, never stored with the message
         if attachments:
             text = f"{text}\n\n{attachments}"
@@ -6059,8 +6115,16 @@ class Orchestrator:
         outcome_block = self._chat_outcome_block() if freeze_core else ""
         if outcome_block:
             parts.append(outcome_block)
+        # H379: only the hub's own fixed notes may stand beside the message and its history in a
+        # turn whose reply a cloud may later summarise; a part added above counts as mixed in.
+        fixed = {persona_block, runtime_block.strip()}
+        added = [attachments, *(part for part in parts if part not in fixed)]
         parts.append(base)
-        return "\n\n".join(parts)
+        built = "\n\n".join(parts)
+        from .llm.auxiliary_routes import turn_text_built
+
+        turn_text_built(built, message, added)
+        return built
 
     def _build_agent_prompt(self, agent, text: str, context: dict) -> str:
         from .prompt_builder import PromptBuilder
@@ -6800,7 +6864,7 @@ class Orchestrator:
                         if (isinstance(candidate, str) and candidate.strip()
                                 and len(candidate.encode("utf-8")) <= 8192):
                             summary = candidate
-                            summary_tier = "local-auxiliary"
+                            summary_tier = getattr(local, "tier", "local-auxiliary")
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -6912,6 +6976,10 @@ class Orchestrator:
             # automatic review is held, nothing else changes.
             await Orchestrator._note_turn_taint(self, self.session_id, RECALLED_UNPROVEN)
         called = turn_tools.collected()
+        # H379: a reply made with a tool, a lookup or anything else from outside the
+        # conversation keeps its summaries on this machine.
+        Orchestrator._conversation_tracker(self).note_reply(
+            getattr(self, "session_id", None), synthesized, plain=not called and not plugin_data)
         from .turn_usage import current_turn_usage
 
         from .turn_outcome import current_turn_outcome
@@ -7028,8 +7096,10 @@ class Orchestrator:
                 markers.append(f"[{reused_image_count} previous "
                                f"{'image' if reused_image_count == 1 else 'images'} referenced]")
             user_text = f"{question}\n" + "\n".join(markers)
+            await Orchestrator._note_turn_message(self, user_text, "web")   # H379
             await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media,
                                        **Orchestrator._exchange_mark(self, local_hold.ask))
+            Orchestrator._note_turn_agents(self, [agent_id])
             self._title_session(question, "web")
             await self._complete_llm_turn(
                 text=question, intent=intent, plugin_data={},
@@ -7141,33 +7211,40 @@ class Orchestrator:
         return route_name, model, backend
 
     def _compression_summarizer(self):
-        """Strict-local LLM summarizer for context compression, or ``None``.
+        """LLM summarizer for context compression, or ``None``.
 
         Only built when ``memory.compression_summarizer`` is on (default OFF).
         Mirrors the H20 background-review rail: the summarizer reads raw
         conversation content, so it uses ``LLMRouter.local_backend`` ONLY —
         the fail-closed accessor that never falls through to a cloud backend.
         No local backend ⇒ the call raises inside the compressor, which
-        degrades to its deterministic offline digest. Never cloud, never raises
-        into the turn.
+        degrades to its deterministic offline digest. Never raises into the turn.
+        H379: a cloud is used only when the owner chose one for this task, every agent that
+        ever answered in the conversation may use one, every message in it was sent by the
+        owner on a channel, and every answer was made from that conversation alone. ``tier`` on the returned callable says
+        where its last summary was written.
         """
         router = getattr(self, "llm_router", None)
         if router is None:
             return None
+        session = str(getattr(self, "session_id", "") or "")
 
         async def _summarize(prompt: str) -> str:
-            from .llm.auxiliary_text import generate_local_auxiliary
+            from .llm.auxiliary_routes import generate_auxiliary
             max_tokens = int(self.get_setting(
                 "memory.compression_summary_max_tokens", 256) or 256)
             # H674: streamed, and cut after the inactivity deadline with nothing
             # received, instead of holding the backend's whole read budget; a
             # degraded reply raises here, so it never becomes the summary.
             from .compaction_hold import IDLE_SETTING, idle_seconds
-            return await generate_local_auxiliary(
-                router, "compression", prompt=prompt,
+            _summarize.tier = "local-auxiliary"
+            return await generate_auxiliary(
+                router, "compression", agents=self._conversation_agents_of(session, history=True),
+                session_id=session, prompt=prompt,
                 system="You compress conversation context. Output only the summary.",
                 max_tokens=max_tokens, temperature=0.2,
-                summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)))
+                summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)),
+                on_cloud=lambda: setattr(_summarize, "tier", "cloud-auxiliary"))
 
         return _summarize
 
@@ -7749,6 +7826,7 @@ class Orchestrator:
         self, agent_ids: list[str], text: str, context: dict, plugin_data: dict = None
     ) -> dict[str, str]:
         from .route_compaction import planning_scope
+        Orchestrator._note_turn_agents(self, agent_ids)             # H379
         with planning_scope(self.session_id, enabled=bool(self.get_setting("memory.context_compression", False))):
             return await self._call_agents_parallel_prepared(agent_ids, text, context, plugin_data)
 
@@ -7985,6 +8063,9 @@ class Orchestrator:
         in_character = bool(cog is not None and cog.sub_enabled("honesty_enabled"))
         block = self._chat_outcome_block()
         if block:
+            from .llm.auxiliary_routes import note_other_source
+
+            note_other_source()     # H379
             responses = dict(responses)
             # Retain actual contributor IDs so SEC-B1's local synthesis floor stands.
             for aid, response in responses.items():

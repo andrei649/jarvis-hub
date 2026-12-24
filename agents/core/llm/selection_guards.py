@@ -419,6 +419,13 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
             saved = saved if isinstance(saved, list) else []
             choices += [Choice("llm.local_fallbacks", row["provider"], row["model"])
                         for row in rows if is_cloud_row(row) and row not in saved]
+    if isinstance(values.get("auxiliary_routes"), dict):          # H379: background routes
+        from .auxiliary_routes import default_model
+
+        for task, row in values["auxiliary_routes"].items():
+            if isinstance(row, dict) and isinstance(row.get("provider"), str):
+                model = str(row.get("model") or "").strip() or default_model(task, row["provider"])
+                choices.append(Choice(f"llm.auxiliary_routes.{task}", row["provider"], model))
     if values.get("openrouter_data_collection") == "allow":
         choices.append(Choice("llm.openrouter_data_collection", "openrouter", "", route="data_collection=allow"))
     return choices

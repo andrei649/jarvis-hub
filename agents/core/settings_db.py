@@ -270,6 +270,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
     dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
+    # H379 - {task: {provider, model}}: the cloud a background task may use. Empty = every
+    # one stays on this machine. Only PUT /api/model/auxiliary writes it (ROUTE_ONLY).
+    dict(category="llm", key="auxiliary_routes", value={}, label="Background tasks allowed a cloud provider (empty = all local)", kind="json"),
     dict(category="llm", key="local_fallbacks", value=[], label="Ordered fallback models, local or cloud (opt-in; at most 4)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
@@ -407,7 +410,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="security",key="sandbox_temp_max_age_hours", value=72,          label="Prune the managed sandbox cache's idle run directories after (hours, 1-8760)", kind="number"),
     # memory
     dict(category="memory",  key="max_turns",        value=100,                   label="Max turns per session",kind="number"),
-    # H413: name a session from its first message (then once by the local model).
+    # H413: name a session from its first message (then once by the local model, or the cloud chosen for titles).
     dict(category="memory",  key="session_titles",   value=True,                  label="Title sessions from their first message", kind="toggle"),
     # H218: archive chats idle for this many days (0 = never); H262: by the lifecycle sweep.
     dict(category="memory",  key="auto_archive_days", value=0,                    label="Archive chats idle for this many days (0 = never; pinned chats are never archived)", kind="number"),
@@ -423,7 +426,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="compression_micro_defrag_threshold_tokens", value=2000, label="Rolling summary defragmentation threshold (tokens)", kind="number"),
     # H427: fail closed when the pre-compression checkpoint did not land (Hermes compression.checkpoint_required).
     dict(category="memory",  key="compression_checkpoint_required", value=False, label="Keep the transcript uncompressed unless its evicted turns were archived", kind="toggle"),
-    dict(category="memory",  key="compression_summarizer", value=False,           label="LLM summarizer for evicted context (strict-local only)", kind="toggle"),
+    dict(category="memory",  key="compression_summarizer", value=False,           label="Model-written summaries of older turns (local model, or the cloud chosen in the Model Panel)", kind="toggle"),
     dict(category="memory",  key="compression_keep_first", value=0,               label="Protect first N turns from compression", kind="number"),
     # Two-tier compaction. Fractions of the MODEL's own window rather than a
     # token count, because 32k and 200k are different products and one number
@@ -460,7 +463,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="recall_timeout_s", value=8,                     label="Recall time limit (seconds)", kind="number"),
     # H433 — rewrite the message into one grounded retrieval question with the
     # strict-local model before recall. Off by default: it costs a model call.
-    dict(category="memory",  key="recall_query_rewrite", value=False,              label="Rewrite the recall query with the local model", kind="toggle"),
+    dict(category="memory",  key="recall_query_rewrite", value=False,              label="Reword the memory search with a model (local, or the cloud chosen in the Model Panel)", kind="toggle"),
     # H447 — the strict-local model reads the owner's message for lasting facts; each one
     # waits for the owner in Memory. Off by default: it costs a model call per message.
     dict(category="memory",  key="fact_extraction",  value=False,                 label="Look for facts in my messages with the local model (each waits for approval)", kind="toggle"),
@@ -1593,6 +1596,9 @@ ROUTE_ONLY: dict[tuple[str, str], str] = {
     # H443 — switching the gate off lets the review write memory on its own again: its
     # route records that in the intent log first, and refuses when it cannot.
     ("memory", "write_approval"): "Console → Memory → Long-Term Memory (POST /api/memory/approval)",
+    # H379 — a background route sends conversation text to a cloud: its route says what
+    # leaves, asks for that acknowledgement and records it before anything is stored.
+    ("llm", "auxiliary_routes"): "Console → Admin → Model Panel (PUT /api/model/auxiliary)",
 }
 
 
@@ -1619,6 +1625,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("channels", "directory"): "where Nerva's own messages go: it moves only by a settings write",
     ("llm", "default_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
+    ("llm", "auxiliary_routes"): _MODEL_CHOICE,
     ("llm", "local_fallbacks"): _MODEL_CHOICE,
     ("llm", "claude_model"): _MODEL_CHOICE,
     ("llm", "gemini_model"): _MODEL_CHOICE,
@@ -1739,7 +1746,7 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     """H255 — what a write of *value* stores over the row now holding *stored_json*: the
     stored ``${…}`` reference wherever *value* is what it expands to, so a save never
     writes the expanded secret (Hermes ``_preserve_env_ref_templates``)."""
-    if (cat, key) == ("llm", "auxiliary_models"):
+    if (cat, key) in {("llm", "auxiliary_models"), ("llm", "auxiliary_routes")}:
         # A form can echo the effective map. Keep each managed task's underlying
         # profile choice so removing the pin restores it, even on a sibling edit.
         pin = _managed().setting_pin(cat, key)
@@ -1820,6 +1827,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "auxiliary_models"):
             from .llm.auxiliary_text import auxiliary_models_problem
             err = auxiliary_models_problem(value)
+        if err is None and (cat, key) == ("llm", "auxiliary_routes"):
+            from .llm.auxiliary_routes import routes_problem
+            err = routes_problem(value)
         if err is None and (cat, key) == ("llm", "local_fallbacks"):
             from .llm.fallback_settings import fallback_problem
             err = fallback_problem(value)

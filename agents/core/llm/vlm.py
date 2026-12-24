@@ -460,6 +460,28 @@ class VLMBackend(LLMBackend):
     async def generate_vision_checked(self, model: str, prompt: str, images=None, system: str = "",
                               max_tokens: int = 1024, temperature: float = 0.2, *,
                               history=None) -> str:
+        """H379: every image request is charged to the vision row of the cost ledger."""
+        from .auxiliary_routes import ROUTE_PREFIX, VISION, metered
+
+        route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
+        with metered(VISION, model, route) as meter:
+            return await self._answer_vision(meter, model, prompt, images, system,
+                                             max_tokens, temperature, history)
+
+    def _vision_usage(self, data):
+        """What the server reported for one answer, in the shape of its own protocol."""
+        from . import tool_dialects
+
+        if self._wire_mode in ("responses", "xai_responses"):
+            from .responses_dialect import usage
+            return usage(data.get("usage") if isinstance(data, dict) else None)
+        return {"anthropic_messages": tool_dialects.anthropic_usage,
+                "ollama_chat": tool_dialects.ollama_usage,
+                "gemini_generate_content": tool_dialects.gemini_usage,
+                }.get(self._wire_mode, tool_dialects.compatible_usage)(data)
+
+    async def _answer_vision(self, meter, model, prompt, images, system, max_tokens, temperature,
+                             history) -> str:
         messages = (build_vision_history_messages(prompt, images or [], history, system,
                                                   self.max_image_dim)
                     if history is not None else
@@ -518,6 +540,7 @@ class VLMBackend(LLMBackend):
                 attempts = recovery.max_attempts if recovery is not None else 1
                 for attempt in range(attempts):
                     attempt_body = recovery.next_attempt() if recovery is not None else payload
+                    meter.dispatched += 1
                     async with self.client.stream(
                             "POST", endpoint, json=attempt_body,
                             headers=self._headers()) as response:
@@ -534,12 +557,15 @@ class VLMBackend(LLMBackend):
                     if recovery is not None:
                         recovery.check()
                     data = json.loads(result)
+                    meter.usages.append(self._vision_usage(data))
                     if recovery is not None and attempt + 1 < attempts and empty(data):
                         continue
                     return answer(data)
+        meter.dispatched += 1
         resp = await self.client.post(endpoint, json=payload, headers=self._headers())
         resp.raise_for_status()
         data = resp.json()
+        meter.usages.append(self._vision_usage(data))
         return answer(data)
 
     async def generate_vision(self, model: str, prompt: str, images=None, system: str = "",

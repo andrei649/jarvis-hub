@@ -87,6 +87,9 @@ class ProviderProfile:
     is_routing_aggregator: bool = False
     is_user_defined: bool = False
     catalog_upstream: str = ""
+    # H379 — the image-reading counterpart of ``default_aux_model``: a model this
+    # provider documents as accepting images, for a background vision route.
+    default_aux_vision_model: str = ""
 
     def __post_init__(self) -> None:
         if (type(self.supports_health_check) is not bool
@@ -186,8 +189,8 @@ class ProviderProfile:
 
     def default_vision_model(self) -> str | None:
         # Endpoint vision support does not prove that any particular fallback
-        # model accepts images. A provider must explicitly override this hook.
-        return None
+        # model accepts images. A provider must explicitly declare one (H379).
+        return self.default_aux_vision_model or None
 
     def get_max_tokens(self, model: str) -> int | None:
         return self.default_max_tokens
@@ -257,6 +260,7 @@ class ProviderProfile:
             "supports_vision": self.supports_vision,
             "supports_vision_tool_messages": self.supports_vision_tool_messages,
             "default_aux_model": self.default_aux_model,
+            "default_aux_vision_model": self.default_aux_vision_model,
             "default_max_tokens": self.default_max_tokens,
             "is_aggregator": self.is_aggregator,
             "is_routing_aggregator": self.is_routing_aggregator,
@@ -350,6 +354,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_env="GEMINI_API_KEY",
         capabilities=frozenset({"chat", "long-context", "vision", "cloud"}),
         fallback_models=("gemini-2.5-flash", "gemini-2.5-pro"),
+        default_aux_model="gemini-2.5-flash-lite", default_aux_vision_model="gemini-2.5-flash-lite",
         data_policy_note=("depends on the key: Google may use prompts sent with an unbilled (free-tier) "
                           "Gemini API key to improve its products; a billed key's are not"),
     ),
@@ -362,6 +367,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_env="ANTHROPIC_API_KEY",
         capabilities=frozenset({"chat", "reasoning", "vision", "cloud"}),
         fallback_models=(DEFAULT_CLAUDE_MODEL,),
+        default_aux_model="claude-haiku-4-5", default_aux_vision_model="claude-haiku-4-5",
         # Read from the same table the request path uses, so the profile cannot
         # advertise a rung the wire would reject.
         reasoning_efforts=vendor_efforts("anthropic"),
@@ -380,6 +386,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
                           "keeps requests off providers that store or train on prompts"),
         data_policy_models=(("*:free", "trains-on-inputs",
                              "OpenRouter's free variants are served by providers that may log and train on prompts"),),
+        default_aux_model="google/gemini-2.5-flash-lite",
+        default_aux_vision_model="google/gemini-2.5-flash-lite",
     ),
     ProviderProfile(
         id="deepinfra",
@@ -424,6 +432,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         default_base_url="https://api.openai.com/v1",
         capabilities=frozenset({"chat", "streaming", "cloud", "prompt-cache-key", "vision"}),
         reasoning_declarations={"gpt-4.1": (), "gpt-4.1-2025-04-14": ()},
+        # The only model this route admits, so it is also its cheapest one.
+        default_aux_model="gpt-4.1", default_aux_vision_model="gpt-4.1",
         data_policy="no-training", data_policy_note="OpenAI's API terms: API inputs are not used for training by default",
     ),
     ProviderProfile(

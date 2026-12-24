@@ -28,7 +28,11 @@ _AUTHORITY_KEYS = (
 
 
 def _read(env: Mapping[str, str] | None, name: str) -> str:
-    return str(env.get(name, "") or "") if env is not None else env_str(name, "")
+    if env is not None:
+        return str(env.get(name, "") or "")
+    from .auxiliary_routes import vision_env
+
+    return vision_env(name, env_str)
 
 
 class _ProviderView(Mapping[str, str]):
