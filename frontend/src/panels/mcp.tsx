@@ -26,12 +26,12 @@
      When the browser cannot reach the hub's address, the owner pastes the address the
      browser ended on; the panel relays its code and state with the start's binding (H692).
 */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPost } from '../api/client';
 /* The kit's words style is imported as noteS: McpPanel's status line is a `note` state. */
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
-import { FailureNote, Output, RevokeCard, ServerForm, ServerLog, said, type Failure, type Review } from './mcp-manage';
+import { FailureNote, Output, RevokeCard, ServerForm, ServerLog, endReview, said, useLook, type Failure, type Review } from './mcp-manage';
 
 export const MCP_PATH = '/api/admin/mcp';
 export const CATALOG_PATH = '/api/admin/mcp/catalog';
@@ -84,29 +84,36 @@ export function ReviewCard({ first, confirmed, onDone, onCancel }: { first: Revi
   const [review, setReview] = useState(first);
   const start = (r: Review) => new Set(r.tools.filter((t) => t.suggested).map((t) => t.name));
   const [chosen, setChosen] = useState<Set<string>>(() => start(first));
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'' | 'look' | 'install'>('');
   const [msg, setMsg] = useState<string | null>(null);
+  /* Without this card nobody can go on with the review: it ends with it, except under an install the owner asked for. */
+  const card = useRef({ gone: false, installing: false });
+  useEffect(() => {
+    const now = card.current; now.gone = false;
+    return () => { now.gone = true; if (!now.installing) endReview(first.id); };
+  }, [first.id]);
   const show = (r: Review) => { setReview(r); setChosen(start(r)); };
   const look = (trust?: string) => {
-    setBusy(true); setMsg(null);
+    setBusy('look'); setMsg(null);
     apiPost(`/api/admin/mcp/reviews/${encodeURIComponent(review.id)}/probe`, trust ? { trust } : {}, LOOK)
       .then((r: any) => show(r.review))
       .catch((err: any) => setMsg(`not checked · ${fail(err)}`))
-      .finally(() => setBusy(false));
+      .finally(() => setBusy(''));
   };
   const install = () => {
-    setBusy(true); setMsg(null);
+    setBusy('install'); setMsg(null); card.current.installing = true;
     const choice = { listing: review.listing, tools: review.tools.filter((t) => chosen.has(t.name)).map((t) => t.name), trust: review.trust };
     (confirmed ? apiPost('/api/admin/mcp/catalog/install', { ...confirmed, ...choice, review: review.id }, LOOK)
       : apiPost(`/api/admin/mcp/reviews/${encodeURIComponent(review.id)}/install`, choice, LOOK))
       .then((r: any) => onDone(String(r?.message || 'installed')))
       .catch((err: any) => {
+        card.current.installing = false;
+        if (card.current.gone) endReview(review.id);
         if (err?.body?.error === 'tools_changed' && err.body.review) { show(err.body.review); setMsg('the server changed its tools since you saw them; nothing was saved, choose again'); }
         else setMsg(`nothing was saved · ${fail(err)}`);
       })
-      .finally(() => setBusy(false));
+      .finally(() => setBusy(''));
   };
-  const cancel = () => { void apiDelete(`/api/admin/mcp/reviews/${encodeURIComponent(review.id)}`, { admin: true }).catch(() => { /* it ends by itself */ }); onCancel(); };
   const toggle = (name: string) => setChosen((now) => { const next = new Set(now); if (!next.delete(name)) next.add(name); return next; });
   const tokens = review.tools.filter((t) => chosen.has(t.name)).reduce((sum, t) => sum + t.prompt_tokens, 0);
   const again = review.kind === 'installed';
@@ -117,13 +124,13 @@ export function ReviewCard({ first, confirmed, onDone, onCancel }: { first: Revi
         <>
           <p style={{ margin: 0 }}>{review.server} answered in {review.connect_ms} ms and offers {review.tools.length} {review.tools.length === 1 ? 'tool' : 'tools'}. {again ? 'The ticked ones are offered now.' : 'It is stopped again and nothing is saved.'} Tool texts are written by the server.</p>
           <label style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}>
-            <input type="checkbox" checked={review.trust === 'full'} disabled={busy} onChange={(ev) => look(ev.target.checked ? 'full' : 'read-only')} /> Also allow tools the server does not mark read-only (their calls ask for approval)
+            <input type="checkbox" checked={review.trust === 'full'} disabled={!!busy} onChange={(ev) => look(ev.target.checked ? 'full' : 'read-only')} /> Also allow tools the server does not mark read-only (their calls ask for approval)
           </label>
           <ul aria-label={`choose the tools of ${review.server}`} style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {review.tools.map((t) => (
               <li key={t.name} style={{ padding: '3px 0', overflowWrap: 'anywhere' }}>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'baseline' }}>
-                  <input type="checkbox" checked={chosen.has(t.name)} disabled={busy || t.findings.length > 0} onChange={() => toggle(t.name)} />
+                  <input type="checkbox" checked={chosen.has(t.name)} disabled={!!busy || t.findings.length > 0} onChange={() => toggle(t.name)} />
                   <bdi style={mono}>{t.name}</bdi>
                 </label>
                 <div>{t.read_only ? 'Server reports read-only' : t.callable ? 'May make changes' : 'May make changes; not callable at read-only access'} · about {t.prompt_tokens} tokens of each prompt</div>
@@ -143,14 +150,14 @@ export function ReviewCard({ first, confirmed, onDone, onCancel }: { first: Revi
           <FailureNote failure={review.failure} />
           <Output lines={review.output} />
           {review.state === 'sign_in' && <SignIn name={review.server} oauth={null} next="checking its tools" onChanged={() => look()} />}
-          <button className="tool-btn" disabled={busy} onClick={() => look()}>check again</button>
+          <button className="tool-btn" disabled={!!busy} onClick={() => look()}>check again</button>
         </>
       )}
       {busy && <div role="status">asking the server…</div>}
       {msg && <div role="status" style={{ color: 'var(--amber)' }}>{msg}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-        {review.state === 'ready' && <button className="tool-btn" disabled={busy} onClick={install}>{again ? `Save ${count}` : `Install with ${count}`}</button>}
-        <button className="tool-btn" disabled={busy} onClick={cancel}>{again ? 'Close' : 'Cancel'}</button>
+        {review.state === 'ready' && <button className="tool-btn" disabled={!!busy} onClick={install}>{again ? `Save ${count}` : `Install with ${count}`}</button>}
+        <button className="tool-btn" disabled={busy === 'install'} onClick={onCancel}>{again ? 'Close' : 'Cancel'}</button>
       </div>
     </section>
   );
@@ -165,6 +172,7 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
+  const ask = useLook();
 
   const body = () => ({ ...request, ...(serverName.trim() ? { server_name: serverName.trim() } : {}),
     ...(Object.keys(inputs).length ? { inputs } : {}) });
@@ -181,8 +189,8 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
     if (!plan) return;
     setBusy(true); setMsg(null);
     const typed = Object.fromEntries(Object.entries(secrets).filter(([, v]) => v.trim()));
-    apiPost('/api/admin/mcp/catalog/reviews', { ...body(), confirm: plan.digest, ...(Object.keys(typed).length ? { secrets: typed } : {}) }, LOOK)
-      .then((r: any) => { setSecrets({}); setReview(r.review); })
+    ask('/api/admin/mcp/catalog/reviews', { ...body(), confirm: plan.digest, ...(Object.keys(typed).length ? { secrets: typed } : {}) })
+      .then((found) => { setSecrets({}); setReview(found); })
       .catch((err: any) => {
         setSecrets({});
         if (err?.status === 409 && err?.body?.error === 'plan_changed') { setPlan(err.body.plan); setRead(false); setMsg('what would run changed; read it again'); return; }
@@ -434,10 +442,11 @@ export function McpPanel() {
     typeof window !== 'undefined' ? deepLinkRequest(window.location.search) : null);
   const [note, setNote] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
+  const ask = useLook();
   const reviewTools = (name: string) => {
     setNote(`asking ${name} for its tools…`);
-    apiPost(`/api/admin/mcp/${encodeURIComponent(name)}/review`, {}, LOOK)
-      .then((r: any) => { setNote(null); setReview(r.review); })
+    ask(`/api/admin/mcp/${encodeURIComponent(name)}/review`, {})
+      .then((found) => { setNote(null); setReview(found); })
       .catch((err: any) => setNote(`not checked · ${fail(err)}`));
   };
   const [consentSessionIds, setConsentSessionIds] = useState<Record<string, string>>({});
@@ -482,12 +491,12 @@ export function McpPanel() {
           ))}
         </section>
       )}
-      {installing && <InstallCard request={installing} onCancel={() => setInstalling(null)}
+      {installing && <InstallCard key={`${installing.name} ${installing.link_config || ''}`} request={installing} onCancel={() => setInstalling(null)}
         onDone={(m) => { setInstalling(null); setNote(m); reloadAll(); }} />}
       {adding ? <ServerForm onDone={finish} onReview={(r) => { setAdding(false); setNote(null); setReview(r); }} onCancel={() => setAdding(false)} />
         : <button className="tool-btn" style={{ marginTop: 4 }} onClick={() => setAdding(true)}>add a server</button>}
       {review && <ReviewCard key={review.id} first={review} onCancel={() => setReview(null)}
-        onDone={(m) => { setReview(null); setNote(m); reloadAll(); }} />}
+        onDone={(m) => { setReview((now) => (now?.id === review.id ? null : now)); setNote(m); reloadAll(); }} />}
       <ul aria-label="your MCP servers" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {rows.map((s) => {
           const sid = (consentSessionIds[s.name] || '').trim();

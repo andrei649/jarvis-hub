@@ -913,6 +913,12 @@ function MCPPage({ onToast }) {
   const [review, setReview] = useState(null);
   const [chosen, setChosen] = useState([]);
   const [asking, setAsking] = useState(false);
+  // H549: a look nobody waits for any more is given up, and the hub forgets it.
+  const look = useRef(null);
+  const shown = useRef(null);              // the review to end when the page goes away
+  const left = useRef(false);
+  const stopLook = () => { if (look.current) look.current.abort(); look.current = null; };
+  useEffect(() => () => { left.current = true; stopLook(); if (shown.current) dropReview(shown.current); }, []);
 
   const fetchServers = () => {
     setLoading(true);
@@ -926,26 +932,30 @@ function MCPPage({ onToast }) {
     const body = { name:form.name, transport:form.transport };
     if (form.transport === 'stdio') body.command = form.command;
     else body.url = form.url;
+    const mine = look.current = new AbortController();
     setAsking(true);
-    reviewCall('', body)
+    reviewCall('', body, mine.signal)
       .then(d=>{
+        if (mine.signal.aborted) { dropReview(d.review.id); return; }
         if (d.review.state === 'ready') { showReview(d.review); return; }
         endReview(d.review);
         onToast(_t('admin.error_prefix')+(d.review.failure ? d.review.failure.message+' '+d.review.failure.fix : ''));
       })
-      .catch(e=>onToast(_t('admin.error_prefix')+e.message))
-      .finally(()=>setAsking(false));
+      .catch(e=>{ if (!mine.signal.aborted) onToast(_t('admin.error_prefix')+e.message); })
+      .finally(()=>{ if (look.current === mine || !look.current) setAsking(false); });
   };
 
-  const reviewCall = (path, body) => afetch('/api/admin/mcp/reviews'+path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+  const dropReview = (id) => { afetch('/api/admin/mcp/reviews/'+encodeURIComponent(id), {method:'DELETE'}).catch(()=>{}); };
+  const reviewCall = (path, body, signal) => afetch('/api/admin/mcp/reviews'+path, {method:'POST', signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
     .then(r=>r.json().then(d=>{ if (!r.ok) { const err = new Error(d.message||d.error); err.review = d.review; throw err; } return d; }));
-  const showReview = (r) => { setReview(r); setChosen(r.tools.filter(t=>t.suggested).map(t=>t.name)); };
-  const endReview = (r) => { setReview(null); afetch('/api/admin/mcp/reviews/'+encodeURIComponent(r.id), {method:'DELETE'}).catch(()=>{}); };
+  const showReview = (r) => { shown.current = r.id; setReview(r); setChosen(r.tools.filter(t=>t.suggested).map(t=>t.name)); };
+  const endReview = (r) => { shown.current = null; setReview(null); dropReview(r.id); };
   const installReview = () => {
     setAsking(true);
+    shown.current = null;                    // the owner asked for the install: leaving does not undo it
     reviewCall('/'+encodeURIComponent(review.id)+'/install', {listing:review.listing, tools:chosen, trust:review.trust})
       .then(()=>{ onToast(_t('mcp.add_success')); setReview(null); setShowForm(false); setForm({name:'',transport:'stdio',command:'',url:''}); fetchServers(); })
-      .catch(e=>{ if (e.review && e.review.state === 'ready') showReview(e.review); onToast(_t('admin.error_prefix')+e.message); })
+      .catch(e=>{ if (left.current) dropReview(review.id); else shown.current = review.id; if (e.review && e.review.state === 'ready') showReview(e.review); onToast(_t('admin.error_prefix')+e.message); })
       .finally(()=>setAsking(false));
   };
 
@@ -1026,7 +1036,7 @@ function MCPPage({ onToast }) {
             : h(InputRow,{label:_t('mcp.url'), value:form.url, onChange:v=>setForm({...form,url:v})}),
           h('div',{style:{display:'flex',gap:8,marginTop:8}},
             h('button',{type:'submit',className:'admin-btn is-primary',disabled:asking}, _t('mcp.add_submit')),
-            h('button',{type:'button',className:'admin-btn', onClick:()=>setShowForm(false)}, _t('oracle.sync_btn') ? 'Anulează' : 'Anulează'),
+            h('button',{type:'button',className:'admin-btn', onClick:()=>{ stopLook(); setShowForm(false); }}, _t('oracle.sync_btn') ? 'Anulează' : 'Anulează'),
           ),
         )
       : h('button',{className:'admin-btn is-primary', onClick:()=>setShowForm(true)}, _t('mcp.add_btn')),

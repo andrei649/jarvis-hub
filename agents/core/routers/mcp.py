@@ -25,9 +25,10 @@ The stateful / app-coupled machinery STAYS in web.py and is reached at request t
 The orchestrator is reached via `get_orch()`.
 """
 
+import asyncio
 import logging
 import sys
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -1422,7 +1423,7 @@ async def _confirmed_plan(body: CatalogInstall, orch):
 
 
 @router.post("/api/admin/mcp/catalog/reviews", dependencies=_WRITE)
-async def admin_mcp_catalog_review(body: CatalogInstall):
+async def admin_mcp_catalog_review(body: CatalogInstall, request: Request):
     """H549 — start a confirmed catalog entry (or link) to see its tools. Saves nothing.
 
     Refused unless ``confirm`` is the digest of the plan as it is now (428 with the plan when
@@ -1436,7 +1437,7 @@ async def admin_mcp_catalog_review(body: CatalogInstall):
     plan, srv, values, refusal = await _confirmed_plan(body, orch)
     if refusal is not None:
         return refusal
-    return await _begin_review(orch, srv, kind=plan["origin"], values=values, plan=plan,
+    return await _begin_review(request, orch, srv, kind=plan["origin"], values=values, plan=plan,
                                suggest=_suggestion(plan["tools_allow"], plan["tools_deny"]))
 
 
@@ -1505,7 +1506,32 @@ def _shown_command(srv) -> str:
     return scrub_credentials(str(getattr(srv, "command", None) or getattr(srv, "url", None) or ""))
 
 
-async def _begin_review(orch, srv, *, kind: str, suggest, values=None, target=None, plan=None):
+@asynccontextmanager
+async def _while_asked_for(request: Request, desk, review_id: str):
+    """End the review when the page or terminal that asked for it goes away before the answer:
+    the answer carries its id, so nobody could install or cancel it any more."""
+    from agents.core.mcp.review import ReviewError
+
+    gone = False
+
+    async def watch() -> None:
+        nonlocal gone
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        gone = True
+        with suppress(ReviewError):
+            await desk.cancel(review_id)
+
+    watcher = asyncio.create_task(watch(), name="mcp-review-disconnect")
+    try:
+        yield
+    finally:
+        if not gone:                             # else the cancel is under way: let it finish
+            watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
+async def _begin_review(request: Request, orch, srv, *, kind: str, suggest, values=None, target=None, plan=None):
     from core.mcp.client import _saved_row
 
     from agents.core.mcp.review import ReviewError, desk_for
@@ -1516,7 +1542,8 @@ async def _begin_review(orch, srv, *, kind: str, suggest, values=None, target=No
                                   target=target, plan=plan)
         _audit(orch, "mcp.check", f"the owner started the MCP server {srv.name} to look at its tools",
                {"server": srv.name, "origin": kind, "transport": srv.transport, "runs": _shown_command(srv)})
-        await desk.probe(review.id)
+        async with _while_asked_for(request, desk, review.id):
+            await desk.probe(review.id)
     except ReviewError as exc:
         return _review_error(exc)
     return nocache_json({"ok": review.state == "ready", "review": review.payload()})
@@ -1527,7 +1554,7 @@ async def _review_refusal(name: str):
 
 
 @router.post("/api/admin/mcp/reviews", dependencies=_WRITE)
-async def admin_mcp_review_new(req: MCPServerConfig):
+async def admin_mcp_review_new(req: MCPServerConfig, request: Request):
     """H548 — start a typed definition to see its tools and what the scan found. Saves nothing.
 
     The definition passes the checks of ``POST /api/admin/mcp`` first. The answer's ``review``
@@ -1546,19 +1573,19 @@ async def admin_mcp_review_new(req: MCPServerConfig):
         srv, values, _dropped = _checked_server(req)
     except _ConfigRefused as exc:
         return exc.response
-    return await _begin_review(orch, srv, kind="typed", suggest=_suggestion(req.tools_allow, req.tools_deny),
+    return await _begin_review(request, orch, srv, kind="typed", suggest=_suggestion(req.tools_allow, req.tools_deny),
                                values=values)
 
 
 @router.post("/api/admin/mcp/{name}/review", dependencies=_WRITE)
-async def admin_mcp_review(name: str):
+async def admin_mcp_review(name: str, request: Request):
     """H548 — list every tool an installed server offers now, chosen or not. The review's
     install saves another choice; cancelling it changes nothing."""
     orch, srv, refusal = _owned_server(name)
     refusal = refusal or await _review_refusal(name)
     if refusal is not None:
         return refusal
-    return await _begin_review(orch, srv, kind="installed", target=srv, suggest=_suggestion(None, None, srv))
+    return await _begin_review(request, orch, srv, kind="installed", target=srv, suggest=_suggestion(None, None, srv))
 
 
 @router.post("/api/admin/mcp/reviews/{review_id}/probe", dependencies=_WRITE)
@@ -2102,7 +2129,8 @@ async def mcp_server_rpc(message: dict, request: Request):
 # After ``DELETE …/{name}/oauth``: that one is answered first for a server named "reviews".
 @router.delete("/api/admin/mcp/reviews/{review_id}", dependencies=_WRITE)
 async def admin_mcp_review_cancel(review_id: str):
-    """H549 — drop a review: the typed keys go, and a sign-in made for it is revoked."""
+    """H549 — drop a review: what the hub is asking the server for it is given up, the typed keys
+    go, and a sign-in made for it is revoked."""
     from agents.core.mcp.review import ReviewError, desk_for
 
     orch = get_orch()

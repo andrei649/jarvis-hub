@@ -491,9 +491,9 @@ export async function apiPostZip<T = unknown>(path: string, data: Blob): Promise
 }
 
 export async function apiPost<T = unknown>(path: string, body?: unknown,
-  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number; idempotencyKey?: string }): Promise<T> {
-  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined || opts?.idempotencyKey !== undefined)
-    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs,
+  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number; idempotencyKey?: string; signal?: AbortSignal }): Promise<T> {
+  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined || opts?.idempotencyKey !== undefined || opts?.signal)
+    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs, ...(opts?.signal && { signal: opts.signal }),
         headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined }
     : undefined;
   const res = await request('POST', path, body, reqOpts);

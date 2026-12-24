@@ -8,6 +8,7 @@ through the hub's admin routes over a real manager, settings writer and secret s
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -34,7 +35,7 @@ ADMIN = {"X-Admin-Token": "h549-admin"}
 KEY = "typed-by-the-owner-93"
 
 PEER = '''
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 folder = Path(sys.argv[1])
 with open(folder / "starts", "a", encoding="utf-8") as out:
@@ -46,6 +47,8 @@ for line in sys.stdin:
     if msg.get("id") is None:
         continue
     if msg["method"] == "initialize":
+        while (folder / "held").exists():
+            time.sleep(0.01)
         out = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                "serverInfo": {"name": "shelf", "version": "1"}}
     elif msg["method"] == "tools/list":
@@ -350,6 +353,78 @@ async def test_a_cancelled_or_expired_review_keeps_nothing(shelf, monkeypatch):
         await asyncio.sleep(0.01)
     assert cat.staging("shelf") is None
     shelf.untouched()
+
+
+async def _asked(shelf, starts):
+    """The server was started *starts* times and the last one is still asked for its answer."""
+    while len(shelf.starts()) < starts or not _alive(shelf.starts()[-1]["pid"]):
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("at", ["another look", "the install"])
+async def test_a_cancel_ends_what_the_hub_is_doing_with_the_server_at_once(shelf, at):
+    _, review = await shelf.check()
+    (shelf.folder / "held").touch()                 # from now on the server never answers
+    url, choice = f"/reviews/{review['id']}", {"listing": review["listing"], "tools": ["find"]}
+    asking = asyncio.create_task(shelf.post(url + "/probe" if at == "another look" else url + "/install",
+                                            {} if at == "another look" else choice, status=404))
+    await asyncio.wait_for(_asked(shelf, 2), 10)
+    gone = await shelf.client.request("DELETE", "/api/admin/mcp" + url)
+    assert gone.status_code == 200, gone.text
+    assert (await asyncio.wait_for(asking, 10))["error"] == "review_not_found"
+    assert cat.staging("shelf") is None
+    shelf.untouched()
+    # The name is free again: the next look does not wait for the one given up.
+    (shelf.folder / "held").unlink()
+    assert (await shelf.check())[1]["state"] == "ready"
+
+
+async def test_a_cancel_that_comes_too_late_leaves_the_installed_server_and_its_key(shelf, monkeypatch):
+    _, review = await shelf.check()
+    desk = review_mod.desk_for(shelf.orch.mcp)
+    confirm, late = desk._confirm, []
+
+    async def confirmed(*args):
+        await confirm(*args)
+        late.append(asyncio.create_task(desk.cancel(review["id"])))     # runs before the install goes on
+
+    monkeypatch.setattr(desk, "_confirm", confirmed)
+    await shelf.post(f"/reviews/{review['id']}/install", {"listing": review["listing"], "tools": ["find"]})
+    with pytest.raises(review_mod.ReviewError, match="ended"):
+        await late[0]
+    assert shelf.orch.mcp.servers["shelf"].is_connected()
+    assert cat._real_store().get("mcp.secret.shelf.SHELF_LOGIN") == KEY
+
+
+async def test_a_look_whose_page_or_terminal_went_away_is_given_up_and_keeps_nothing(shelf, monkeypatch):
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config(web.app, host="127.0.0.1", port=0, lifespan="off",
+                                           log_config=None, access_log=False))
+    monkeypatch.setattr(server, "capture_signals", contextlib.nullcontext)      # the test runner owns the signals
+    serving = asyncio.create_task(server.serve())
+    try:
+        while not server.started:
+            assert not serving.done(), serving
+            await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        plan = (await shelf.post("/catalog/preview", {"name": "shelf"}))["plan"]
+        (shelf.folder / "held").touch()
+        async with httpx.AsyncClient(headers=ADMIN, base_url=f"http://127.0.0.1:{port}", trust_env=False) as page:
+            for n, (path, body) in enumerate([
+                    ("/catalog/reviews", {"name": "shelf", "confirm": plan["digest"], "secrets": {"SHELF_LOGIN": KEY}}),
+                    ("/reviews", {"name": "mine", "command": shelf.command})], 1):
+                asking = asyncio.create_task(page.post("/api/admin/mcp" + path, json=body))
+                await asyncio.wait_for(_asked(shelf, n), 10)
+                asking.cancel()                     # the answer, and the review's id with it, reaches nobody
+                desk = review_mod.desk_for(shelf.orch.mcp)
+                async with asyncio.timeout(10):
+                    while desk.reviews or shelf.orch.mcp.under_review or cat.staging("shelf") or cat.staging("mine"):
+                        await asyncio.sleep(0.01)
+        shelf.untouched()
+    finally:
+        server.should_exit = True
+        await serving
 
 
 async def test_a_key_the_hub_may_not_hand_over_stops_the_look(shelf, monkeypatch):

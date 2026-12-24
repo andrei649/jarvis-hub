@@ -33,6 +33,28 @@ export type Review = {
   holds_keys?: string[];
 };
 
+export const endReview = (id: string) => {
+  void apiDelete(`/api/admin/mcp/reviews/${encodeURIComponent(id)}`, { admin: true }).catch(() => { /* it ends by itself */ });
+};
+
+/** Ask the hub to start a server and list its tools. The look belongs to the card that asked: when that card
+    goes away, or asks again, the request is given up (the hub then stops the server and forgets the typed keys)
+    and an answer that was already on its way is ended, never shown. */
+export function useLook(): (path: string, body: unknown) => Promise<Review> {
+  const asking = useRef<AbortController | null>(null);
+  useEffect(() => () => asking.current?.abort(), []);
+  return (path, body) => {
+    asking.current?.abort();
+    const mine = new AbortController();
+    asking.current = mine;
+    return new Promise((answer, refuse) => {             // given up: neither, nobody waits any more
+      apiPost(path, body, { admin: true, timeoutMs: WAIT_MS, signal: mine.signal }).then((r: any) => {
+        if (mine.signal.aborted) endReview(r.review.id); else answer(r.review);
+      }).catch((err: any) => { if (!mine.signal.aborted) refuse(err); });
+    });
+  };
+}
+
 const CLASS_WORDS: Record<string, string> = {
   auth: 'sign-in problem', configuration: 'settings problem', outage: 'server unavailable',
   incompatible: 'not compatible', stopped: 'stopped',
@@ -119,13 +141,13 @@ export function ServerForm({ server, onDone, onReview, onCancel }: { server?: an
       .then((r: any) => setTested(r)).catch((err: any) => setMsg(`not tested · ${said(err)}`)).finally(() => setBusy(''));
   };
   /* A new server is saved from the review of its tools; one that does not answer keeps this form. */
+  const ask = useLook();
   const look = () => {
     setBusy('save'); setMsg(null); setTested(null);
-    apiPost('/api/admin/mcp/reviews', body, { admin: true, timeoutMs: WAIT_MS }).then((r: any) => {
-      const review: Review = r.review;
+    ask('/api/admin/mcp/reviews', body).then((review) => {
       if (review.state !== 'failed') { onReview?.(review); return; }
       setTested({ ok: false, failure: review.failure, output: review.output });
-      void apiDelete(`/api/admin/mcp/reviews/${encodeURIComponent(review.id)}`, { admin: true }).catch(() => { /* it ends by itself */ });
+      endReview(review.id);
     }).catch((err: any) => setMsg(`not saved · ${said(err)}`)).finally(() => setBusy(''));
   };
   const save = () => {

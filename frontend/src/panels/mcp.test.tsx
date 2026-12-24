@@ -15,6 +15,7 @@ const PLAN = {
 };
 const CATALOG = { commit: '9c0560f8e6', total: 66, counts: { ok: 66 }, http_client_enabled: false, entries: [
   { name: 'linear', status: 'ok', auth: 'oauth', description: 'Linear issues', url: 'https://mcp.linear.app/mcp', installed: false },
+  { name: 'notion', status: 'ok', auth: 'oauth', description: 'Notion pages', url: 'https://mcp.notion.com/mcp', installed: false },
   { name: 'context7', status: 'ok', auth: 'none', description: 'Library docs', url: 'https://mcp.context7.com/mcp', installed: true },
 ] };
 const SERVERS = { servers: [
@@ -27,8 +28,8 @@ function hub(routes) {
   global.fetch = vi.fn(async (url, init = {}) => {
     const method = init.method || 'GET';
     const body = init.body ? JSON.parse(init.body) : undefined;
-    calls.push({ url: String(url), method, body });
-    const a = routes(String(url), method, body);
+    calls.push({ url: String(url), method, body, signal: init.signal });
+    const a = await routes(String(url), method, body);
     return { ok: a.status < 400, status: a.status, json: async () => a.body };
   });
   return calls;
@@ -225,6 +226,95 @@ describe('MCP panel', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/reviews/rev-1'))).toBe(true));
     expect(screen.queryByRole('region', { name: 'tools of vendor' })).toBeNull();
+  });
+
+  /* A look the hub has not answered yet: the test answers it with `late`. */
+  const waiting = (path) => {
+    let late; const answer = new Promise((done) => { late = (review) => done({ status: 200, body: { ok: true, review } }); });
+    const calls = hub((url, method) => (method === 'DELETE' ? { status: 200, body: { ok: true } }
+      : url.endsWith(path) ? answer : base(url, method)));
+    const asked = () => calls.find((c) => c.url.endsWith(path));
+    const ended = (id) => calls.some((c) => c.method === 'DELETE' && c.url.endsWith(`/reviews/${id}`));
+    return { late, asked, ended };
+  };
+  const installs = (name) => fireEvent.click(screen.getByRole('button', { name: `install ${name}` }));
+  const checkCatalogEntry = async () => {
+    const card = await screen.findByRole('dialog');
+    fireEvent.click(await within(card).findByLabelText('I have read what will run'));
+    fireEvent.click(within(card).getByRole('button', { name: 'Start it and list its tools' }));
+    return card;
+  };
+  const typeServer = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'add a server' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'vendor' } });
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'https://mcp.example.test/mcp' } });
+    fireEvent.click(screen.getByRole('button', { name: 'choose its tools…' }));
+  };
+
+  it.each([
+    ['the install card is cancelled', '/catalog/reviews', async () => {
+      await screen.findByRole('button', { name: 'install linear' }); installs('linear');
+      const card = await checkCatalogEntry();
+      return () => fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+    }],
+    ['the add form is cancelled', '/api/admin/mcp/reviews', async () => {
+      typeServer();
+      return () => fireEvent.click(within(screen.getByRole('region', { name: 'add an MCP server' })).getByRole('button', { name: 'cancel' }));
+    }],
+    ['the owner leaves the panel', '/api/admin/mcp/reviews', async (leave) => { typeServer(); return leave; }],
+    ['the owner leaves while an installed server is asked', '/remote/review', async (leave) => {
+      fireEvent.click(await screen.findByRole('button', { name: 'choose the tools of remote' })); return leave;
+    }],
+  ])('gives up the look and drops its late answer when %s (H549)', async (_what, path, start) => {
+    const { late, asked, ended } = waiting(path);
+    const { unmount } = render(<McpPanel />);
+    const stop = await start(unmount);
+    await waitFor(() => expect(asked()).toBeTruthy());
+    expect(asked().signal.aborted).toBe(false);
+    stop();
+    expect(asked().signal.aborted).toBe(true);          // the hub stops the server and forgets the keys
+    late(REVIEW);                                       // an answer that was already on its way
+    await waitFor(() => expect(ended('rev-1')).toBe(true));
+    expect(screen.queryByRole('region', { name: 'tools of vendor' })).toBeNull();
+  });
+
+  it('ends an open list with its card, but not an install the owner asked for (H549)', async () => {
+    let refuse;
+    const calls = hub((url, method) => (method === 'DELETE' ? { status: 200, body: { ok: true } }
+      : url.endsWith('/remote/review') ? { status: 200, body: { ok: true, review: { ...REVIEW, server: 'remote', kind: 'installed' } } }
+      : url.endsWith('/rev-1/install') ? new Promise((done) => { refuse = () => done({ status: 502, body: { error: 'install_failed' } }); })
+      : base(url, method)));
+    const ended = () => calls.filter((c) => c.method === 'DELETE' && c.url.endsWith('/reviews/rev-1')).length;
+    const open = async () => {
+      const { unmount } = render(<McpPanel />);
+      fireEvent.click(await screen.findByRole('button', { name: 'choose the tools of remote' }));
+      return { unmount, save: await screen.findByRole('button', { name: 'Save 1 tool' }) };
+    };
+    (await open()).unmount();
+    expect(ended()).toBe(1);
+    const second = await open();
+    fireEvent.click(second.save);
+    await waitFor(() => expect(refuse).toBeTruthy());
+    second.unmount();
+    expect(ended()).toBe(1);
+    refuse();                                           // it failed after all: nothing is left waiting
+    await waitFor(() => expect(ended()).toBe(2));
+  });
+
+  it('starts over for another catalog entry, and ends the open list of the one before (H549)', async () => {
+    const { late, ended } = waiting('/catalog/reviews');
+    const { unmount } = render(<McpPanel />);
+    await screen.findByRole('button', { name: 'install linear' }); installs('linear');
+    await checkCatalogEntry();
+    late(REVIEW);
+    expect(await screen.findByRole('region', { name: 'tools of vendor' })).toBeTruthy();
+    installs('notion');
+    const card = await screen.findByRole('dialog', { name: /notion/ });
+    expect(await within(card).findByTestId('will-run')).toBeTruthy();      // its own plan, unread
+    expect(within(card).getByLabelText('I have read what will run').checked).toBe(false);
+    expect(screen.queryByRole('region', { name: 'tools of vendor' })).toBeNull();
+    expect(ended('rev-1')).toBe(true);
+    unmount();
   });
 
   it('tests an installed server and saves another choice of its tools (H548)', async () => {

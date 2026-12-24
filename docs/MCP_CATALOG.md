@@ -183,7 +183,9 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
 The choice is saved as exact names (`tools_selected`), so a tool the server adds later stays
 hidden until you choose it under **choose tools…**. When you edit the server's command, address or
 working folder, none of its tools is offered until you choose again. A changed choice that cannot be saved leaves the
-earlier one. A check ends after 15 minutes, when you cancel it, or with the hub. Typed secrets are
+earlier one. A check ends after 15 minutes, when you cancel it, or with the hub. A cancel does not
+wait for the server: what the hub is asking it is given up and the program is stopped. The same
+happens when the page or the terminal that asked goes away before the tools are listed. Typed secrets are
 then gone and a sign-in made for it is revoked (a hub that is stopped meanwhile only forgets it).
 
 **A server you type** (HUD "add a server", `nerva mcp add`, `POST /api/admin/mcp/reviews`) takes the

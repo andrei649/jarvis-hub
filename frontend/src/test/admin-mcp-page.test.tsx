@@ -51,4 +51,26 @@ describe('the older admin page', () => {
     await waitFor(() => expect(calls.find(([, url]) => url.endsWith('/install'))[2]).toEqual({ listing: 'l1', tools: ['find'], trust: 'read-only' }));
     await waitFor(() => expect(said.at(-1)).toBe('mcp.add_success'));
   });
+
+  it.each(['cancels the form', 'leaves the page'])('gives up the look and drops its late answer when the owner %s (H549)', async (how) => {
+    const calls = []; let late;
+    const answer = new Promise((done) => { late = () => done(new Response(JSON.stringify({ ok: true, review: REVIEW }), { status: 200 })); });
+    vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+      calls.push([opts.method || 'GET', url, opts.signal]);
+      return url.endsWith('/reviews') ? answer : new Response(JSON.stringify({ ok: true, servers: [] }), { status: 200 });
+    }));
+    const said = [];
+    const { MCPPage } = adminPage();
+    const { unmount } = render(React.createElement(MCPPage, { onToast: (m) => said.push(m) }));
+    fireEvent.click(await screen.findByText('mcp.add_btn'));
+    fireEvent.change(document.querySelector('form input'), { target: { value: 'mine' } });
+    fireEvent.click(screen.getByText('mcp.add_submit'));
+    const signal = await waitFor(() => { const asked = calls.find(([, url]) => url.endsWith('/reviews')); expect(asked).toBeTruthy(); return asked[2]; });
+    if (how === 'leaves the page') unmount(); else fireEvent.click(screen.getByText('Anulează'));
+    expect(signal.aborted).toBe(true);
+    late();
+    await waitFor(() => expect(calls.some(([method, url]) => method === 'DELETE' && url.endsWith('/reviews/rev-1'))).toBe(true));
+    expect(screen.queryByText(/mcp\.choose_tools/)).toBeNull();
+    expect(said).toEqual([]);
+  });
 });

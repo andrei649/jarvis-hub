@@ -20,7 +20,8 @@ A tool the scan flagged cannot be chosen. The choice is saved as exact names
 (``tools_selected``), so a tool the server adds later stays hidden. The same three steps,
 with ``target`` set, choose again among the tools of an installed server; a failure then
 leaves its earlier choice. A review ends after :data:`REVIEW_TTL` seconds, with the hub, or
-when the owner cancels it; a sign-in made for it is then revoked and forgotten.
+when the owner cancels it, also while the server is being asked; a sign-in made for it is then
+revoked and forgotten.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ import logging
 import secrets
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -87,6 +88,8 @@ class Review:
     raw_keys: list[str] = field(default_factory=list)
     trust: str = "read-only"
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    asking: asyncio.Task | None = None    # the server is being started and asked; a cancel ends it
+    cancelled: bool = False
 
     def payload(self) -> dict:
         return {
@@ -178,7 +181,7 @@ class ReviewDesk:
     def get(self, review_id: str) -> Review:
         review = self.reviews.get(review_id)
         if review is None or review.expires <= time.monotonic():
-            raise ReviewError("review_not_found", "this review ended; start again", 404)
+            raise _ended()
         return review
 
     def staged(self, name: str) -> MCPServer | None:
@@ -214,8 +217,29 @@ class ReviewDesk:
             return review
 
     async def cancel(self, review_id: str) -> None:
+        """End a review. What the hub is asking the server for it is given up first; an install
+        past its last check finishes, and is then no review any more (404)."""
         async with self._changing:
+            review = self.get(review_id)
+            if review.asking is not None and review.asking.cancel():
+                review.cancelled = True
+            async with review.lock:              # the server it started is stopped by then
+                pass
             await self._close(self.get(review_id))
+
+    async def _ask(self, review: Review, work: Coroutine[Any, Any, None]) -> None:
+        """Run *work*, which :meth:`cancel` may end."""
+        review.asking = asyncio.ensure_future(work)
+        try:
+            await review.asking
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            if not review.cancelled or (caller is not None and caller.cancelling()):
+                raise                            # the caller itself is being stopped
+        finally:
+            review.asking = None
+        if review.cancelled:
+            raise _ended()
 
     async def _close(self, review: Review) -> None:
         if review.lock.locked():
@@ -285,7 +309,7 @@ class ReviewDesk:
             raise ReviewError("review_busy", "this server is being checked or installed right now; wait for it")
         async with review.lock:
             review.trust = trust or review.trust
-            await self._look(review)
+            await self._ask(review, self._look(review))
         return review
 
     async def _look(self, review: Review) -> None:
@@ -334,7 +358,7 @@ class ReviewDesk:
                             if review.target is None and n.startswith(catalog.SECRET_PREFIX))
             keep = False
             try:
-                await self._confirm(review, srv, chosen)
+                await self._ask(review, self._confirm(review, srv, chosen))
                 if review.target is None:
                     self._commit_new(review, srv, save, held)
                     keep = True
@@ -450,6 +474,10 @@ class ReviewDesk:
         is stopped for the supervisor to bring back (:meth:`MCPServer.refresh_tools`)."""
         if live.is_connected():
             await live.refresh_tools()
+
+
+def _ended() -> ReviewError:
+    return ReviewError("review_not_found", "this review ended; start again", 404)
 
 
 def _named(names: list[str]) -> str:
