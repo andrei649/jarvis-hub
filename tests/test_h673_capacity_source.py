@@ -5,6 +5,7 @@ The hub, its routes, its router and both local backends are real. The model serv
 loopback that reads only so much, as LM Studio and Ollama do; it reports its limit, or keeps it to
 itself, or names it only when it refuses.
 """
+import asyncio
 import contextlib
 import json
 import threading
@@ -15,6 +16,7 @@ import httpx
 import pytest
 
 from agents.core import context_engines, session_runtime, settings_db
+from agents.core.context_compressor import ContextCompressor
 from agents.core.llm import effective_window as windows
 from agents.core.llm.base import LMStudioBackend, OllamaBackend
 from agents.core.llm.local_model_inventory import (
@@ -232,6 +234,25 @@ async def test_after_a_refusal_as_too_long_the_next_messages_are_compacted_until
     assert (await talk.say("Friday, thank you."))["reply"] == "Hello." and talk.server.refused == refused
 
 
+@pytest.mark.parametrize("stopped", ["checkpoint", "time"])
+async def test_a_smaller_size_refuses_no_request_when_the_conversation_cannot_be_compacted(desk, monkeypatch, stopped):
+    talk = await desk(ModelServer(reports=9_000), turns=5)         # this much fits what it is planned with
+    if stopped == "checkpoint":
+        settings_db.put_category("memory", {"compression_checkpoint_required": True})
+        monkeypatch.setattr(talk.orch, "precompress_providers", [], raising=False)
+    else:
+        async def never(*_args, **_kwargs):
+            await asyncio.sleep(30)
+
+        settings_db.put_category("memory", {"compression_preflight_timeout_seconds": 0.05})
+        monkeypatch.setattr(ContextCompressor, "compact", never)
+    talk.orch.load_runtime_settings()
+    reply = await talk.say()
+    assert reply["reply"] == "Hello.", reply
+    assert "Note 0." in talk.server.sent[-1][1]
+    assert told(reply, "context_overflow_blocked"), "the owner hears that nothing was compacted"
+
+
 async def test_a_model_loaded_again_with_more_is_planned_with_that(desk):
     talk = await desk(ModelServer(reads=9_000), turns=5)
     await talk.say()
@@ -329,6 +350,24 @@ def test_a_mixture_none_of_whose_models_gives_a_window_is_an_estimate():
     assert unknown.capacity("moa:any").estimated and unknown.authoritative_tokens() is None
     assert unknown.tokens == 32_768, "it still bounds the request, as before"
     assert (known.capacity("moa:any").source, known.authoritative_tokens()) == ("provider", 16_384)
+
+
+async def test_the_meter_names_the_list_only_for_a_model_that_is_in_it(desk, monkeypatch):
+    talk = await desk(ModelServer(), turns=1)
+    chosen = session_runtime.TurnRuntime(channel="web", session="selected", cloud_allowed=True, provider="anthropic",
+                                         model="unheard-of-9", model_source="session")      # and it has no key now
+    monkeypatch.setattr(session_runtime, "choice_for", lambda _router, _agent: chosen)
+    meter = await talk.meter()
+    assert (meter["model"], meter["capacity"]["tokens"], meter["capacity"]["source"]) == (
+        "unheard-of-9", 32_000, "default")
+    monkeypatch.setattr(session_runtime, "chosen_window", lambda _frame=None: {"unheard-of-9": 90_000})
+    assert (await talk.meter())["capacity"]["source"] == "list"
+
+
+def test_a_size_lowered_below_the_one_the_server_reports_does_not_say_that_it_reported_none():
+    capacity = windows.EffectiveWindow(loaded=4_096, ceiling=(3_072, False)).capacity(MODEL)
+    assert (capacity.tokens, capacity.estimated) == (3_072, True)
+    assert "did not report" not in capacity.words and "refused" in capacity.words
 
 
 async def test_the_warning_when_a_smaller_model_is_chosen_says_that_its_size_is_an_estimate(desk):

@@ -7880,6 +7880,8 @@ class Orchestrator:
         turn_state = active_compaction()
         if turn_state is not None and turn_state.session_id != sid:
             turn_state = None
+        # H673: a budget below this is an aim; what is longer than it and fits here is not refused.
+        room = turn_state.room if shared_budget is not None and turn_state is not None else 0
         pressure = compressor._used(turns, anchor)
         idle = False
         if turn_state is not None:
@@ -7943,6 +7945,9 @@ class Orchestrator:
                 task.add_done_callback(consume_late_result)
                 if turn_state is not None:
                     turn_state.warn_blocked("timeout", tokens=pressure, threshold=threshold)
+                if policy.window(model) < room and pressure < room:
+                    return {"compressed": False, "kept": rows, "kept_first": [], "summary": "",
+                            "tokens": compressor._used(rows)}
                 raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
             return task.result()
         if attempt_needed and not turn_state.attempts.take():
@@ -8020,7 +8025,8 @@ class Orchestrator:
             elif view and view[-1].get("synthetic_handoff"):
                 turn_state.warn_blocked("handoff", tokens=pressure, threshold=threshold)
                 raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
-        if result.get("checkpoint_aborted") and int(result.get("tokens") or 0) >= int(result.get("window") or 0):
+        if result.get("checkpoint_aborted") and int(result.get("tokens") or 0) >= max(
+                int(result.get("window") or 0), room):
             # H427 — a required checkpoint did not land, so no turn was evicted (old images
             # may be); a prompt that cannot fit unsummarised is refused rather than sent over
             # the window.

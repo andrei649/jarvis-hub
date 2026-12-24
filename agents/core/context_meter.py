@@ -202,7 +202,7 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
 async def _capacity(orch: Any, choice: Any, agent: str, model: str, policy: Any) -> Capacity:
     """What the model of the next message reads at once. Its own server is asked where the hub
     has one; without an answer the figure is the estimate the compaction plans with."""
-    from .llm.effective_window import Capacity, read_window
+    from .llm.effective_window import Capacity, read_window, table_source
     from .session_runtime import chosen_window, route_for
 
     found = None
@@ -218,7 +218,9 @@ async def _capacity(orch: Any, choice: Any, agent: str, model: str, policy: Any)
         return found
     listed = chosen_window(choice).get(model) if choice else None
     planned = int(listed or policy.window(model))
-    return found if found is not None and found.tokens == planned else Capacity(planned, "list")
+    if found is not None and found.tokens == planned:
+        return found
+    return Capacity(planned, "list" if listed or model in policy.per_model else table_source(model))
 
 
 def _engine(orch: Any) -> dict:

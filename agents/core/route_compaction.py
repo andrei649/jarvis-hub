@@ -297,6 +297,8 @@ async def plan_shared(history, router, build, stage, parameters, session):
     for _ in range(3):
         candidates, _, candidate, aim = await routes_for(history)
         floor = min(floor, candidate) if floor is not None else candidate
+        if turn is not None:
+            turn.room = floor
         staged = await stage(min(floor, aim), candidates)
         routes, prompts, needed, _ = await routes_for(staged.text)
         if needed < floor:

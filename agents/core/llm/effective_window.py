@@ -18,8 +18,8 @@ from dataclasses import dataclass, replace
 
 logger = logging.getLogger('jarvis.llm.effective_window')
 
-#: Where a capacity comes from, in the words the owner reads. The ones in ESTIMATES were not
-#: reported by the provider for this model as it runs now.
+#: Where a capacity comes from, in the words the owner reads. The ones in ESTIMATES are not a number
+#: the provider gave for this model as it runs now.
 SOURCES = {
     'provider': 'given by the provider',
     'settings': 'set in Settings as the Ollama context size',
@@ -27,7 +27,7 @@ SOURCES = {
     'list': 'the provider did not report a limit; this is the one in the model list',
     'family': 'the provider did not report a limit; this is the usual one of the model family',
     'default': 'the provider did not report a limit; this is a small default for a model Nerva does not know',
-    'learned': 'the provider did not report a limit; this was lowered after it refused a longer request',
+    'learned': 'lowered after the provider refused a longer request',
 }
 ESTIMATES = frozenset({'list', 'family', 'default', 'learned'})
 

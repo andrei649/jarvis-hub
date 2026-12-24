@@ -896,7 +896,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
             raise DataHandlingRefused("invalid local fallback window")
         window, sized = request
         prompt, instructions = sized["prompt"], sized["system"]
-        (compaction or TurnCompaction("", False, 0)).guard_request(**sized)
+        (compaction or TurnCompaction("", False, 0)).guard_request(**sized, window=window)
         order.request_tokens = request_room(**sized)[0]
 
         with order.dispatch(window.authoritative_tokens(), text_prompt=prompt):

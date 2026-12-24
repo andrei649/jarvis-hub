@@ -97,7 +97,7 @@ report a limit. What happens then depends on **Compress long context** (Settings
   model is loaded, so the first message after a start can still go out with the estimate.
 - Off: nothing is shortened, and no message asks the server (`/context` does). When a request passes
   60% of a size the provider did not report with the model, the reply carries a notice that names the
-  size and where it comes from: once in a conversation, and again only if that source changes.
+  size and where it comes from: once in a conversation, and again only if the model or that source changes.
 
 If a provider refuses a request as too long, Nerva plans that model smaller for an hour: with the
 limit the refusal names, or else with three quarters of what was sent, marked as an estimate. The

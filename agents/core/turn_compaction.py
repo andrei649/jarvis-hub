@@ -46,6 +46,8 @@ class TurnCompaction:
     _route_key: tuple | None = None
     #: What the model of this turn reads at once and how that is known (``effective_window.Capacity``).
     capacity: object | None = field(default=None, repr=False)
+    #: How long the history may be for the planned size, where it is compacted for a smaller one (H673).
+    room: int = 0
     sent: dict[str, Sent] = field(default_factory=dict, repr=False)      # by model
     #: The models this conversation was already told about, with compression off (H673).
     _told: set[tuple[str, str]] = field(default_factory=set, repr=False)

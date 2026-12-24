@@ -505,6 +505,18 @@ async def test_a_row_too_small_for_the_conversation_is_skipped_and_the_next_one_
     assert "lm-studio/backup: the conversation does not fit this model" in notices(payload)
 
 
+async def test_the_notice_about_a_long_conversation_names_the_size_of_the_model_that_answers(hub):
+    """H673: "backup" is in no list, so its size is an estimate; the first model's is another one."""
+    for n in range(6):
+        await hub.orch.memory.add_turn(hub.sid, "user", f"Note {n}. " + "a long note of words " * 800)
+    order(local_row())
+    hub.answers = {"anthropic": 529, "lm-studio": lambda row: local_reply(stream=row.stream)}
+    payload = await hub.ask()
+    assert payload["said"] == "local answer"
+    said, = [row["text"] for row in payload["notices"] if row["code"] == "context_overflow_blocked"]
+    assert "taken to read 32,000 tokens at once (estimated:" in said
+
+
 @pytest.mark.parametrize("first", ["anthropic", "gemini"])
 async def test_a_gemini_3_row_continues_tool_calls_that_it_did_not_make(hub, monkeypatch, first):
     """Gemini 3 answers 400 when the first call of a step carries no signature."""
