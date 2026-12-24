@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from itertools import groupby
 
 from .pack import review
 
@@ -29,22 +30,48 @@ _SPLITS = (
                r"\s+(?P<right>.+)$", re.IGNORECASE),
 )
 _FILLER = frozenset({"the", "a", "an", "it", "its", "is", "was", "are", "este", "e", "un", "o"})
-#: A sign that changes an answer counts like a word; other punctuation does not count.
-_TOKEN = re.compile(r"\w+|[-+*/=<>#%^°$€£&~]")
-_APOSTROPHES = str.maketrans("", "", "'\u2019\u02bc")
+#: Punctuation that changes an answer; every symbol (+ < ≤ √ ° €) does too, but for these.
+_SIGNS = frozenset("-*/#%‰&")
+_NO_SIGNS = frozenset("©®™")
+_APOSTROPHES = str.maketrans("", "", "'`\u00b4\u2019\u02bc")
 _DASHES = str.maketrans("\u2212\u2013\u2014", "---")
 
 
+def _part(ch: str) -> str:
+    """``"w"`` for a character of a word (its marks included), *ch* for a sign, else ``""``."""
+    kind = unicodedata.category(ch)[0]
+    if ch.isalnum() or ch == "_" or kind == "M":
+        return "w"
+    return ch if ch in _SIGNS or (kind == "S" and ch not in _NO_SIGNS) else ""
+
+
 def _tokens(text: str) -> list[str]:
-    text = unicodedata.normalize("NFC", text).casefold().translate(_APOSTROPHES).translate(_DASHES)
-    tokens = _TOKEN.findall(re.sub(r"(?<=[^\W\d])-(?=[^\W\d])", " ", text))
-    while len(tokens) > 1 and tokens[0] in _FILLER:
-        tokens.pop(0)
+    """The words and signs of *text*, each sign on its own; other punctuation does not count."""
+    text = unicodedata.normalize("NFC", text).translate(_APOSTROPHES).translate(_DASHES)
+    text = re.sub(r"(?<=[^\W\d])-(?=[^\W\d])", " ", text)
+    tokens: list[str] = []
+    for part, run in groupby(text, _part):
+        if part:
+            same = "".join(run)
+            tokens += [same] if part == "w" else same      # "++" is two signs
     return tokens
 
 
+def _wanted(answer: str) -> list[str]:
+    """What must be typed: the card's answer without its leading "the" or "it is". A small
+    word in capitals is a name ("E minor", "O negative", "IT security") and stays."""
+    tokens = _tokens(answer)
+    while len(tokens) > 1 and tokens[0].casefold() in _FILLER and not tokens[0].isupper():
+        tokens.pop(0)
+    return [token.casefold() for token in tokens]
+
+
 def _without_accents(text: str) -> str:
-    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    """*text* without accents; a number stays as it is (10² is not 102), and so do the marks
+    that are letters of their own in other scripts."""
+    if text.isnumeric():
+        return text
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not "\u0300" <= ch <= "\u036f")
 
 
 def _one_slip(a: str, b: str) -> bool:
@@ -57,6 +84,8 @@ def _one_slip(a: str, b: str) -> bool:
 
 
 def _grade(expected: list[str], typed: list[str]) -> tuple[int, str]:
+    while len(typed) > len(expected) and typed[0] in _FILLER:
+        typed = typed[1:]
     if not typed:
         return 0, "no answer"
     if typed == expected:
@@ -103,16 +132,17 @@ def check_answer(card: dict, typed: str, *, now_day: int = 0) -> dict:
     """Grade *typed* against ``card["answer"]`` and apply that grade as a review.
 
     5 the same words (case, punctuation and a leading "the"/"it is" aside), 4 the same but
-    for accents or one letter a word, 2 some of the words, 1 none of them, 0 nothing typed.
+    for accents or one letter in a longer word, 2 some of the words, 1 none of them (small
+    words such as "the" do not count), 0 nothing typed.
     Numbers and signs must match. Raises ``ValueError`` for a card with no usable answer or
     with schedule fields that are not numbers.
     """
     expected = card.get("answer")
     if not isinstance(expected, str) or not expected.strip():
         raise ValueError("this card has no answer to compare with: grade it by hand, 0 to 5")
-    if len(expected) > MAX_ANSWER_CHARS or not (want := _tokens(expected)):
+    if len(expected) > MAX_ANSWER_CHARS or not (want := _wanted(expected)):
         raise ValueError("this card's answer cannot be compared with typed text: grade it by hand, 0 to 5")
-    quality, verdict = _grade(want, _tokens(typed))
+    quality, verdict = _grade(want, [token.casefold() for token in _tokens(typed)])
     try:
         reviewed = review(card, quality, now_day=now_day)
     except (TypeError, ValueError, OverflowError):

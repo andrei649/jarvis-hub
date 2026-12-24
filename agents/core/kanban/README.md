@@ -31,7 +31,7 @@ A running worker can open the files attached to its own card, by the paths its
 prompt names, with `file_read` only and only while its run is current; a run
 resumed after an approved step has them too. They are not copied into its
 workspace, cannot be listed, searched or changed there, and are read as
-untrusted text. Another card's files, a linked file and a secret-looking name
+untrusted text. Another card's files, a symbolic link and a secret-looking name
 stay refused.
 
 The preserved state API includes boards, durable task/review lifecycle,

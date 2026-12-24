@@ -162,6 +162,25 @@ def test_a_fact_that_gives_no_card_is_refused_with_the_way_out(client, fact, ans
     ("C++", "C", 2, "partly"),
     ("A", "a", 5, "correct"),
     ("東京", "京都", 1, "wrong"),
+    # A one-letter name is not an article: another key, another blood group.
+    ("E minor", "A minor", 2, "partly"),
+    ("E minor", "it is e minor", 5, "correct"),
+    ("O negative", "A negative", 2, "partly"),
+    ("O negative", "negative", 2, "partly"),
+    ("IT security", "security", 2, "partly"),
+    ("a mammal", "mammal", 5, "correct"),
+    ("mammal", "a mammal", 5, "correct"),
+    ("the powerhouse", "a powerhouse", 5, "correct"),
+    # A sign or an exponent changes the answer.
+    ("≤ 5", "≥ 5", 2, "partly"),
+    ("√2", "2", 2, "partly"),
+    ("±5", "5", 2, "partly"),
+    ("∞", "0", 1, "wrong"),
+    ("10²", "102", 1, "wrong"),
+    ("H₂O", "H2O", 4, "almost"),
+    # A mark that is a letter's vowel or consonant is not an accent.
+    ("की", "का", 1, "wrong"),
+    ("か", "が", 1, "wrong"),
     ("Canberra", "  ", 0, "no answer"),
     ("Canberra", "?!", 0, "no answer"),
 ])
