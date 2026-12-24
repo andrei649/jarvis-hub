@@ -96,9 +96,10 @@ def find_git(environ=None, *, windows: bool | None = None,
 
 def run_git(root: Path, *args: str, data: bytes | None = None, program: str = "git",
             timeout: float = 300) -> tuple[int, bytes, str]:
-    """git in *root* with fixed options and a small environment: ``(code, output, error)``."""
+    """git in *root* with fixed options and a small environment: ``(code, output, error)``. It works
+    on the files that are here: past the proxy the owner may have declared (H281) it asks no other computer."""
     env = {key: value for key in _ENV_KEEP if (value := os.environ.get(key))}
-    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
     argv = [program, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-pager",
             "--literal-pathspecs", *args]
     try:
@@ -330,8 +331,9 @@ def record_path() -> Path:
 
         return data_root() / "update" / "current.json"
     except Exception:  # noqa: BLE001 — that module is one of those that may be damaged
-        home = next((v for k in ("NERVA_HOME", "JARVIS_HOME", "NERVA_MEMORY_DIR", "JARVIS_MEMORY_DIR")
-                     if (v := os.environ.get(k, "").strip())), "")
+        # agents/core/env_alias.py folds the two spellings, and it may be damaged too
+        home = next((v for what in ("HOME", "MEMORY_DIR") for spelling in ("NERVA_", "JARVIS_")
+                     if (v := os.environ.get(spelling + what, "").strip())), "")
         return (Path(home).expanduser() if home else REPO_ROOT / "memory_logs") / "update" / "current.json"
 
 
@@ -618,7 +620,8 @@ def main(argv: list[str] | None = None, *, root: Path = REPO_ROOT, say: Callable
     if python is None:
         say(f"environment: {problem}")
         return 1
-    if git is not None and (args.files or not _imports(python, root)):
+    loads = _imports(python, root)
+    if git is not None and (args.files or not loads):
         short, missing = damaged_code(root, git)
         if bad := short + missing:
             say(f"files: {len(bad)} missing or cut short: {', '.join(bad[:5])}{', ...' if len(bad) > 5 else ''}")
@@ -627,7 +630,8 @@ def main(argv: list[str] | None = None, *, root: Path = REPO_ROOT, say: Callable
                                  else "git could not put them back; `git status` says why"))
                 return 1
             say("files: put back as this version has them")
-    if not _imports(python, root):
+            loads = _imports(python, root)
+    if not loads:
         record = read_record(record_path())
         if args.check and record and is_cut_off(record):
             say(f"update: cut off while {step_of(record)}; run this without --check to put it right")

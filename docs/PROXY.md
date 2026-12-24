@@ -53,7 +53,8 @@ the traffic**: such a proxy sees every question to a cloud model, every search a
 - **The proxy's own refusals** are named: `refused api.example.com (403)`, `asks for a user name and a password (407)`,
   `could not reach api.example.com (502)`, `does not answer`.
 
-The user name and the password of the proxy appear in no log, message, report or page of Nerva, and in no program it starts.
+The user name and the password of the proxy appear in no log, message, report or page of Nerva, and in no program it starts,
+with the one exception under "While Nerva is being repaired".
 
 ## What goes which way
 
@@ -72,6 +73,15 @@ The user name and the password of the proxy appear in no log, message, report or
 **Programs** do not get the proxy's address, because it can hold a password that any command could print. They get an address of
 this computer, with a password that is made up at each start of Nerva, and Nerva asks the proxy for them. `ping`, `git` over SSH and
 other tools that do not speak HTTP find no way out.
+
+## While Nerva is being repaired
+
+After an update that was cut off, the packages that give programs their way out can be the missing ones, and `pip` has to fetch
+them. Until they are back:
+
+- without `NERVA_PROXY`, `pip` and `git fetch` get the proxy your computer declares for every program, with the sign-in that
+  is in it, as when you run them in a terminal;
+- with `NERVA_PROXY` they get nothing and do not go out directly. The repair stops and names the command to run yourself.
 
 The code is `agents/core/outbound.py` (the declaration, the clients) and `agents/core/security/program_door.py` (programs, the
 browser); `tests/test_h281_one_way_out.py` runs each row against a real proxy.

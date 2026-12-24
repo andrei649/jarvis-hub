@@ -59,6 +59,9 @@ from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
+from urllib.request import getproxies
+
+from agents.core.env_config import env_str
 
 logger = logging.getLogger("jarvis.hub_update")
 
@@ -193,24 +196,143 @@ def _git_argv(*args: str) -> list[str]:
             "-c", "core.pager=cat", "-c", "protocol.ext.allow=never", "--no-pager", *args]
 
 
-def _git_env() -> dict[str, str]:
-    from agents.core.env_config import env_str
-    from agents.core.security import program_door
+#: git reaches no other computer with these: it works on the files that are here.
+_STAY_HERE = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+#: What says how Nerva gets out (docs/PROXY.md); a ``.env`` file can be the only place that does.
+_WAY_OUT = ("JARVIS_PROXY", "JARVIS_NO_PROXY", "JARVIS_PROXY_RESOLVES", "JARVIS_CA_BUNDLE")
+_ENV_LINE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?(?:NERVA|JARVIS)_([A-Z_]+)[ \t]*=[ \t]*(.*?)[ \t\r]*$")
 
+
+class NoWayOut(RuntimeError):
+    """Nothing may go to the network as things are. The text says why and what to do."""
+
+
+def _plain_env() -> dict[str, str]:
     env = {k: v for k in _GIT_ENV_KEEP if (v := env_str(k))}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C"})
-    return program_door.environment(env, "update")          # H281: the declared way out
+    return env
+
+
+def _git_env() -> dict[str, str]:
+    """The environment of git, with the declared way out (H281). That needs modules and packages an
+    update that was cut off may have damaged; git then still puts the files right (H695), and may
+    not go to the network: around the declared proxy is no way out."""
+    env = _plain_env()
+    try:
+        from agents.core.security import program_door
+
+        return program_door.environment(env, "update") or env
+    except Exception as exc:  # noqa: BLE001 — whatever is damaged there, git has to work here
+        logger.debug("the declared way out does not load (%s): git stays on this computer", type(exc).__name__)
+    return {**{k: v for k, v in env.items() if not k.lower().endswith("_proxy")}, **_STAY_HERE}
+
+
+def _way_in_the_files() -> dict[str, str]:
+    """What the hub's ``.env`` files, or an administrator's pin, say of :data:`_WAY_OUT`, for a
+    process that has not loaded them. The package that reads the files may be the missing one:
+    plain ``NAME=value`` lines count then."""
+    from agents.core import env_provenance
+
+    found = {name: value for name in _WAY_OUT if (value := env_provenance.hub_value(name))}
+    for _layer, label, path in [] if env_provenance.dotenv_disabled() else env_provenance.hub_env_files(os.environ):
+        if not os.path.lexists(path) or _reads_env_files() and env_provenance._file_bindings(path) is not None:
+            continue
+        try:
+            if not path.is_file():
+                raise OSError("not a file")               # a named pipe gives its text only once
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            if "JARVIS_PROXY" in found:
+                continue
+            raise NoWayOut(f"{label} ({path}) cannot be read here, so it is not known whether it names a proxy. Set "
+                           "NERVA_PROXY in the terminal (NERVA_PROXY=direct for none), then run `nerva update repair`") \
+                from None
+        lines = {f"JARVIS_{name}": value.split(" #", 1)[0].strip(" \t\"'") for name, value in _ENV_LINE.findall(text)}
+        found = {**{name: value for name, value in lines.items() if value and name in _WAY_OUT}, **found}
+    return found
+
+
+def _reads_env_files() -> bool:
+    try:
+        import dotenv.parser  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@contextmanager
+def declared_way():
+    """The way out the owner declared holds for what runs in here, also in a process that has not
+    loaded the hub's ``.env`` files: the repair, and the guard before a start. They are not loaded
+    for good, because the start that follows loads them itself."""
+    from agents.core import env_provenance
+
+    before: dict[str, str | None] = {}
+    try:
+        if env_provenance._HUB_LOADED is None or not _reads_env_files():
+            try:
+                found = _way_in_the_files()
+            except NoWayOut:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a damaged file of Nerva: unknown is not "none declared"
+                raise NoWayOut(f"what says how Nerva goes out cannot be read ({type(exc).__name__}): run "
+                               "`python scripts/update_repair.py --files`") from None
+            before = {name: env_str(name) or None for name in found}
+            os.environ.update(found)
+        yield
+    finally:
+        for name, value in before.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ.update({name: value})
+
+
+def way_out_env(instead: str) -> dict[str, str]:
+    """The environment of what has to reach another computer: pip, and ``git fetch``. While the part
+    that gives programs the declared way out is itself damaged, they get the proxy this computer
+    declares for every program, or none when it declares none. A proxy that only Nerva was told is
+    given to no program (H281): :class:`NoWayOut` then says so, with what to do *instead*."""
+    env = _git_env()
+    if "GIT_ALLOW_PROTOCOL" not in env:
+        return env
+    env, own = _plain_env(), env_str("JARVIS_PROXY").strip()
+    if own.lower() == "direct":
+        env = {**{k: v for k, v in env.items() if not k.lower().endswith("_proxy")}, "NO_PROXY": "*", "no_proxy": "*"}
+    elif own:
+        raise NoWayOut(f"NERVA_PROXY names a proxy, and the part of Nerva that lets programs use it does not load. {instead}")
+    else:
+        # the system's own settings on macOS and Windows too, where an address can lack its scheme
+        env.update({f"{kind}_proxy": value if "://" in value or kind == "no" else f"http://{value}"
+                    for kind, value in getproxies().items() if value and kind in ("http", "https", "all", "no")})
+    try:
+        from agents.core import tls_trust
+
+        if bundle := tls_trust.program_bundle():
+            env.update(PIP_CERT=str(bundle), GIT_SSL_CAINFO=str(bundle))
+    except Exception as exc:  # noqa: BLE001 — they then trust their own list, and say so when that is too little
+        logger.warning("the certificates in NERVA_CA_BUNDLE cannot be handed on (%s)", type(exc).__name__)
+    return env
 
 
 def _git(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
     done = _git_once(*args, timeout=timeout)
-    return _git_once(*args, timeout=timeout) if done[0] not in (0, 124) and other_git() else done
+    return _git_once(*args, timeout=timeout) if done[0] not in (0, 124, 125) and other_git() else done
 
 
 def _git_once(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
     try:
+        if args[0] == "fetch":
+            with declared_way():
+                return _git_run(way_out_env("`nerva update repair` names what is damaged"), *args, timeout=timeout)
+        return _git_run(_git_env(), *args, timeout=timeout)
+    except NoWayOut as exc:
+        return 125, "", str(exc)
+
+
+def _git_run(env: dict[str, str], *args: str, timeout: float) -> tuple[int, str, str]:
+    try:
         done = subprocess.run(_git_argv(*args), cwd=repo_root(), capture_output=True, text=True,  # nosec B603 B607
-                              timeout=timeout, env=_git_env(), check=False)
+                              timeout=timeout, env=env, check=False)
     except FileNotFoundError:
         return 127, "", "git is not installed"
     except subprocess.TimeoutExpired:

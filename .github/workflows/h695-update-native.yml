@@ -16,6 +16,8 @@ on:
       - "agents/core/hub_update.py"
       - "agents/core/hub_update_apply.py"
       - "agents/core/hub_update_repair.py"
+      - "agents/core/outbound.py"
+      - "agents/core/security/program_door.py"
       - "tests/test_h695_repair_a_damaged_install.py"
       - "tests/test_h624_interrupted_update.py"
       - ".github/workflows/h695-update-native.yml"

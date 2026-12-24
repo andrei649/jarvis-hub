@@ -78,6 +78,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess  # nosec B404 - fixed argv, no shell
@@ -986,7 +987,20 @@ _INSTALLING: dict[str, dict | None] = {"record": None}
 def _run_command(argv: list[str], timeout: float, live: Callable[[str], None] | None = None) -> tuple[int, str]:
     """Run *argv*: its exit code and the end of what it printed. *live* gets each line as it
     is printed (H160): an install can take minutes, and a silent log reads as a hung one."""
-    env = hub_update._git_env()
+    if "install" not in argv:                      # taking a package away asks no other computer
+        return _run_with(hub_update._git_env(), argv, timeout, live)
+    try:
+        with hub_update.declared_way():
+            env = hub_update.way_out_env(
+                "In a terminal, set HTTPS_PROXY to that address (and PIP_CERT to the file in NERVA_CA_BUNDLE, if you set "
+                f"one), run `{_reinstall_command(whole=True)}`, then `nerva update repair` again")
+            return _run_with(env, argv, timeout, live)
+    except hub_update.NoWayOut as exc:
+        return 126, str(exc)
+
+
+def _run_with(env: dict[str, str], argv: list[str], timeout: float,
+              live: Callable[[str], None] | None) -> tuple[int, str]:
     env.update({"PIP_NO_INPUT": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONUNBUFFERED": "1"})
     try:
         proc = subprocess.Popen(argv, cwd=hub_update.repo_root(), stdin=subprocess.DEVNULL,  # nosec B603
@@ -1157,8 +1171,11 @@ def uninstall_packages(names: list[str], log) -> bool:
     return code == 0
 
 
-def _reinstall_command() -> str:
-    return f"cd {hub_update.repo_root()} && " + " ".join(_pip_argv(hub_update.repo_root() / DEPENDENCY_LOCK))
+def _reinstall_command(*, whole: bool = False) -> str:
+    """The install as a line for a terminal. ``whole``: also over packages pip takes for installed."""
+    argv = _pip_argv(hub_update.repo_root() / DEPENDENCY_LOCK) + (["--ignore-installed"] if whole else [])
+    shown = subprocess.list2cmdline if os.name == "nt" else shlex.join
+    return f"cd {shown([str(hub_update.repo_root())])} && {shown(argv)}"
 
 
 def _files_back(commit: str, leaving: str, log) -> str | None:

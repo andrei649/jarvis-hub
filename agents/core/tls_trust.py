@@ -132,9 +132,21 @@ def trust_context() -> ssl.SSLContext:
     verdict = tls_verify()
     if isinstance(verdict, ssl.SSLContext):
         return verdict
-    import certifi
+    return ssl.create_default_context(cafile=_public_file())
 
-    return ssl.create_default_context(cafile=certifi.where())
+
+def _public_file() -> str:
+    """The public roots: certifi's, or the copy inside pip while a repair has yet to put certifi back (H695)."""
+    try:
+        import certifi
+
+        if Path(certifi.where()).is_file():
+            return certifi.where()
+    except ImportError:
+        logger.debug("certifi is not installed; using the copy pip carries")
+    from pip._vendor import certifi as carried
+
+    return carried.where()
 
 
 # ── what a program the hub starts verifies against ───────────────────────────
@@ -154,11 +166,9 @@ def program_bundle() -> Path | None:
     own = owners_file()
     if own is None:
         return None
-    import certifi
-
     from agents.core.paths import data_path
 
-    public, target = Path(certifi.where()), data_path(BUNDLE_FILE)
+    public, target = Path(_public_file()), data_path(BUNDLE_FILE)
     try:
         return _joined(target, *((path, path.stat().st_mtime_ns, path.stat().st_size) for path in (public, own)))
     except OSError as exc:

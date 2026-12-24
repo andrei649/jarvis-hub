@@ -77,10 +77,15 @@ def built(tmp_path_factory):
     (venv / ("pip.ini" if os.name == "nt" else "pip.conf")).write_text(
         f"[global]\nindex-url = {registry.as_uri()}\n", encoding="utf-8")
     site = next(path for path in venv.rglob("site-packages"))
-    # what encrypts the backup comes from the environment the tests run in, not from the small lock
+    # What encrypts the backup comes from the environment the tests run in, not from the small lock. Nothing
+    # else does: to this install every other package Nerva pins is one that an update left missing.
     import cryptography
 
-    (site / "tests.pth").write_text(str(Path(cryptography.__file__).parents[1]), encoding="utf-8")
+    encrypts, here = tmp / "encrypts", Path(cryptography.__file__).parents[1]
+    shutil.copytree(here / "cryptography", encrypts / "cryptography", ignore=shutil.ignore_patterns("__pycache__"))
+    for found in here.glob("_cffi_backend*"):
+        shutil.copyfile(found, encrypts / found.name)
+    (site / "tests.pth").write_text(str(encrypts), encoding="utf-8")
     shutil.copytree(site, tmp / "site as installed")
     return SimpleNamespace(tmp=tmp, env=env, work=work, upstream=upstream, first=first, second=second, venv=venv,
                            site=site)
@@ -123,8 +128,8 @@ def _record(i) -> dict | None:
         return None
 
 
-def _receipt(i) -> dict:
-    return json.loads((i.data / "update" / "receipts.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+def _receipts(i) -> list[dict]:
+    return [json.loads(line) for line in (i.data / "update/receipts.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
 def _kill(mark: dict) -> None:
@@ -170,14 +175,12 @@ def test_an_update_killed_while_it_installs_packages_is_named_and_repaired_and_t
     row = doctor.check_unfinished_update(i.work, {"JARVIS_HOME": str(i.data)})
     assert row.status == doctor.FAIL and "cut off while installing packages" in row.detail
 
-    # it is put right first; then the owner's edit stops the update, because nobody said to set it aside
-    code, said = i.run("scripts/update_repair.py", "--update")
-    assert "nothing is damaged" in said and code == 1 and "README.md" in said and "--stash" in said, said
-    _as_version_one(i)
-    assert _record(i) is None and _receipt(i)["result"] == "rolled_back"
-    assert _receipt(i)["interrupted_at"] == "installing packages"
-
+    # one more run of UPDATE.bat: back to version one first, with everything whole, and then the update
     code, said = i.run("scripts/update_repair.py", "--update", "--stash")
+    assert "cut off while installing packages: rolled back" in said and "nothing is damaged" in said, said
+    back = next(row for row in _receipts(i) if row.get("result"))
+    assert back["result"] == "rolled_back" and back["interrupted_at"] == "installing packages"
+    assert back["stash_restored"] is True and back["dependencies_restored"] is True
     assert code == 0 and "updated to 1.1.0" in said and "git stash apply" in said, said
     assert _run(i.work, "rev-parse", "HEAD", env=i.env) == i.second and _packages(i.venv)["nerva-base"] == "2.0"
     assert _record(i)["phase"] == "restarting" and _record(i)["backup"]      # the next start verifies it
@@ -236,8 +239,30 @@ def test_an_updater_that_is_itself_half_written_is_put_right(install, way):
         assert code == 0 and "cut off while writing the new files" in said, said
         assert "missing or cut short: scripts/bootstrap.py" in said, said
         assert "nerva-base (missing), nerva-kept (damaged)" in said and "nothing is damaged" in said, said
-        assert _record(i) is None and _receipt(i)["result"] == "rolled_back"
+        assert _record(i) is None and _receipts(i)[-1]["result"] == "rolled_back"
     assert not (i.work / "agents/core/brand_new.py").exists()
+    _as_version_one(i)
+
+
+def test_the_next_start_puts_back_the_packages_pip_was_cut_off_in(install):
+    """The start has the packages of no version: neither what Nerva goes out with nor what reads its ``.env``."""
+    i = install
+    _run(i.work, "fetch", "-q", env=i.env)
+    _run(i.work, "checkout", "-q", "README.md", env=i.env)
+    _run(i.work, "merge", "-q", "--ff-only", i.second, env=i.env)
+    shutil.rmtree(next(i.site.glob("nerva_base-*.dist-info")))
+    (i.site / "nerva_kept.py").unlink()
+    (i.data / "update").mkdir()
+    (i.data / "update/current.json").write_text(json.dumps({
+        "id": "r2", "kind": "update", "phase": "fast_forwarded", "from": i.first, "to": i.second, "branch": "main",
+        "merge_started": True, "dependencies_changed": True, "migrations": True, "boots": 0,
+        "started_at": time.time()}), encoding="utf-8")
+    ran = subprocess.run([str(i.python), str(i.work / "serve.py")], cwd=i.work, capture_output=True, text=True,
+                         env={**i.env, "JARVIS_HOME": str(i.data), "JARVIS_CONTAINER": "none"}, timeout=120)
+    record = _record(i)
+    assert record["phase"] == "rolled_back_restarting" and record["dependencies_restored"] is True, (record, ran.stderr)
+    assert ran.returncode == 1                    # the previous code started, and this small install has no web server
+    (i.work / "README.md").write_text("Nerva\nmy own line\n", encoding="utf-8")
     _as_version_one(i)
 
 
@@ -302,6 +327,111 @@ def test_pinned_keys_that_cannot_be_read_never_count_as_none_pinned(tmp_path, mo
         hub_update_repair.apply_offline(lambda line: None)
     monkeypatch.setattr(hub_update_apply, "_rev", lambda ref: "a" * 40)
     assert hub_update_apply._trusted_here({"to": "a" * 40})["trusted"] is False
+
+
+OWN, MACHINE = "http://me:pass-word@proxy.example:3128", "http://machine.example:8080"
+
+
+@pytest.fixture
+def ways(monkeypatch, tmp_path):
+    """What pip and ``git fetch`` are started with while Nerva is being repaired: ``ways(file, gone, **set)``, with
+    *file* the ``.env`` of the install and *gone* the modules that do not load."""
+    from agents.core import env_provenance, hub_update, hub_update_apply
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    for name in hub_update._WAY_OUT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(env_provenance, "_HUB_LOADED", None)
+    monkeypatch.setattr(env_provenance, "REPO_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(hub_update, "repo_root", lambda: tmp_path)
+    (tmp_path / hub_update_apply.DEPENDENCY_LOCK).write_text(f"base==1.0 --hash=sha256:{'0' * 64}\n", encoding="utf-8")
+    monkeypatch.setattr(hub_update_apply, "_pip_environment_ready", lambda log: True)
+    shows = "import json, os; print('ENV', json.dumps(dict(os.environ)))"
+    monkeypatch.setattr(hub_update_apply, "_pip_argv", lambda lock: [sys.executable, "-c", shows, "install", str(lock)])
+    monkeypatch.setattr(hub_update, "_git_argv", lambda *args: [sys.executable, "-c", shows, *args])
+
+    def ways(file, gone=(), **given):
+        if file is not None:
+            (tmp_path / ".env").write_text(file, encoding="utf-8")
+        for name in gone:
+            monkeypatch.setitem(sys.modules, name, None)
+            parent, _, child = name.rpartition(".")
+            if parent and parent in sys.modules:
+                monkeypatch.delattr(sys.modules[parent], child, raising=False)
+        for name, value in given.items():
+            monkeypatch.setenv(name, value)
+        said: list[str] = []
+        went = hub_update_apply.install_dependencies(said.append)
+        fetched = hub_update._git("fetch", "origin")
+        assert not any(name in os.environ for name in hub_update._WAY_OUT)     # the start after reads them itself
+        shown = [json.loads(line[4:]) for line in (*said, fetched[1]) if line.startswith("ENV ")]
+        return went, shown, "\n".join((*said, fetched[2])), json.loads(hub_update._git("status")[1][4:])
+
+    return ways
+
+
+DOOR, READER = "agents.core.security.program_door", "dotenv.parser"
+
+
+@pytest.mark.parametrize("gone", [(), (READER,)], ids=["whole", "what reads .env is gone"])
+def test_a_repair_goes_out_through_the_proxy_that_only_the_env_file_names(ways, gone):
+    went, shown, said, _status = ways(f'export NERVA_PROXY="{OWN}"\n', gone)
+    assert went and len(shown) == 2, said
+    for env in shown:
+        assert env["HTTPS_PROXY"].startswith("http://nerva:") and "@127.0.0.1:" in env["HTTPS_PROXY"]
+        assert "pass-word" not in json.dumps(env)
+
+
+@pytest.mark.parametrize("gone", [(DOOR,), (DOOR, READER)], ids=["the way out is gone", "what reads .env too"])
+def test_a_repair_that_cannot_use_the_proxy_says_what_to_do_and_goes_round_nothing(ways, gone):
+    went, shown, said, status = ways(f"NERVA_PROXY=\nNERVA_PROXY={OWN}  # the office\n", gone, HTTPS_PROXY=MACHINE,
+                                    TELEGRAM_PROXY="http://t:pass-word@other.example:1")
+    assert not went and shown == [] and "pass-word" not in said
+    assert "NERVA_PROXY names a proxy" in said and "set HTTPS_PROXY to that address" in said and "--ignore-installed" in said
+    assert "HTTPS_PROXY" not in status and status["GIT_ALLOW_PROTOCOL"] == "none"      # git still puts files right
+
+
+@pytest.mark.parametrize("file, given, expected", [
+    (None, {"TELEGRAM_PROXY": OWN}, None), (None, {"HTTPS_PROXY": MACHINE}, MACHINE),
+    ("NERVA_PROXY=direct\n", {"HTTPS_PROXY": MACHINE}, None)], ids=["none declared", "the computer's", "direct"])
+def test_a_repair_without_its_own_way_out_goes_as_every_program_of_the_computer_does(ways, file, given, expected):
+    went, shown, said, status = ways(file, (DOOR,), **given)
+    assert went and len(shown) == 2, said
+    for env in shown:
+        assert env.get("https_proxy", env.get("HTTPS_PROXY")) == expected
+        assert "GIT_ALLOW_PROTOCOL" not in env and "pass-word" not in json.dumps(env) and (env.get("NO_PROXY") == "*") is (file is not None)
+    assert "https_proxy" not in {name.lower() for name in status}
+
+
+def test_the_stand_alone_repair_never_lets_git_onto_the_network(tmp_path):
+    code, _out, said = update_repair.run_git(tmp_path, "ls-remote", "http://127.0.0.1:9/x.git")
+    assert code != 0 and "transport 'http' not allowed" in said
+
+
+def test_an_env_file_that_cannot_be_read_does_not_count_as_no_proxy(ways, tmp_path):
+    (tmp_path / ".env").mkdir()
+    went, shown, said, _status = ways(None)
+    assert not went and shown == [] and "cannot be read here" in said and "NERVA_PROXY=direct for none" in said
+
+
+def test_the_certificates_of_the_owner_reach_pip_while_certifi_is_gone(ways, tmp_path, monkeypatch):
+    import certifi
+
+    public = certifi.where()
+    carried = SimpleNamespace(where=lambda: public)              # pip's own copy; the tests may run without pip
+    for name in ("pip", "pip._vendor"):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(certifi=carried))
+
+    own = tmp_path / "company.pem"
+    own.write_text(Path(public).read_text(encoding="utf-8").split("-----END CERTIFICATE-----")[0]
+                   + "-----END CERTIFICATE-----\n# of the owner\n", encoding="utf-8")
+    _went, shown, said, _status = ways(f"NERVA_CA_BUNDLE={own}\n", (DOOR, "certifi"))
+    assert len(shown) == 2, said
+    whole = Path(shown[0]["PIP_CERT"]).read_text(encoding="utf-8")
+    assert "# of the owner" in whole and whole.count("BEGIN CERTIFICATE") > 50
+    assert shown[1]["GIT_SSL_CAINFO"] == shown[0]["PIP_CERT"]
 
 
 def test_a_git_that_does_not_start_is_replaced_by_another_of_this_computer(tmp_path):

@@ -144,7 +144,9 @@ nerva update repair                          # the same, while the command line 
 
 It refuses while a hub runs, for this profile or another one. Three things stay with you: a
 checkout you moved yourself after the cut is left as it is, a git lock file the update did not make
-is named and not removed, and packages that have to be downloaded need the network. While the
+is named and not removed, and packages that have to be downloaded need the network. Behind a proxy
+that only `NERVA_PROXY` names, the repair may stop and give you the install command to run yourself
+([PROXY.md](PROXY.md), "While Nerva is being repaired"). While the
 emergency stop is on, the start does not go back by itself; the repair by hand does.
 
 ## Database migrations — automatic
