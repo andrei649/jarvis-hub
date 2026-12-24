@@ -82,6 +82,12 @@ Only HTTP(S), credential-free ASCII URLs without fragments are accepted. User in
 
 Each hop has one 30-second overall deadline and a 256 KiB raw-body bound. The request asks for identity encoding; compressed responses are refused rather than decompressed without a bound. Final successful responses must be valid UTF-8. Failed/interrupted/invalid captures and redirects do not advance the baseline. Responses are scrubbed before task results or baseline snapshots are stored. Baseline/diff/model/delivery behavior otherwise follows the script monitor above, including inbound taint, quiet hours, e-stop, and generation checks.
 
+### Watching a feed
+
+When the watched address returns RSS, Atom or JSON Feed, the monitor compares entries instead of text. An entry is recognised by its own id, or by its link when it has no id. The first run is the baseline and marks every listed entry as seen. Later runs hand the model only entries it has not seen (title, link, the feed's own date, the start of the summary), under the event `NEW FEED ENTRIES`. A feed that is unchanged, reordered, or changed only in entries already seen finishes as `Suppressed: no_change`; so a corrected text under the same id is not reported. An entry that leaves the feed and returns is not new again. Seen entries survive restarts; editing the job starts a new baseline.
+
+One run hands over about 8,000 characters. New entries that do not fit stay unseen and are reported by the next run (`held_for_next_run` gives their number), even when the feed did not change in between. If an address that served a feed answers with something else, such as an error page, the run fails with that reason and nothing seen is forgotten. JSON that is not JSON Feed, and any other text, keeps the text comparison above.
+
 A claimed fetch that is interrupted is not automatically replayed. The existing worker records/reaps unknown running work; a pending job observes that outcome rather than submitting another request. This does not guarantee that a remote server never saw an interrupted GET. Tests use the real signed queue/worker/executor with injected DNS/HTTP and no live egress.
 
 ## Approved script working directory

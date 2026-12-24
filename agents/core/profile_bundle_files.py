@@ -78,7 +78,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         *_tables("autonomy/jobs.db",
                  "job_catch_ups job_change_receipts job_create_keys job_deliveries job_direct_attempts job_held "
                  "job_incidents job_latest_outputs job_media_bindings job_media_receipts job_monitor_baselines "
-                 "job_monitor_generations job_proposals job_request_keys job_requests job_run_inbox "
+                 "job_monitor_generations job_monitor_seen job_proposals job_request_keys job_requests job_run_inbox "
                  "job_runs job_script_attempts job_suggestions job_ticks scheduler_results")),
     "its caches and marks of a running hub": (
         "cache", "embedding_cache", "mcp_cache", "audio", "skills_prompt_index.json", "vault_os_index.sqlite",

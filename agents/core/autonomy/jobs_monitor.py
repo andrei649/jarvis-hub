@@ -5,7 +5,13 @@ import json
 import re
 import time
 
+from agents.core.digest import feed_entries
 from agents.core.environments.output_limits import MAX_OUTPUT_BYTES
+
+# How much of a watched feed one run hands to the model, and how many entries a job remembers
+# (entries the feed still lists are always remembered).
+MAX_FEED_CONTEXT = 8000
+MAX_SEEN_ENTRIES = 5000
 
 
 def install(store):
@@ -23,6 +29,11 @@ def install(store):
         CREATE TRIGGER IF NOT EXISTS job_monitor_delete AFTER DELETE ON jobs BEGIN
             DELETE FROM job_monitor_generations WHERE job_id=OLD.id;
             DELETE FROM job_monitor_baselines WHERE job_id=OLD.id;
+        END;
+        CREATE TABLE IF NOT EXISTS job_monitor_seen
+            (job_id TEXT NOT NULL, entry TEXT NOT NULL, seen_at REAL NOT NULL, PRIMARY KEY (job_id, entry));
+        CREATE TRIGGER IF NOT EXISTS job_monitor_seen_delete AFTER DELETE ON jobs BEGIN
+            DELETE FROM job_monitor_seen WHERE job_id=OLD.id;
         END;
         ''')
         store._conn.commit()
@@ -53,6 +64,61 @@ def _capture(stdout, metadata, limit=MAX_OUTPUT_BYTES):
     return digest, scrubbed
 
 
+def _keyed(entries):
+    """Entries by what identifies them: their own id, else their link, else their text."""
+    keyed = {}
+    for entry in entries:
+        identity = entry['id'] or entry['link'] or entry['title'] + entry['summary']
+        if identity:
+            keyed.setdefault(hashlib.sha256(identity.encode('utf-8')).hexdigest(), entry)
+    return keyed
+
+
+def _clip(text, limit):
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def _feed_context(conn, job_id, entries, prior, prior_entries):
+    """What this run says about a watched feed, or None when it lists nothing unseen.
+
+    Only entries this job has not seen are passed on. What does not fit stays unseen, so
+    the next run reports it. The first readable feed is the baseline: all of it is seen."""
+    now, listed = time.time(), _keyed(entries)
+    if not prior:
+        conn.execute('DELETE FROM job_monitor_seen WHERE job_id=?', (job_id,))
+    seen = {row[0] for row in conn.execute('SELECT entry FROM job_monitor_seen WHERE job_id=?', (job_id,))}
+    remember = set()
+    if not seen and prior_entries:  # a baseline stored before entries were remembered
+        seen = remember = set(_keyed(prior_entries))
+    fresh = [key for key in listed if key not in seen]
+    shown, size = [], 0
+    for key in fresh:
+        entry = listed[key]
+        item = {'title': _clip(entry['title'], 300), 'link': entry['link'] if len(entry['link']) <= 2048 else '',
+                'date': entry['date'], 'summary': _clip(entry['summary'], 500)}
+        size += len(json.dumps(item, ensure_ascii=False))
+        if shown and size > MAX_FEED_CONTEXT:
+            break
+        shown.append(item)
+    baseline = prior_entries is None
+    held = 0 if baseline else len(fresh) - len(shown)
+    remember = remember | (listed.keys() & seen) | set(fresh[:len(fresh) - held])
+    conn.executemany('INSERT INTO job_monitor_seen VALUES (?,?,?) '
+                     'ON CONFLICT(job_id,entry) DO UPDATE SET seen_at=excluded.seen_at',
+                     [(job_id, key, now) for key in remember])
+    conn.execute('DELETE FROM job_monitor_seen WHERE job_id=? AND seen_at<? AND entry NOT IN '
+                 '(SELECT entry FROM job_monitor_seen WHERE job_id=? ORDER BY seen_at DESC LIMIT ?)',
+                 (job_id, now, job_id, MAX_SEEN_ENTRIES))
+    if baseline:
+        label = 'Monitor Baseline (first readable feed)' if prior else 'Monitor Baseline (first run)'
+    elif fresh:
+        label = 'NEW FEED ENTRIES'
+    else:
+        return None
+    return {'event': label, 'entries': shown, 'entry_count': len(fresh),
+            'entries_truncated': len(shown) < len(fresh), 'held_for_next_run': held}
+
+
 def detect(store, row, stdout, metadata):
     """CAS the observation and baseline in one transaction, before any model await."""
     limit = MAX_OUTPUT_BYTES
@@ -76,19 +142,31 @@ def detect(store, row, stdout, metadata):
             else:
                 prior = conn.execute('SELECT * FROM job_monitor_baselines WHERE job_id=?', (row['job_id'],)).fetchone()
                 same_source = prior and prior['generation'] == epoch and prior['source_sha'] == source
-                if same_source and prior['output_sha'] == digest:
+                feed = prior_feed = None
+                if data['job']['options'].get('monitor_url'):
+                    feed = feed_entries(stdout)
+                    prior_feed = feed_entries(prior['snapshot']) if same_source else None
+                    if feed is None and prior_feed is not None:
+                        # An error page is no news, and it must not replace what was seen.
+                        raise ValueError('the watched address did not return a readable feed this time; '
+                                         'edit the job if it no longer serves one')
+                context = (_feed_context(conn, row['job_id'], feed, same_source, prior_feed)
+                           if feed is not None else None)
+                if context is None and (feed is not None or (same_source and prior['output_sha'] == digest)):
                     data['suppressed_reason'] = 'no_change'
                 else:
                     label = 'Monitor Baseline (first run)'
                     diff = ''
-                    if same_source:
+                    if context is None and same_source:
                         label = 'MONITOR CHANGE DETECTED'
                         lines = difflib.unified_diff(prior['snapshot'].splitlines(keepends=True),
                             stdout.splitlines(keepends=True), fromfile='previous', tofile='current')
                         diff = ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n'
                                        for line in lines)
-                    payload = {'event': label, 'diff': diff[:4000], 'current_output': stdout[:8000],
-                               'diff_truncated': len(diff) > 4000, 'output_truncated': len(stdout) > 8000,
+                    if context is None:
+                        context = {'event': label, 'diff': diff[:4000], 'current_output': stdout[:8000],
+                                   'diff_truncated': len(diff) > 4000, 'output_truncated': len(stdout) > 8000}
+                    payload = {**context,
                                'snapshot_kind': 'scrubbed' if scrubbed or (same_source and prior['scrubbed']) else 'text'}
                     data['monitor_context'] = payload
                     conn.execute('INSERT INTO job_monitor_baselines VALUES (?,?,?,?,?,?,?) '
