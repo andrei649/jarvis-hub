@@ -617,6 +617,7 @@ def test_every_entry_point_that_marks_its_caller_as_outside_names_a_door():
         "inspector.py",                # a dry read of what a posture is offered
         "memory_kg.py", "jobs_guard.py", "autonomy_coordinator.py", "hub_restart_apply.py", "recall_taint.py",
         # re-bind what the current turn or the approved task already carries
+        "session_background.py",       # tells what another agent answered; asks for nothing (H246)
         "jobs.py",                     # binds the scheduler's own label (UNATTENDED_DOORS)
     }
     missing = []

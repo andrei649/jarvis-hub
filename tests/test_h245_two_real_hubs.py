@@ -1,4 +1,4 @@
-"""H245, H085 with two hubs a person runs: what one says to the other goes over HTTP between two processes."""
+"""H245, H085, H246 with two hubs a person runs: what one says to the other goes over HTTP between two processes."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.timeout(480)
 
 
 @contextmanager
-def two_hubs(folder, *, laptop_settings: str = ""):
+def two_hubs(folder, *, laptop_settings: str = "", settings: str = ""):
     """An installation with two profiles. Each runs its own hub, with its own data, keys and model server."""
     with (FakeOpenAIServer() as model, FakeOpenAIServer() as other,
           rehearsal(folder, profile="home", model=model, seconds=440) as home):
@@ -25,7 +25,7 @@ def two_hubs(folder, *, laptop_settings: str = ""):
         env.write_text(env.read_text(encoding="utf-8").replace(model.url, other.url) + laptop_settings, encoding="utf-8")
         for hub in (home, laptop):
             with (hub.data / ".env").open("a", encoding="utf-8") as env:
-                env.write("JARVIS_ROOM_PEERS=1\n")
+                env.write("JARVIS_ROOM_PEERS=1\n" + settings)
             hub.start()
             # An accepted card waits for the worker's next look: every minute, unless the owner sets less.
             hub.json("PUT", "/api/admin/settings/system", {"values": {"autonomy_tick": 15}})
@@ -153,3 +153,56 @@ def test_a_conversation_goes_on_at_the_other_hub_and_comes_back(tmp_path):
         assert "We think of Lisbon" in read and "Booked for May" in read
         assert "went back to the hub it came from" in home.json(
             "POST", "/chat", {"message": "More?", "session_id": there["session_id"]})["reply"]
+
+
+
+def until(hub, look, seconds: float = 100):
+    end = time.monotonic() + seconds
+    while not (found := look()):
+        assert time.monotonic() < end, hub.last_lines()
+        time.sleep(0.2)
+    return found
+
+
+def waits(hub, kind: str) -> dict:
+    """The card of this kind that waits for the owner of *hub*."""
+    return until(hub, lambda: next((row for row in hub.json("GET", "/autonomy/tasks?status=blocked")["tasks"] if row["kind"] == kind), None))
+
+
+def test_a_task_for_another_hub_is_answered_there_and_told_in_the_chat_that_asked(tmp_path):
+    """H246: the laptop's agent asks the hub at home, both owners decide, and the answer comes back into the chat."""
+    with two_hubs(tmp_path, settings="JARVIS_A2A_ENABLED=1\n") as (home, laptop):
+        secret = home.json("POST", "/api/a2a/peers", {"peer_id": "laptop", "name": "Laptop"})["secret"]
+        laptop.json("POST", "/api/a2a/peers", {"peer_id": "home", "name": "Home"})
+        laptop.json("PUT", "/api/a2a/peers/home/outbound", {
+            "url": f"http://127.0.0.1:{home.port}", "token": secret, "known_as": "laptop", "allow_lan": True})
+        assert laptop.json("GET", "/api/a2a/peers")["peers"][0]["outbound"]["auth"] == "signed"
+        for hub in (home, laptop):
+            hub.json("PUT", "/api/admin/settings/llm", {"values": {"tool_loop_enabled": True}})
+
+        call = {"name": "a2a_call", "arguments": json.dumps({"agent": "home", "message": "What do I pack for Lisbon?"})}
+        laptop.model.tool_choice = lambda payload: None if any(row.get("role") == "tool" for row in payload["messages"]) else {
+            "index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call-1", "type": "function", "function": call}]}}
+        laptop.json("POST", "/chat", {"message": "Ask home what to pack"})
+        chat = laptop.json("GET", "/sessions/page")["sessions"][0]["id"]
+        card = waits(laptop, "toolrpc.a2a_call")
+        assert "Lisbon" in json.dumps(card["payload"]) and home.json("GET", "/api/a2a/inbox")["inbox"] == []
+        laptop.json("POST", f"/autonomy/tasks/{card['id']}/decision", {"action": "accept"})
+
+        card = waits(home, "a2a.task")
+        assert "Laptop asks jarvis: What do I pack for Lisbon?" in card["title"]
+        home.model.reply = lambda _system, _prompt: "An umbrella."
+        # The hub at home is started again before its owner decides: the task still waits.
+        port = home.port
+        home.kill()
+        home.start(port=port)
+        home.json("POST", f"/autonomy/tasks/{card['id']}/decision", {"action": "accept"})
+        row = until(laptop, lambda: next((row for row in laptop.json("GET", "/api/a2a/sent")["sent"] if row["state"] == "done"), None))
+        assert row["reply"] == "An umbrella."
+        asked = next(request["body"] for request in reversed(home.model.requests) if "What do I pack for Lisbon?" in json.dumps(request["body"]))
+        offered = {tool["function"]["name"] for tool in asked.get("tools") or []}
+        assert offered <= {"echo", "time", "todo"}, offered              # a guest from outside
+        told = until(laptop, lambda: next((turn["content"] for turn in laptop.json("GET", f"/sessions/{chat}/transcript")["turns"]
+                                           if "An umbrella." in turn["content"]), None))
+        assert told.startswith('Home answered the task "What do I pack for Lisbon?"') and "\n> An umbrella." in told

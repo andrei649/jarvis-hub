@@ -940,10 +940,14 @@ def conversation_origin() -> Optional[dict]:
     if _CURRENT_SPAWN.get() is not None:
         return None
     try:
-        from .orchestrator import _active_session, current_principal
+        from .orchestrator import _SESSION_UNSET, _active_session, current_principal
         from .session_heartbeat_route import HeartbeatRefused, owner_route
 
         session = _active_session.get()
+        if session is _SESSION_UNSET:          # a message that named no conversation: it went into the hub's current one
+            from .app_state import get_orch
+
+            session = getattr(get_orch(), "session_id", None)
         try:
             return ({**owner_route(current_principal()), "session": session}
                     if isinstance(session, str) and session else None)

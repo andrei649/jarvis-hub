@@ -33,6 +33,8 @@ from tests._route_introspect import iter_effective_routes
 OWNER = {"X-Admin-Token": "synthetic-h563-owner-token"}
 HERE, ELSEWHERE = ("127.0.0.1", 50000), ("203.0.113.9", 50000)      # TEST-NET-3: another computer
 TASK, CARD = "/api/a2a/task", "/.well-known/agent-card"
+PEERS = {("POST", TASK), ("GET", CARD), ("GET", CARD + ".json"),
+         ("POST", TASK + "/state"), ("POST", TASK + "/cancel"), ("POST", TASK + "/answer")}      # H246, H121
 HOST, PORT = "JARVIS_A2A_HOST", "JARVIS_A2A_PORT"
 
 
@@ -95,7 +97,7 @@ def world(booted, monkeypatch, tmp_path):
     sync()
 
 
-# ── the port serves the two peer routes and nothing else ─────────────────────────────
+# ── the port serves the peer routes and nothing else ─────────────────────────────
 
 
 def test_a_peer_reaches_the_task_route_on_its_own_port_and_nothing_else(world):
@@ -108,7 +110,7 @@ def test_a_peer_reaches_the_task_route_on_its_own_port_and_nothing_else(world):
     for path, methods, _route in _every_route():
         concrete = path.replace("{", "").replace("}", "")
         for method in methods:
-            if (method, path) in (("POST", TASK), ("GET", CARD)):
+            if (method, path) in PEERS:
                 continue
             answer = world.peer.request(method, concrete, headers={**headers, **OWNER},
                                         content=raw if method in ("POST", "PUT", "PATCH") else None)

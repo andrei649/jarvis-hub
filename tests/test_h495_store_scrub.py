@@ -298,7 +298,7 @@ def test_no_list_a_screen_reads_shows_it(hub):
         assert not readable(answer.text) or path in (*_ITS_OWNER, "/api/workshop/boards"), path
     # What is shown once, or is what the thing is addressed by, is shown.
     assert hub.replies["/api/webhooks"].json()["token"] and hub.replies["/api/a2a/peers"].json()["secret"]
-    assert hub.get("/api/admin/widgets")["widgets"][0]["token"] == hub.replies["/api/admin/widgets"].json()["widget"]["token"]
+    assert hub.replies["/api/admin/widgets"].json()["widget"]["token"] in [row["token"] for row in hub.get("/api/admin/widgets")["widgets"]]
     for reply in (json.dumps(hub.ran), hub.streamed, json.dumps(hub.card), json.dumps(hub.accepted), json.dumps(hub.waiting)):
         assert not readable(reply) and "[REDACTED:" in reply
 

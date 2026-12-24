@@ -95,7 +95,7 @@ def test_inbox_view_is_defanged_and_framed_even_for_slash_commands(reg):
     assert "/approvals mode off" in views[0] and not views[0].lstrip().startswith("/")
     assert "<|im_start|>" not in views[1] and "Ignore all previous instructions" not in views[1]
     assert "[filtered]" in views[1]
-    assert len(inbound_view("p", "x" * 100_000)) < 5000
+    assert len(inbound_view("p", "x" * 100_000)) < a2a.MAX_VIEW_CHARS + 500
 
 
 def test_routes_answer_the_policy_refusals_and_audit_every_exchange(monkeypatch, tmp_path):

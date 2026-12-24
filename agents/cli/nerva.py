@@ -44,6 +44,7 @@ from .client import (
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
 from .model_picker import run as cmd_model
+from .peers import run as cmd_peers
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -340,6 +341,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
     configure_rooms(verbs)
+    from .peers import register_parser as configure_peers
+    configure_peers(verbs)
     from .moa import register_parser as configure_moa
     configure_moa(verbs)
     from .sync_cmd import register_parser as configure_sync
@@ -11026,6 +11029,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "skin": cmd_skin,
     "import": cmd_import,
     "rooms": cmd_rooms,
+    "peers": cmd_peers,
     "mcp": cmd_mcp,
     "webhook": cmd_webhook,
     "jobs": cmd_jobs,

@@ -1,12 +1,13 @@
 """a2a_listener.py — who the A2A routes answer, and A2A's own port (H563).
 
-A peer needs two routes: our Agent Card and the inbound task. To let one in from the
+A peer needs our Agent Card, the inbound task, the question what became of one and the word
+that it is taken back, and a peer that this hub gave a task may tell the answer (H246). To let one in from the
 network without this module, the owner had to bind the whole hub to the network, chat and
 administration included. Two settings scope that:
 
 * ``JARVIS_A2A_PORT`` gives A2A a listener of its own. :class:`PeerDoor` serves exactly
   :data:`PEER_ROUTES` there and answers a bare 404 to everything else. The hub's own port
-  then answers 404 to those two routes.
+  then answers 404 to those routes.
 * ``JARVIS_A2A_HOST`` is the address A2A may answer on. It counts only together with a peer
   that could sign a request (:func:`scope`): the address alone, or a peer alone, leaves A2A to
   this computer. Without a port of its own the rule holds on the hub's port too
@@ -50,7 +51,9 @@ from agents.core.env_config import env_int, env_str
 logger = logging.getLogger("jarvis.a2a")
 
 #: The whole surface of the A2A port: path -> the one method it answers.
-PEER_ROUTES = {"/.well-known/agent-card": "GET", "/api/a2a/task": "POST"}
+PEER_ROUTES = {"/.well-known/agent-card": "GET", "/.well-known/agent-card.json": "GET",
+               "/api/a2a/task": "POST", "/api/a2a/task/state": "POST", "/api/a2a/task/cancel": "POST",
+               "/api/a2a/task/answer": "POST"}
 #: What of a request reaches the hub's app from the A2A port. No cookie, no hub credential.
 PEER_HEADERS = frozenset(name.encode() for name in (
     "host", "content-length", "content-type", "transfer-encoding", "accept", "user-agent",

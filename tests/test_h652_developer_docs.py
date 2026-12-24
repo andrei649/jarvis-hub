@@ -93,7 +93,7 @@ def test_nerva_dispatches_only_to_its_own_functions():
     # G9: the MCP catalog verbs live in their own module.
     # H658: `nerva rooms` lives in agents/cli/rooms.py.
     own = {"provider": "agents.cli.custom_endpoints", "mcp": "agents.cli.mcp_catalog",
-           "rooms": "agents.cli.rooms", "model": "agents.cli.model_picker"}
+           "rooms": "agents.cli.rooms", "peers": "agents.cli.peers", "model": "agents.cli.model_picker"}
     assert {verb: fn.__module__ for verb, fn in nerva._VERBS.items()} == {
         verb: own.get(verb, "agents.cli.nerva") for verb in nerva._VERBS
     }

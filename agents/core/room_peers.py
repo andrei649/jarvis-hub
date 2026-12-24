@@ -295,14 +295,20 @@ def require_secure_peer_url(url: str) -> None:
     raise RoomPeerError("https_required")
 
 
-@contextlib.contextmanager
 def member_turn(member: dict):
-    """Review M1: run a remote member's work as a guest from an untrusted origin.
+    """Review M1: run a remote member's work as a guest from an untrusted origin."""
+    return guest_turn(ROOM_PEER_CHANNEL, str(member.get("principal") or ""), str(member.get("room_id") or ""),
+                      scope="group", door="room-peer")
 
-    Binds the turn principal (channel ``room_peer``, not admin) and the ``inbound``
+
+@contextlib.contextmanager
+def guest_turn(channel: str, sender: str, chat: str, *, door: str, scope: str = "dm"):
+    """Run what another hub or agent asked for as a guest from an untrusted origin.
+
+    Binds the turn principal (*channel*, not admin) and the ``inbound``
     action origin, so the H496 credential seams treat the call as a guest (no owner
     credential unless the owner shared it), the tool posture is inbound/guest, and what
-    the member sends reads as untrusted (taint, memory's untrusted-turn guard)."""
+    was sent reads as untrusted (taint, memory's untrusted-turn guard)."""
     from agents.core.action_origin import (
         INBOUND_ACTION_ORIGIN,
         bind_action_origin,
@@ -312,12 +318,11 @@ def member_turn(member: dict):
     from agents.core.kernel.unattended import through_door
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
-    principal = Principal(channel=ROOM_PEER_CHANNEL, sender=str(member.get("principal") or ""),
-                          admin=False, chat=str(member.get("room_id") or ""), scope="group")
+    principal = Principal(channel=channel, sender=sender, admin=False, chat=chat, scope=scope)
     p_token = bind_turn_principal(principal)
     o_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        with through_door("room-peer"):      # H676: nobody on this hub is there to answer
+        with through_door(door):      # H676: nobody on this hub is there to answer
             yield
     finally:
         reset_action_origin(o_token)

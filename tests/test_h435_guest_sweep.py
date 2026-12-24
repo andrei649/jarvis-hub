@@ -64,7 +64,7 @@ SILENT = {
         /favicon.ico /manifest.webmanifest /map /mission-control /openapi.json /os /os/{path:path} /redoc /sw.js
         /sw-v2.js /v1 /v2 /v2/{path:path} /v2/manifest.webmanifest /v2/sw-v2.js /api/help/docs
         /api/help/docs/{slug} /api/quickbar/help /api/commands /api/design-manifest /v1/capabilities
-        /.well-known/agent-card /.well-known/oauth-protected-resource""",
+        /.well-known/agent-card /.well-known/agent-card.json /.well-known/oauth-protected-resource""",
     "health, load, counts, scores and costs of the hub": """/api/status /api/status/runtime /api/status/slots
         /api/health/components /api/system-map /api/system/hardware /api/system/pressure /api/system/profiles
         /api/host/probe /api/resilience /api/power /api/power/stream /api/analytics/cost /api/analytics/locality

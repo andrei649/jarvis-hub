@@ -899,6 +899,18 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         )
         for _kind in ("media.image", "media.thumbnail", "media.video")
     },
+    "a2a.task": _action(
+        "a2a.task",
+        "Let an agent of this hub answer a task that another agent sent, as a guest from outside.",
+        required=("inbox_id", "peer_id", "text"),
+        supports=("a2a",),
+        rollback=RollbackContract(
+            mode="none",
+            description="Stop the answer while it is written, or suspend the peer.",
+            limitations="An answer that the peer has fetched cannot be taken back.",
+        ),
+        implementation="agents.core.a2a_tasks:A2ATasks.execute",
+    ),
     "roompeer.invite": _action(
         "roompeer.invite",
         "Let one member on another machine be invited into a room, with the listed tools.",

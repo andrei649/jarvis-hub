@@ -613,9 +613,13 @@ MACHINE_FACING: dict[str, str] = {
         "explicit owner CLI creation via `nerva sessions continue`; the returned child is "
         "addressed by `nerva chat --session` without changing the HUD default session",
     "/.well-known/agent-card": "agent discovery, fetched by other agents",
+    "/.well-known/agent-card.json": "agent discovery in the shape of A2A v1.0, fetched by other agents",
     "/.well-known/oauth-protected-resource": "OAuth resource metadata, fetched by clients",
     "/api/a2a/card": "agent-to-agent discovery",
     "/api/a2a/task": "agent-to-agent task submission",
+    "/api/a2a/task/state": "H246: a peer asks what became of its tasks (signed)",
+    "/api/a2a/task/cancel": "H121: a peer takes its tasks back (signed)",
+    "/api/a2a/task/answer": "H121: another hub tells what became of a task of this one (signed)",
     "/api/room-peers/peer/accept": "H658: a member hub redeems an invitation (signed, pinned key)",
     "/api/room-peers/peer/call": "H658: a member hub's signed call under its NervaRoom grant",
     "/api/room-peers/peer/renew": "H658: a member hub renews its NervaRoom grant",

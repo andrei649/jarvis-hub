@@ -62,7 +62,7 @@ another job:
 | `migrate` | The commands sit under settings. | `nerva config migrate` |
 | `monitoring` | It shows an export of health data to a collector. Nerva exports none. | `nerva status`, `nerva doctor` and `nerva logs`, on this machine |
 | `pause` | Another name. | `nerva estop engage` |
-| `peer` | No command writes to an agent on another machine. | `nerva rooms status` for tools shared between two hubs; the agent peers are in the HUD |
+| `peer` | Another name. The owner of the other hub decides about each task. | `nerva peers ask home "…"`; `nerva rooms status` for rooms shared by two hubs |
 | `plugins` | Another name, and other rules: the host never runs code of an extension in its own process. | `nerva extensions list` |
 | `portal` | Nerva signs in to the provider but routes no tools through its hosted gateway. | `nerva auth nous login` |
 | `proxy` | Nerva does not lend the owner's provider accounts to other programs. | Other programs can talk to Nerva: [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
@@ -83,6 +83,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | Family | What it does |
 |---|---|
 | `agents` | lists, creates, renames and retires agents |
+| `channels` | connects the Telegram bot and tests it |
 | `company` | reads the work runs and lets a parked one go |
 | `estop` | engages and lifts the emergency stop |
 | `extensions` | checks, installs and activates extensions |
@@ -90,6 +91,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `inspect` | shows what an agent can do right now |
 | `jobs` | manages scheduled jobs |
 | `kernel` | explains what the Action Kernel would decide |
+| `peers` | asks other agents, and decides what they ask of this hub |
 | `processes` | reads, stops and restarts the programs that an approved command left running |
 | `provider` | manages the owner's own compatible endpoint |
 | `rooms` | shares tools between two hubs |
@@ -97,3 +99,4 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `support` | writes a diagnostic report without secrets |
 | `todo` | shows the agent's current task list |
 | `trial` | records a daily-use trial |
+| `usage` | shows what cloud models cost and sets the daily limit |

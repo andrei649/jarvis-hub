@@ -42,7 +42,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         "checkpoints", "session_index.db", "sessions/session_meta.json", "sessions/plan_mode.json",
         "compaction_archive", "bitemporal_kg.json", "entities.json", "decay.json", "memory/prompt_tiers.db",
         "vector_memory", "cognition/core_memory.json*", "cognition/user_core.json*", "cognition/living_tiers.json",
-        "cognition/memory_undo.json", "composer_vision", "a2a_hermes", "channel_inbox.json",
+        "cognition/memory_undo.json", "composer_vision", "a2a_hermes", "a2a_sent.json", "channel_inbox.json",
         "channel_routes.sqlite", "passive_capture.json", "autonomy_journal.jsonl", "reflection/daily_reflector.json",
         "learning/memory_proposals.json*", "learning/*.jsonl",
         *_tables("openai_api.db", "conversations responses")),

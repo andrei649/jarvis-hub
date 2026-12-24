@@ -374,8 +374,34 @@ async def _tell_program(orch, held, record):
                        lambda: (text, kind) if held.told(record["id"]) else None)
 
 
+async def _tell_peer_answers(orch):
+    """H246, H562: what other agents answered, told once in the conversation that asked them, those of one
+    approved card together."""
+    sent = getattr(getattr(orch, "a2a_outbound", None), "sent", None)
+    if sent is None:
+        return
+    from .a2a_sent import message
+    from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+
+    for rows in sent.untold():
+        if time.time() - max(row.get("over_at") or 0 for row in rows) > NOTICE_MAX_AGE:
+            sent.told(rows)
+            continue
+        origin = rows[0]["origin"]
+        route = {key: value for key, value in origin.items() if key != "session"}
+        kind = "reply" if all(row["state"] == "done" for row in rows) else "review"
+        token = bind_action_origin(INBOUND_ACTION_ORIGIN)      # the text is another agent's, and so is the turn it stands in
+        try:
+            await _tell_origin(orch, origin["session"], route,
+                               lambda rows=rows, kind=kind: (message(rows), kind) if sent.told(rows) else None)
+        except Exception:
+            logger.warning("A peer's answer could not be told", exc_info=True)
+        finally:
+            reset_action_origin(token)
+
+
 async def _notices(orch):
-    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs):
+    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs, _tell_peer_answers):
         try:
             await step(orch)
         except Exception:

@@ -51,6 +51,9 @@ MUTATING = {"POST", "PUT", "DELETE", "PATCH"}
 INTENTIONALLY_OPEN = {
     "POST /api/webhooks/{hook_id}",        # per-webhook token or HMAC over the body
     "POST /api/a2a/task",                   # peer HMAC signature; off unless a2a enabled
+    "POST /api/a2a/task/state",             # the same, with timestamp and nonce
+    "POST /api/a2a/task/cancel",            # the same
+    "POST /api/a2a/task/answer",            # the same, with the secret of a peer this hub gave a task
     "POST /api/mcp/server/rpc",             # disabled by default; optional OAuth bearer
     "POST /api/oauth/callback",             # provider redirect; verify_state() gates it
     "POST /api/widget/{token}/message",     # widget capability token in the path
@@ -122,6 +125,7 @@ PUBLIC_READS = {
     "GET /openapi.json",
     # Public protocol surfaces / self-authenticating token in the path.
     "GET /.well-known/agent-card",
+    "GET /.well-known/agent-card.json",
     "GET /.well-known/oauth-protected-resource",
     "GET /api/mcp/server",               # status of a disabled-by-default surface
     # Liveness / ops meters (aggregate counters, degradation flags).
@@ -207,6 +211,9 @@ PENDING_READ_GUARD = set()  # Known content reads are guarded; substance evidenc
 IN_HANDLER_GUARDED = {
     "POST /api/webhooks/{hook_id}": "x-webhook-token, or HMAC x-signature-256 for a signed hook",
     "POST /api/a2a/task": "allowlisted peer's HMAC x-signature-256",
+    "POST /api/a2a/task/state": "allowlisted peer's HMAC x-signature-256 over the moment and the body",
+    "POST /api/a2a/task/cancel": "allowlisted peer's HMAC x-signature-256 over the moment and the body",
+    "POST /api/a2a/task/answer": "the HMAC of a peer this hub gave a task, over the moment and the body",
     "POST /api/mcp/server/rpc": "OAuth bearer, or the HF-1 user/admin token posture",
     "POST /api/oauth/callback": "a state minted by this hub (verify_state)",
     # G9 / H692: a browser redirect carries no admin token; the start's binding cookie and

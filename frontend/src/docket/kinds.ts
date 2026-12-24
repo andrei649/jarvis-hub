@@ -39,6 +39,7 @@ const SENTENCES = {
   'media.video': ['Asks for a cloud video. No provider makes one from this request yet.', 'Cere un videoclip din cloud. Deocamdată niciun furnizor nu îl face din această cerere.'],
   'media.present': ['Plays or shows media on one of your devices.', 'Redă sau arată conținut media pe unul dintre dispozitivele tale.'],
   'media.restore': ['Brings back what a device played before, or stops it.', 'Readuce ce reda un dispozitiv înainte sau îl oprește.'],
+  'a2a.task': ['Lets an agent answer a task that another agent sent.', 'Lasă un agent să răspundă la un task trimis de alt agent.'],
   'roompeer.invite': ['Invites a member on another machine into a room.', 'Invită într-o cameră un membru de pe alt calculator.'],
   'roompeer.confirm': ['Confirms the machine of a new room member.', 'Confirmă calculatorul unui membru nou al camerei.'],
   'roompeer.call': ['Runs a tool for a room member on another machine.', 'Rulează o unealtă pentru un membru al camerei de pe alt calculator.'],

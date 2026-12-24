@@ -76,6 +76,7 @@ import { MoaPresetsPanel } from './panels/moa-presets';
 import { ModelPanel } from './panels/model-panel';
 import { IntegrationsPanel } from './panels/integrations';
 import { FilesPanel } from './panels/files';
+import { PeerSteps, PeerTasks, SentTasks } from './panels/a2a-tasks';
 import { RoomPeersPanel } from './panels/room-peers';
 import { HooksPanel } from './panels/hooks';
 import { ChannelsConfigPanel } from './panels/channels-config';
@@ -2681,6 +2682,7 @@ export function A2AInboxPanel() {
   const [timeoutSec, setTimeoutSec] = useState(60);
   const [caps, setCaps] = useState('');
   const [tenant, setTenant] = useState('');
+  const [knownAs, setKnownAs] = useState('');
   const [peerNote, setPeerNote] = useState(null);
   const loadPeers = () => {
     apiGet('/api/a2a/peers', { admin: true })
@@ -2706,6 +2708,7 @@ export function A2AInboxPanel() {
       timeout: Math.max(5, Math.min(90, Number(timeoutSec) || 60)),
       capabilities: caps.split(',').map((s) => s.trim()).filter(Boolean),
       tenant: tenant.trim(),
+      ...(knownAs.trim() ? { known_as: knownAs.trim() } : {}),
     };
     apiPut(`/api/a2a/peers/${encodeURIComponent(id)}/outbound`, body, { admin: true })
       .then(() => { setPeerToken(''); setPeerNote(`outbound configured · ${id}`); loadPeers(); })
@@ -2719,15 +2722,10 @@ export function A2AInboxPanel() {
   };
   return <Card title="A2A APPROVAL INBOX" live={asLive(d)} sub={items.length} onReload={reload}>
     <State e={e} loading={loading} n={items.length} />
-    {/* H563: the peer's text as the hub defanged and framed it (banner dropped here) */}
-    {items.slice(0, 10).map((it, i) => <Row key={i}><span style={mono}>{it.peer_id || it.peer || '?'}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(it.view || '').split('\n\n').slice(1).join(' ').slice(0, 40)}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-        {/* PNL-106: the API body is {approve} — {approved} 422'd invisibly */}
-        <button className="tool-btn" onClick={() => actA(`/api/a2a/inbox/${it.id || it.task_id}/decide`, { approve: true }, reload)}>✓</button>
-        <button className="tool-btn" onClick={() => actA(`/api/a2a/inbox/${it.id || it.task_id}/decide`, { approve: false }, reload)}>✕</button>
-      </span></Row>)}
+    <PeerTasks rows={items} reload={reload} />
+    <SentTasks />
     <Row>
-      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>verified peer tasks land here; never auto-execute (H16.2)</span>
+      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>a peer's task does nothing until you decide</span>
       <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={togglePeers}>{peersOpen ? 'hide peers' : 'outbound peers'}</button>
     </Row>
     {peersOpen && (
@@ -2737,7 +2735,8 @@ export function A2AInboxPanel() {
             <span style={mono}>{p.peer_id}</span>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(p.outbound && p.outbound.url) || 'inbound only'}</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-              <button className="tool-btn" onClick={() => { setPeerId(p.peer_id || ''); setPeerUrl((p.outbound && p.outbound.url) || ''); setAllowLan(!!(p.outbound && p.outbound.allow_lan)); }}>select</button>
+              <button className="tool-btn" onClick={() => { setPeerId(p.peer_id || ''); setPeerUrl((p.outbound && p.outbound.url) || ''); setAllowLan(!!(p.outbound && p.outbound.allow_lan)); setKnownAs((p.outbound && p.outbound.known_as) || ''); }}>select</button>
+              <PeerSteps peer={p} say={setPeerNote} reload={loadPeers} />
               {p.outbound && p.outbound.url && (
                 <button className="tool-btn" onClick={() => clearOutbound(p.peer_id)}>clear outbound</button>
               )}
@@ -2750,12 +2749,16 @@ export function A2AInboxPanel() {
             <input aria-label="peer outbound url" placeholder="https://peer.example.test" value={peerUrl} onChange={(ev) => setPeerUrl(ev.target.value)} style={{ ...inpS, flex: 1 }} />
           </Row>
           <Row>
-            <input aria-label="peer bearer token" type="password" autoComplete="off" placeholder="bearer token (optional, never echoed)" value={peerToken} onChange={(ev) => setPeerToken(ev.target.value)} style={{ ...inpS, flex: 1 }} />
+            <input aria-label="peer bearer token" type="password" autoComplete="off" placeholder={knownAs.trim() ? 'the secret that hub showed for this one' : 'bearer token (optional, never echoed)'} value={peerToken} onChange={(ev) => setPeerToken(ev.target.value)} style={{ ...inpS, flex: 1 }} />
             <input aria-label="peer timeout" type="number" min={5} max={90} value={timeoutSec} onChange={(ev) => setTimeoutSec(Number(ev.target.value))} style={{ ...inpS, width: 64 }} />
           </Row>
           <Row>
             <input aria-label="peer capabilities" placeholder="capabilities (comma-separated)" value={caps} onChange={(ev) => setCaps(ev.target.value)} style={{ ...inpS, flex: 1 }} />
             <input aria-label="peer tenant" placeholder="tenant (optional)" value={tenant} onChange={(ev) => setTenant(ev.target.value)} style={{ ...inpS, width: 110 }} />
+          </Row>
+          <Row>
+            {/* H246: another Nerva gets signed tasks, and answers when its owner has decided. */}
+            <input aria-label="this hub's id there" placeholder="for another Nerva: this hub's id there" value={knownAs} onChange={(ev) => setKnownAs(ev.target.value)} style={{ ...inpS, flex: 1 }} />
           </Row>
           <Row>
             <label style={{ fontSize: 'var(--n-fs-meta)', display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={keepToken} onChange={(ev) => setKeepToken(ev.target.checked)} /> keep stored token</label>

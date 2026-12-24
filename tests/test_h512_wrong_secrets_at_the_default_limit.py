@@ -18,6 +18,7 @@ import json
 import secrets
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,7 +147,7 @@ def _webhook(signed, name):
     return setup
 
 
-def _a2a(rig):
+def _a2a(rig, path="/api/a2a/task"):
     from agents.core import a2a
     from agents.core.routers import a2a as a2a_router
 
@@ -156,7 +157,7 @@ def _a2a(rig):
     registry.add_peer("peer", secret="h512-peer", name="h512")  # nosec
     rig.monkeypatch.setattr(a2a_router, "_get_a2a_registry", lambda: registry)
     c = _phone()
-    return lambda: c.post("/api/a2a/task", json={"task": "x"},
+    return lambda: c.post(path, json={"task": "x"},
                           headers={"x-a2a-peer": "peer", "x-signature-256": CANARY})
 
 
@@ -490,6 +491,8 @@ DOORS = {
     "POST /api/webhooks/{hook_id} [signed by GitHub]": (
         _webhook(1, "x-hub-signature-256"), "service", "invalid", "webhook"),
     "POST /api/a2a/task": (_a2a, "service", "invalid", "a2a"),
+    **{f"POST /api/a2a/task/{step}": (partial(_a2a, path=f"/api/a2a/task/{step}"), "service", "invalid", "a2a")
+       for step in ("state", "cancel", "answer")},
     "POST /api/mcp/server/rpc": (_mcp(False), "user", "invalid", "mcp"),
     "POST /api/mcp/server/rpc [oauth]": (_mcp(True), "user", "invalid", "mcp"),
     "POST /api/oauth/callback": (_oauth_post, "service", "invalid", "oauth"),

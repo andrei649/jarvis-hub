@@ -27,7 +27,7 @@ from agents.core.security.anchor import sign_with_key, signing_key_paths
 #: (``toolrpc.<name>``) and a kind the owner wrote in a scheduled job are read from the data
 #: folder instead. ``tests/test_mediate_desktop_and_speak_cards.py`` holds this list to the source.
 PRODUCER_KINDS = frozenset({
-    "agent_promotion", "ambient.action", "ambient.decision", "backup.restore", "call.outbound",
+    "a2a.task", "agent_promotion", "ambient.action", "ambient.decision", "backup.restore", "call.outbound",
     "channel.reply", "checkpoint.maintenance", "checkpoint.restore", "create_task",
     "extensions.install", "files.delete", "files.rename", "goal.approve", "hermes.runtime",
     "hooks.define", "host.control", "hub.restart", "hub.update", "hub.update_rollback",

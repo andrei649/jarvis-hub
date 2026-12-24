@@ -216,6 +216,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "media.image": Mediation.KERNEL,
     "media.thumbnail": Mediation.KERNEL,
     "media.video": Mediation.KERNEL,
+    # H246 — a task that another agent sent (``a2a_tasks.py``): the owner lets an agent answer it.
+    "a2a.task": Mediation.KERNEL,
     # DRA-59 — a room member on another machine (``room_peers.py``): the owner's invitation,
     # the confirmation of its key, and each call that waits for the owner.
     "roompeer.invite": Mediation.KERNEL,

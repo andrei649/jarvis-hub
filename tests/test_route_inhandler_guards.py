@@ -25,6 +25,7 @@ by forcing the site's decision and watching the probe fail).
 import hashlib
 import hmac
 import json
+from functools import partial
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -145,6 +146,33 @@ def _probe_a2a(client, monkeypatch, tmp_path):
                        headers={**hdr, "x-a2a-peer": "stranger", "x-signature-256": sig}).status_code == 401
     return (client.post("/api/a2a/task", content=body, headers=hdr),
             client.post("/api/a2a/task", content=body, headers={**hdr, "x-signature-256": sig}))
+
+
+def _probe_a2a_state(client, monkeypatch, tmp_path, step="state"):
+    from types import SimpleNamespace
+
+    from agents import web
+    from agents.core import a2a
+    from agents.core.a2a_outbound import A2AOutbound
+    from agents.core.a2a_tasks import A2ATasks
+    from agents.core.routers import a2a as a2a_router
+    from agents.core.security.secret_broker import SecretBroker
+
+    monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")
+    registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h246-identity")  # nosec
+    secret, broker = registry.add_peer("peer")["secret"], SecretBroker()
+    registry.set_outbound("peer", "https://peer.example", token=secret, known_as="peer", secret_broker=broker)
+    monkeypatch.setattr(a2a_router, "_get_a2a_registry", lambda: registry)
+    orch = SimpleNamespace(autonomy_queue=None)
+    orch.a2a_tasks = A2ATasks(lambda: orch, lambda: registry)
+    orch.a2a_outbound = A2AOutbound(lambda: registry, secret_broker=lambda: broker, home=tmp_path, sent_path=tmp_path / "sent.json")
+    monkeypatch.setattr(web, "orch", orch)
+    body, path = json.dumps({"tasks": ["h246"]}).encode(), f"/api/a2a/task/{step}"
+    good = a2a.signed_headers("peer", secret, body)
+    assert client.post(path, content=body, headers={**good, "X-A2A-Peer": "stranger"}).status_code == 401
+    return (client.post(path, content=body, headers={**good, "X-Signature-256": "sha256=" + "0" * 64}),
+            client.post(path, content=body, headers=good))
 
 
 class _McpServer:
@@ -423,6 +451,9 @@ def _room_peer_grant_probe(path, body):
 HTTP_PROBES = {
     "POST /api/webhooks/{hook_id}": (_probe_webhook, {401}),
     "POST /api/a2a/task": (_probe_a2a, {401}),
+    "POST /api/a2a/task/state": (_probe_a2a_state, {401}),
+    "POST /api/a2a/task/cancel": (partial(_probe_a2a_state, step="cancel"), {401}),
+    "POST /api/a2a/task/answer": (partial(_probe_a2a_state, step="answer"), {401}),
     "POST /api/mcp/server/rpc": (_probe_mcp_rpc, {401}),
     "POST /api/oauth/callback": (_probe_oauth_callback, {400}),
     "GET /api/oauth/mcp/callback": (_probe_mcp_oauth_callback, {403}),

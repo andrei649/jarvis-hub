@@ -1960,11 +1960,14 @@ class AutonomyCoordinator:
 
             return make_action_kernel(self._orch)
 
-        register_a2a_tools(server, A2AOutbound(
+        outbound = A2AOutbound(
             _get_a2a_registry,
             secret_broker=lambda: getattr(self._orch, "secret_broker", None),
             kernel=_a2a_kernel,
-        ))
+        )
+        # H246: what was asked of other agents; the answer of another Nerva comes later.
+        bind_external_orchestrator_attribute(self._orch, "a2a_outbound", outbound)
+        register_a2a_tools(server, outbound)
         from .memory.rag_tool import register_search_memory
 
         register_search_memory(
@@ -2833,6 +2836,16 @@ class AutonomyCoordinator:
             ),
         )
         executor.register("roompeer.",self._orch.room_peers.execute)
+        # H246: what becomes of a task that another agent sent here: a card, an answer, or the
+        # owner's own hands. Off with A2A itself.
+        from .a2a_tasks import KIND as A2A_TASK
+        from .a2a_tasks import A2ATasks
+        from .routers import a2a as a2a_routes
+
+        bind_external_orchestrator_attribute(
+            self._orch, "a2a_tasks",
+            A2ATasks(lambda: _orch, lambda: a2a_routes._get_a2a_registry(), enqueue=self._governed_enqueue))
+        executor.register(A2A_TASK, self._orch.a2a_tasks.execute)
         # H245: a copy of a room on another hub, and which of the two holds the room.
         from .room_follow import RoomFollow
 

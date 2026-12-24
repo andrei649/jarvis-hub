@@ -110,6 +110,15 @@ def _preflight_scope(actor: str, *, card: bool):
         _tool_actor.reset(actor_token)
 
 
+_RUNNING_CARD: ContextVar[Optional[int]] = ContextVar("nerva_running_card", default=None)
+
+
+def running_card() -> Optional[int]:
+    """The number of the card whose approved call is running (H246), or None. It names the request and proves
+    nothing: what a person decided is read from the queue."""
+    return _RUNNING_CARD.get()
+
+
 #: Which model turn a call belongs to (H315 second review): the tool loop binds a fresh
 #: token for each run and a script's calls run with none, so a tool can tell text the
 #: model itself sent in this turn (it is in the transcript already) from text an earlier
@@ -617,6 +626,7 @@ class ToolRPCServer:
         self._visible: dict[str, Callable[[], bool]] = {}
         # H294 — what each registrar declared its tool stands on; read by the tool profile.
         self._available: dict[str, Callable[[], bool]] = {}
+        self._on_queued: dict[str, Callable[[int], None]] = {}
         # H321 — the MCP server and the server's own tool a name stands for.
         self._mcp_targets: dict[str, tuple[str, str]] = {}
         self._secrets = secret_broker
@@ -666,6 +676,7 @@ class ToolRPCServer:
         replace: bool = False,
         available: Callable[[], bool] | None = None,
         mcp_target: tuple[str, str] | None = None,
+        on_queued: Callable[[int], None] | None = None,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
 
@@ -756,6 +767,11 @@ class ToolRPCServer:
         whose own refusal names what is missing. Checks are read with
         :meth:`availability_checks` and cached by the profile (H295). Like ``visible``
         it must be callable, and belongs to this registration only.
+
+        ``on_queued`` (H246) is called with the number of the card when a call waits for
+        approval, still in the turn that asked: the approved call runs outside any turn, and a
+        tool whose answer comes much later has to know the conversation it belongs to.
+        While that call runs, :func:`running_card` is the same number.
         """
         if name in BRIDGE_TOOL_NAMES:
             # G8 (H585): the tool-search bridge names are the loop's, unwrapped before a
@@ -874,6 +890,10 @@ class ToolRPCServer:
             self._visible.pop(name, None)
         else:
             self._visible[name] = visible
+        if on_queued is None:
+            self._on_queued.pop(name, None)
+        else:
+            self._on_queued[name] = on_queued
         if available is None:
             self._available.pop(name, None)
         else:
@@ -919,6 +939,7 @@ class ToolRPCServer:
         self._effects.pop(key, None)
         getattr(self, "_visible", {}).pop(key, None)
         self._available.pop(key, None)
+        self._on_queued.pop(key, None)
         self._mcp_targets.pop(key, None)
         current = asyncio.current_task()
         tasks = [task for task in tuple(spec.get("active_tasks", ())) if task is not current]
@@ -1319,6 +1340,12 @@ class ToolRPCServer:
                 record_tool_queued()
             # H594: once approved it runs outside any turn; what it touches counts for this session.
             project_context.note_task(task_id)
+            on_queued = self._on_queued.get(name)
+            if on_queued is not None and type(task_id) is int and task_id > 0:
+                try:
+                    on_queued(task_id)
+                except Exception:
+                    logger.warning("tool '%s' could not note the chat its request came from", name, exc_info=True)
             answer = {"ok": False, "reason": "approval_required", "tool": name, "task_id": task_id}
             # H507: the caller is told the code warnings too, not only the owner's card —
             # a gated call ends the model's turn, so this answer is where it reads them.
@@ -1490,8 +1517,12 @@ class ToolRPCServer:
                     origin = self._file_origin_lookup(task)
                 except Exception:
                     logger.warning('file origin lookup unavailable', exc_info=True)
-            with file_execution_scope(origin), approved_conversation_scope(conversation):
-                result = await self._invoke_handler(spec, args, effective_actor, name=name)
+            card = _RUNNING_CARD.set(getattr(task, "id", None))
+            try:
+                with file_execution_scope(origin), approved_conversation_scope(conversation):
+                    result = await self._invoke_handler(spec, args, effective_actor, name=name)
+            finally:
+                _RUNNING_CARD.reset(card)
         except SyncHandlerBusy:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_busy", "tool": name}

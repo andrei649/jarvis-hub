@@ -474,6 +474,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "media.image": (),
     "media.thumbnail": (),
     "media.video": (),
+    # a2a.task — A2ATasks.execute reads the task, its peer and its state before an agent begins.
+    "a2a.task": ("unknown_task", "peer_not_allowed", "already_decided"),
     # roompeer.* — RoomPeerService.approve_invitation, confirm_member and execute read the
     # invitation, the membership, the grant and the kill switch before anything happens. A
     # call then runs ToolRPCServer.execute, so its own refusals (``tool.rpc``) count too.
@@ -615,7 +617,7 @@ def _guard_refusal(result: dict) -> TaskQueueError:
 
 #: Cards that exist only to ask a person, besides every tool call card (``toolrpc.<name>``).
 _PERSON_CARDS = frozenset({"create_task", "media.image", "media.thumbnail", "media.video",
-                           "roompeer.invite", "roompeer.confirm", "roompeer.call"})
+                           "roompeer.invite", "roompeer.confirm", "roompeer.call", "a2a.task"})
 
 
 def _asks_a_person(kind: str) -> bool:

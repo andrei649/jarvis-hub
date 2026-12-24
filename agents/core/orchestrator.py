@@ -994,6 +994,8 @@ class Orchestrator:
         self.node_mesh = None
         self.room_peers = None
         self.room_follow = None
+        self.a2a_tasks = None              # H246: a peer's tasks here, and this hub's tasks at peers
+        self.a2a_outbound = None
         self.room_relay = None
         self.session_moves = None
         self.subagents = None

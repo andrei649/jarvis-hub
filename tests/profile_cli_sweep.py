@@ -249,6 +249,9 @@ h jobs create --name n --when daily --action '{"type": "remind"}' --no-first-run
 h jobs create --name n --when daily --action {} --options {} --toolsets none --reasoning-effort low --workdir w --no-continuity --confirm-expensive --acknowledge-training
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
 h rooms invite r m --url http://hub.example --allow stand-in
+h peers ask p/a hello --context c --wait 0
+h peers connect p --url http://192.168.1.2:8090 --known-as me --lan
+h peers callback p http://192.168.1.2:8090/x --lan
 h rooms invite r m --url http://hub.example --tools a --status-only --calls-per-hour 5
 h jobs edit 1 --options {} --toolsets none --reasoning-effort low --workdir w --confirm-expensive --acknowledge-training
 - jobs wake --file x  # starts the hub of the folder this file names, and it names none
