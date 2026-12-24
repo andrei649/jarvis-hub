@@ -15288,6 +15288,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/learning/review-notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Learning Review Notices
+         * @description H403 — the background reviews that finished and the owner has not read about, newest first.
+         *     Reading them uses none up; the next chat reply shows what still waits, as before.
+         */
+        get: operations["learning_review_notices_api_learning_review_notices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/learning/review-notices/{notice_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Learning Review Notice Read
+         * @description The owner has read this one (Dismiss): it is not shown again, in chat neither.
+         */
+        post: operations["learning_review_notice_read_api_learning_review_notices__notice_id__read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/learning/graph": {
         parameters: {
             query?: never;
@@ -16303,6 +16344,28 @@ export interface paths {
          *     compaction tiers of the policy the loop itself uses. Read-only; estimates.
          */
         get: operations["get_session_context_sessions__session_id__context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/checkouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Checkouts
+         * @description D05 — the checkouts and branches this conversation and its sub-agents changed, each
+         *     with what is in the folder now and the code reviews opened on that very folder and
+         *     branch. Read-only: it changes no file, branch or review.
+         */
+        get: operations["get_session_checkouts_sessions__session_id__checkouts_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -21726,6 +21789,42 @@ export interface components {
             notices: components["schemas"]["TurnNotice"][];
             outcome?: components["schemas"]["TurnOutcome"] | null;
         };
+        /**
+         * CheckoutNow
+         * @description A folder as it is when the view is read.
+         */
+        CheckoutNow: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "clean" | "dirty" | "missing" | "unreadable" | "not_read";
+            /** Reason */
+            reason?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /** Head */
+            head?: string | null;
+            /** Changed */
+            changed?: number | null;
+            /** Untracked */
+            untracked?: number | null;
+            /** Unpushed */
+            unpushed?: number | null;
+        };
+        /** CheckoutReview */
+        CheckoutReview: {
+            /** Review Id */
+            review_id: string;
+            /** Title */
+            title?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /** Open Comments */
+            open_comments: number;
+            /** Updated At */
+            updated_at?: number | null;
+        };
         /** CommandBody */
         CommandBody: {
             /** Argv */
@@ -25046,6 +25145,13 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** SessionCheckoutsResponse */
+        SessionCheckoutsResponse: {
+            /** Session */
+            session: string;
+            /** Checkouts */
+            checkouts: components["schemas"]["TouchedCheckout"][];
+        };
         /** SessionHeartbeatRequest */
         SessionHeartbeatRequest: {
             /** Expected Session Instance */
@@ -25688,6 +25794,34 @@ export interface components {
             args?: {
                 [key: string]: unknown;
             };
+        };
+        /** TouchedCheckout */
+        TouchedCheckout: {
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Branch */
+            branch: string;
+            /** Head */
+            head: string;
+            /** Child */
+            child: string;
+            /** Folders */
+            folders: string[];
+            /** Via */
+            via: ("edit" | "command" | "unsure")[];
+            /** First At */
+            first_at: number;
+            /** Last At */
+            last_at: number;
+            now: components["schemas"]["CheckoutNow"];
+            /** On Branch */
+            on_branch: boolean;
+            /** Reviewable */
+            reviewable: boolean;
+            /** Reviews */
+            reviews: components["schemas"]["CheckoutReview"][];
         };
         /** TranscriptIngestBody */
         TranscriptIngestBody: {
@@ -50523,6 +50657,57 @@ export interface operations {
             };
         };
     };
+    learning_review_notices_api_learning_review_notices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    learning_review_notice_read_api_learning_review_notices__notice_id__read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                notice_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     learning_graph_api_learning_graph_get: {
         parameters: {
             query?: {
@@ -52099,6 +52284,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_checkouts_sessions__session_id__checkouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCheckoutsResponse"];
                 };
             };
             /** @description Validation Error */

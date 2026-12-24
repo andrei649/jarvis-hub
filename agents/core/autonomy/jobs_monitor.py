@@ -84,7 +84,8 @@ def _feed_context(conn, job_id, entries, prior, prior_entries):
     Only entries this job has not seen are passed on. What does not fit stays unseen, so
     the next run reports it. The first readable feed is the baseline: all of it is seen."""
     now, listed = time.time(), _keyed(entries)
-    if not prior:
+    baseline = prior_entries is None
+    if baseline:  # what an earlier configuration of this job saw does not count
         conn.execute('DELETE FROM job_monitor_seen WHERE job_id=?', (job_id,))
     seen = {row[0] for row in conn.execute('SELECT entry FROM job_monitor_seen WHERE job_id=?', (job_id,))}
     remember = set()
@@ -100,7 +101,6 @@ def _feed_context(conn, job_id, entries, prior, prior_entries):
         if shown and size > MAX_FEED_CONTEXT:
             break
         shown.append(item)
-    baseline = prior_entries is None
     held = 0 if baseline else len(fresh) - len(shown)
     remember = remember | (listed.keys() & seen) | set(fresh[:len(fresh) - held])
     conn.executemany('INSERT INTO job_monitor_seen VALUES (?,?,?) '

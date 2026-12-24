@@ -303,3 +303,19 @@ async def test_what_a_busy_feed_leaves_behind_is_bounded_and_its_listed_entries_
         assert len(prompts) == 2
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_new_baseline_after_an_edit_lists_the_whole_feed_whatever_came_in_between(tmp_path, scripts, rig):
+    store, runner, job, _, prompts = bind(tmp_path, scripts, rig)
+    try:
+        await _observe(rig, runner, _rss([_post(1)]))
+        runner.edit(job.id, action={**job.action, 'prompt': 'Another question'})
+        await _observe(rig, runner, 'not a feed yet')
+        await _observe(rig, runner, _rss([_post(2), _post(1)]))
+        first = _told(prompts[2])
+        assert first['event'] == 'Monitor Baseline (first readable feed)'
+        assert [e['title'] for e in first['entries']] == ['Post 2', 'Post 1']
+        assert (await _observe(rig, runner, _rss([_post(2), _post(1)]))).summary == 'Suppressed: no_change'
+    finally:
+        store.close()
