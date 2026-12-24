@@ -152,15 +152,23 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
    command, these stop it: a value the hub already knows as a key; a vendor's key format; a value
    behind a name that ends in what it is (`…_KEY`, `…_TOKEN`, `…_PASSWORD`, `--api-key …`,
    `--token=…`, `?api_key=…`, `{"apiKey": "…"}`) from 4 characters; one with letters and digits,
-   from 8, behind a name that only contains such a word (`REPO_AUTH`); a `Bearer`, `Basic` or
-   key header; the password in `scheme://user:password@host`; a long random part of an address
-   (mixed upper and lower case with digits, or any long one in a `…WEBHOOK…` variable). A path, a plain
+   from 8, behind a name that only contains such a word (`REPO_AUTH`, `{"apiKeys": ["…"]}`); a
+   `Bearer`, `Basic` or key header; the password in `scheme://user:password@host`; a long random
+   part of an address (mixed upper and lower case with digits, or any long one in a `…WEBHOOK…`
+   variable). Options are read the same way inside a variable (`SERVER_ARGS="--api-key …"`) and in
+   a list in JSON. A path, a plain address, a page's title and a Google document's number in an
    address, `${PLACEHOLDER}`, a count, or a name that says something else (`AUTH_TYPE`,
-   `SESSION_NAME`) does not.
+   `SESSION_NAME`, `CLIENT_ID`, `KEY_ID`) does not.
+   **Only when it is long.** `SORT_KEY`, `CACHE_KEY`, `PRIMARY_KEY` and the like, and `SESSION`, stand
+   before an ordinary word as often as before a key. There a value counts from 16 characters, with
+   letters and digits. After an option that mostly takes no value (`--use-token …`), and when the
+   value begins with `--`, it counts from 8 with letters and digits; so `--token --http2-only` stops a
+   server that means two switches.
    **Not recognised**, unless the hub knows the value from elsewhere: a key with no known format that
    stands alone, behind a one-letter option (`-k …`) or behind a name that does not say so; one
-   made of letters only behind a name like `REPO_AUTH`; a lower-case random part of an address; a
-   key inside an encoded value; and a key in a file the command names.
+   made of letters only behind a name like `REPO_AUTH` or after `--use-token`; a short one behind
+   `SORT_KEY`, `SESSION` and their like; a lower-case random part of an address; a key inside an
+   encoded value; and a key in a file the command names.
 
    A key written in the command cannot be bound, because the program reads it from there. If the
    program can read it from a variable, take it out of the command, set the variable for the hub,

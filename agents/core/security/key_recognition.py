@@ -8,7 +8,9 @@ script or a command may not spell out. A value is a key when one of these holds:
   ``Authorization:`` header, ``?api_key=…`` in an address, ``{"apiKey": "…"}``). A name that
   *ends* in what it is (``…_KEY``, ``…_TOKEN``, ``…_PASSWORD``) is taken at its word; one that only
   contains such a word (``REPO_AUTH``) counts when the value mixes letters and digits, and not
-  when the name goes on to say something else (``AUTH_TYPE``, ``SESSION_TITLE_MODEL``);
+  when the name goes on to say something else (``AUTH_TYPE``, ``SESSION_TITLE_MODEL``,
+  ``CLIENT_ID``). A key of a table (``SORT_KEY``) or a ``SESSION`` may be an ordinary word, so
+  only a long mixed value counts there;
 * it is the password in ``scheme://user:password@host``, or the long random part of an address
   that is itself the secret (a webhook).
 
@@ -24,8 +26,9 @@ import re
 from collections.abc import Iterable, Iterator
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-#: The shortest value taken for a key where its name is taken at its word, and elsewhere.
-MIN_NAMED, MIN_KNOWN = 4, 8
+#: The shortest value taken for a key where its name is taken at its word, elsewhere, and where
+#: the name may as well stand before an ordinary word.
+MIN_NAMED, MIN_KNOWN, MIN_LONG = 4, 8, 16
 
 #: Name parts, on top of ``SECRET_ENV_SUBSTRINGS``, that say a variable is a credential.
 _CREDENTIAL_WORDS = frozenset({"PASS", "PAT", "PWD", "PW", "PASSPHRASE", "CRED", "CREDS", "COOKIE",
@@ -38,10 +41,17 @@ _FALSE_FRIENDS = re.compile(r"AUTHOR(?!I)|KEYBOARD|KEYWORD|KEYCLOAK|TOKENIZ[A-Z]
 _DESCRIBED = frozenset({
     "PATH", "DIR", "FILE", "FOLDER", "ROOT", "HOME", "URL", "URI", "ENDPOINT", "HOST", "PORT", "ADDRESS",
     "DOMAIN", "ISSUER", "TYPE", "MODE", "METHOD", "SCHEME", "FORMAT", "ALGORITHM", "ALG", "MODEL", "NAME",
-    "TITLE", "VERSION", "BACKEND", "PROVIDER", "REGION", "SCOPE", "SCOPES", "LANGUAGE", "LANG"})
+    "TITLE", "VERSION", "BACKEND", "PROVIDER", "REGION", "SCOPE", "SCOPES", "LANGUAGE", "LANG",
+    "PREFIX", "SUFFIX", "AUDIENCE", "LABEL", "USER", "USERNAME", "EMAIL"})
+#: Names of a thing that everybody may read. Not every ``…_ID``: a session's or a Vault role's is a key.
+_PUBLIC_ID = re.compile(r"(?:\A|_)(?:CLIENT|KEY|APP|TENANT|USER|ACCOUNT|PROJECT|ORG|TEAM)_ID\Z")
+#: Names that are as often an ordinary word (a column, a tmux session) as a key.
+_MAYBE_A_WORD = re.compile(r"(?:\A|_)(?:SORT|PARTITION|CACHE|PRIMARY|FOREIGN|ROUTING|GROUP|INDEX|ROW|UNIQUE)_KEY\Z"
+                           r"|(?:\A|_)SESSION(?:_ID)?\Z")
 #: Name parts that make a number a setting (``MAX_TOKENS=4096``), not a key.
 _COUNT_WORDS = frozenset({"TOKENS", "LIMIT", "TTL", "COUNT", "TIMEOUT", "MAX", "MIN", "SIZE", "KEEP"})
-#: An option that begins so takes no value: ``--require-token server.py``.
+#: An option that begins so mostly takes no value (``--require-token server.py``): what follows
+#: is a key only when it looks like one.
 _SWITCH_WORDS = frozenset({"NO", "REQUIRE", "ENABLE", "DISABLE", "ALLOW", "USE", "SKIP", "WITH", "WITHOUT"})
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
@@ -58,6 +68,10 @@ _BEARER = re.compile(r"(?i)\b(?:bearer|basic)\s+([^\s\"',;]{8,})")
 _PLACEHOLDER = re.compile(r"\$\{[\w.:-]{1,80}\}|\$[A-Z_][A-Z0-9_]*|%[A-Z_][A-Z0-9_]*%|\{\{[\w.: -]{1,80}\}\}|<[A-Za-z _-]{1,40}>")
 _FILE_NAME = re.compile(r"[\w.@-]+\.(?:py|[cm]?[jt]s|json|ya?ml|toml|ini|conf|cfg|env|txt|pem|key|crt|cer|p12)\Z",
                         re.IGNORECASE)
+#: A title in an address, ``Team-Handbook-2024-<the page's number>``: words and numbers, each its own piece.
+_PAGE_NAME = re.compile(r"(?:[A-Za-z]+|\d+)(?:-(?:[A-Za-z]+|\d+)){2,}(?:-[0-9a-f]{32})?")
+_DOCUMENT = re.compile(r"https://(?:docs|drive)\.google\.com/[a-z]+/(?:d|folders)/[\w-]+(?:[/?#]|\Z)")
+_HAS_OPTION = re.compile(r"(?:\A|\s)--?[A-Za-z][\w.-]*\s+\S")
 _MAX_NESTING = 6
 
 
@@ -109,12 +123,21 @@ def _mixed(text: str) -> bool:
     return bool(re.search(r"\d", text) and re.search(r"[A-Za-z]", text))
 
 
+def _random(text: str) -> bool:
+    """Letters of both cases and digits that keep changing places, as in base64. The names of
+    folders (``/opt/MyCompanyApp2024/key``) keep to one kind for a while."""
+    kinds = [("a" if c.islower() else "A" if c.isupper() else "1") for c in text if c.isalnum()]
+    changes = sum(a != b for a, b in zip(kinds, kinds[1:], strict=False))
+    return len(set(kinds)) == 3 and changes >= 0.45 * (len(kinds) - 1)
+
+
 def _is_path(text: str) -> bool:
     """A file's place. A key may begin with ``/`` too (base64 does), so one long random
-    piece after it is no path."""
+    piece after it is no path, nor are several that only a random text has."""
     if re.match(r"~/|~\Z|\.{1,2}(?:/|\Z)|\.[^/]*/|[A-Za-z]:[\\/]|\\\\", text) or _FILE_NAME.match(text):
         return True
-    if not text.startswith("/") or "+" in text or text.endswith("="):
+    if (not text.startswith("/") or "+" in text or text.endswith("=")
+            or (len(text) >= 20 and re.fullmatch(r"[A-Za-z0-9/]+", text) and _random(text))):
         return False
     return "/" in text[1:] or _FILE_NAME.match(text[1:]) is not None or not (len(text) >= 16 and _mixed(text))
 
@@ -126,6 +149,10 @@ def is_key(name: str, value: str, *, min_named: int = MIN_NAMED) -> bool:
             or _is_path(text) or _URL.match(text)):
         return False
     words = _words(name)
+    if _PUBLIC_ID.search(words):
+        return False
+    if _MAYBE_A_WORD.search(words):
+        return len(text) >= MIN_LONG and _mixed(text)
     if words.endswith(_KEY_ENDINGS) or f"_{words}".endswith(_KEY_ENDINGS):
         return len(text) >= min_named
     return words.rsplit("_", 1)[-1] not in _DESCRIBED and len(text) >= MIN_KNOWN and _mixed(text)
@@ -151,24 +178,32 @@ def _in_address(url: str, *, webhook: bool) -> Iterator[tuple[str, str]]:
     for name, value in named:
         if is_key(name, value) or (name.lower() in ("sig", "signature") and len(value) >= MIN_KNOWN):
             yield name, value
-    for piece in parts.path.split("/"):
+    pieces = parts.path.split("/")
+    if _DOCUMENT.match(url):
+        pieces = pieces[:3] + pieces[4:]                  # the document's own name, which its address shows
+    for piece in pieces:
         # Letters of both cases with digits: a commit, a UUID and a page's name are not.
         if (len(piece) >= 24 and _mixed(piece) and piece != piece.lower() and piece != piece.upper()
+                and not _PAGE_NAME.fullmatch(piece)
                 and re.fullmatch(r"[\w=+-]+", unquote(piece))) or (webhook and len(piece) >= 16 and _mixed(piece)):
             yield "", unquote(piece)
 
 
-def _in_json(found: object, depth: int) -> Iterator[tuple[str, str]]:
+def _in_json(found: object, depth: int, name: str = "") -> Iterator[tuple[str, str]]:
+    """The keys in a JSON value that stands behind *name*, those of a list and numbers included."""
     if isinstance(found, dict):
-        for name, value in found.items():
-            if isinstance(value, str):
-                yield from keys_behind(str(name), value, depth=depth + 1)
-            elif depth < _MAX_NESTING:
-                yield from _in_json(value, depth + 1)
-    elif isinstance(found, list) and depth < _MAX_NESTING:
+        for inner, value in found.items():
+            if depth < _MAX_NESTING:
+                yield from _in_json(value, depth + 1, str(inner))
+    elif isinstance(found, list):
         for value in found:
-            yield from _in_json(value, depth + 1) if not isinstance(value, str) else keys_in_text(
-                value, depth=depth + 1)
+            if depth < _MAX_NESTING:
+                yield from _in_json(value, depth + 1, name)
+        words = [value for value in found if isinstance(value, str)]
+        if any(_OPTION.match(word) for word in words):      # {"args": ["--api-key", "…"]}
+            yield from keys_in_arguments(words, depth=1)
+    elif isinstance(found, (str, int, float)) and not isinstance(found, bool):
+        yield from keys_behind(name, str(found), depth=depth)
 
 
 def keys_in_text(text: str, *, webhook: bool = False, depth: int = 0) -> Iterator[tuple[str, str]]:
@@ -205,6 +240,8 @@ def keys_behind(name: str, value: str, *, depth: int = 0) -> Iterator[tuple[str,
         scheme = _SCHEME.match(value.strip())
         yield name, scheme.group(1).strip() if scheme else value.strip()
     yield from keys_in_text(value, webhook="WEBHOOK" in name.upper(), depth=depth)
+    if depth == 0 and _HAS_OPTION.search(value):          # SERVER_ARGS="--port 9 --api-key …"
+        yield from keys_in_arguments([part.strip("\"'") for part in value.split()], depth=1)
 
 
 def keys_in_arguments(argv: Iterable[str], *, depth: int = 0) -> Iterator[tuple[str, str]]:
@@ -219,13 +256,17 @@ def keys_in_arguments(argv: Iterable[str], *, depth: int = 0) -> Iterator[tuple[
         if option is None or at + 1 == len(arguments):
             continue
         name, value = option.group(1), arguments[at + 1]
-        if value.startswith("--") or re.fullmatch(r"-[A-Za-z]", value):
+        # What follows may be the next option, or an argument of its own after a switch.
+        apart = value.startswith("--") or _words(name).split("_")[0] in _SWITCH_WORDS
+        if re.fullmatch(r"-[A-Za-z]", value) or (apart and not (
+                _mixed(value) and len(value) >= MIN_KNOWN and re.fullmatch(r"[\w+/-]+=*", value))):
             continue
-        if _words(name).split("_")[0] not in _SWITCH_WORDS and is_key(name, value):
+        if is_key(name, value):
             yield name, value.strip()
         elif name.lower() in ("u", "user", "userpass", "basic"):
-            _user, colon, word = value.partition(":")
-            if colon and "/" not in value and is_key("PASSWORD", word, min_named=MIN_KNOWN) and not word.isdigit():
+            user, colon, word = value.partition(":")
+            if (colon and "/" not in value and is_key("PASSWORD", word, min_named=MIN_KNOWN)
+                    and not (user.isdigit() and word.isdigit())):        # ``1000:1000`` is a user and a group
                 yield name, word
 
 

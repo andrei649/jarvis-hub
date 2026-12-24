@@ -205,6 +205,8 @@ async def test_a_variable_that_only_sounds_like_a_key_stops_no_server(child):
         "GIT_AUTHOR_NAME": "A Writer", "MAX_TOKENS": "4096", "USE_AUTH": "true", "OPTIONAL_API_KEY": "",
         "KEYBOARD_LAYOUT": "de", "AUTH_TYPE": "oauth2-pkce", "KEYCLOAK_URL": "https://sso.example",
         "TOKENIZER": "cl100k_base", "SESSION_NAME": "docs-2", "MONKEY": "x", "TLS_KEY": "/srv/certs/key1.pem",
+        "OAUTH_CLIENT_ID": "app-12345", "AUTH0_CLIENT_ID": "a1b2c3d4e5f6", "KEY_PREFIX": "prod2024x",
+        "CACHE_KEY": "build", "TMUX_SESSION": "work2024", "SIGNING_KEY": "/opt/MyCompanyApp2024/signing",
         "AUTH_HEADER_NAME": "X-Auth-1234", "DATABASE_URL": "postgres://reader@db.example/x"})
     assert up, (server.last_error, server.raw_credentials)
 
@@ -214,6 +216,9 @@ async def test_a_variable_that_only_sounds_like_a_key_stops_no_server(child):
     ("REPO_AUTH", "abc-12345"), ("dbPass", "correcthorse"), ("DOCS_TOKEN", "k7x2"),
     ("DOCS_KEY", "/k7x2pLm9QwErTy12+a="), ("AUTH_HEADER", "Bearer abcdef0123456789"),
     ("DATABASE_URL", "postgres://me:s3cretpw99@db.example/x"), ("SETTINGS", '{"service": {"apiKey": "abc-12345"}}'),
+    ("AWS_SECRET_ACCESS_KEY", "/k7x2pLm9QwErTy12/aBcDeFgHiJkLmNoPqRsTuVw"), ("COSMOS_PRIMARY_KEY", "k7x2pLm9QwErTy12aBcD=="),
+    ("SERVER_ARGS", "--port 9 --api-key abc-12345 --quiet"), ("SITE_SESSION", "k7x2pLm9QwErTy12"),
+    ("VAULT_SECRET_ID", "3f2b8c1e-0d4a-4f5b"),
     ("NOTIFY_WEBHOOK_URL", "https://chat.example/hooks/T00/abcdef0123456789abcdef"),
     ("SERVICE_URL", "https://api.example/v1?api_key=abc-12345")])
 async def test_a_key_in_a_servers_environment_is_found_by_its_name_or_its_form(child, name, value):
@@ -244,6 +249,12 @@ COMMAND_KEYS = [
     (["-e", "DOCS_PASSWORD=correcthorse"], "correcthorse", "DOCS_PASSWORD in the command"),
     (["--env=MODE=a1,DOCS_TOKEN=abc-12345"], "abc-12345", "DOCS_TOKEN in the command"),
     (["--config", '{"service": {"apiKey": "abc-12345"}}'], "abc-12345", "apiKey in the command"),
+    (["--config", '{"apiKeys": ["abc-12345"]}'], "abc-12345", "apiKeys in the command"),
+    (["--config", '{"password": 4815162342}'], "4815162342", "password in the command"),
+    (["--config", '{"args": ["--port", "9", "--api-key", "abc-12345"]}'], "abc-12345", "api-key in the command"),
+    (["--use-token", "abc-12345-real"], "abc-12345-real", "use-token in the command"),
+    (["--token", "--abc12345xyz"], "--abc12345xyz", "token in the command"),
+    (["--user", "me:12345678"], "12345678", "user in the command"),
     (["https://mcp.example/sse?api_key=abc-12345"], "abc-12345", "api_key in the command"),
     (["https://mcp.example/s/AbCdEf0123456789AbCdEf0123/mcp"], "AbCdEf0123456789AbCdEf0123", "the command"),
     (["--user", "me:hunter-2255"], "hunter-2255", "user in the command"),
@@ -289,7 +300,11 @@ async def test_an_ordinary_command_line_stops_no_server(child):
     _, server, up = await child(boundary([]), {}, extra=[
         "--port", "8080", "--auth", "basic", "--auth-type=oauth2-pkce", "--token-file", "token1.txt",
         "--api-key", "${DOCS_KEY}", "--header", "Authorization: Bearer ${DOCS_KEY}", "--token", "--verbose",
-        "--require-token", "abc-12345", "-u", "1000:1000", "--max-tokens", "4096", "--key", "/srv/certs/key1.pem",
+        "--require-token", "server1.example", "-u", "1000:1000", "--max-tokens", "4096", "--key", "/srv/certs/key1.pem",
+        "--user", "10000000:10000000", "--sort-key", "created_at", "--partition-key", "user2", "--key-id", "abcd1234",
+        "--session", "work2024", "https://www.notion.so/Team-Handbook-2024-Getting-StartedGuide",
+        "https://www.notion.so/Team-Handbook-2024-" + "0a1b2c3d" * 4,
+        "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0",
         "https://mcp.example:8443/@scope/v1?session=x", "--url=https://${DB_USER}:${DB_PASS}@db.example", "git+https://git.example/a/b@" + "0a1b2c3d4e" * 4,
         "@scope/server-docs@1.2.3", "3f2b8c1e-0d4a-4f5b-9c6d-7e8f9a0b1c2d", "Authorization guide 2024"])
     assert up, (server.last_error, server.raw_credentials)
@@ -407,6 +422,8 @@ async def test_a_bound_key_is_known_whatever_its_name_and_length(tmp_path, runti
     ("ADMIN_PASSWORD", "4815162342", True), ("JOB_MAX_TOKENS", "100000000", False),
     ("NERVA_AUX_SESSION_TITLE_MODEL", "qwen3:8b", False), ("NERVA_ADMIN_TOKEN", "abcdefgh", True),
     ("NERVA_SESSION_BACKUP_KEEP", "100000000", False), ("SESSION_TITLE_MODEL", "qwen3:8b", False),
+    # Only the hub's own list says that this one is no credential.
+    ("NERVA_BROWSER_ALLOW_PRIVATE_URLS", "printer9000", False), ("SITE_ALLOW_PRIVATE_URLS", "printer9000", True),
     ("TLS_KEY", "/home/u/certs/key.pem", False), ("DEPLOY_KEY", "/k7x2pLm9QwErTy12+a=", True)])
 def test_a_key_in_the_hubs_environment_is_known_and_an_ordinary_word_is_not(monkeypatch, name, value, known):
     monkeypatch.setenv(name, value)
@@ -539,7 +556,8 @@ async def test_the_owner_reads_the_coverage_in_chat():
     assert REAL not in text
 
 
-@pytest.mark.parametrize("text", ["a" * 200_000, "a." * 100_000, "-" * 200_000, "a://" * 50_000])
+@pytest.mark.parametrize("text", ["a" * 200_000, "a." * 100_000, "-" * 200_000, "a://" * 50_000, "-a " * 60_000,
+                                  "/" + "aB1" * 60_000])
 def test_a_long_run_of_letters_does_not_hold_the_hub(text):
     """It is read on the event loop before every script and command; a long run took quadratic time."""
     started = time.process_time()
