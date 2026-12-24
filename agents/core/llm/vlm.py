@@ -27,6 +27,7 @@ pin, because the served model name is the host's fact, not ours.
 from __future__ import annotations
 
 import base64
+import contextlib
 import asyncio
 import json
 import logging
@@ -436,10 +437,8 @@ class VLMBackend(LLMBackend):
         return backend
 
     async def aclose(self):
-        try:
+        with contextlib.suppress(Exception):  # best-effort
             await self.client.aclose()
-        except Exception:  # pragma: no cover - best-effort
-            pass
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -465,7 +464,7 @@ class VLMBackend(LLMBackend):
         from .auxiliary_routes import ROUTE_PREFIX, VISION, metered
 
         route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
-        with metered(VISION, model, route) as meter:
+        with metered(VISION, model, route, provider="" if self.is_local else self._provider_id or "") as meter:
             return await self._answer_vision(meter, model, prompt, images, system,
                                              max_tokens, temperature, history)
 

@@ -47,7 +47,7 @@ from .base import (
     is_backend_failure_reply,
     local_backend_degraded_reply,
 )
-from .custom_endpoint_options import endpoint_meter
+from .custom_endpoint_options import billed_by
 from .data_handling import (
     DataHandlingRefused,
     physical_request_guard_active,
@@ -62,7 +62,7 @@ from .fallback_settings import (
     wire_model,
 )
 from .job_selection import current_selection
-from .key_pools import OWN_KEY_METER, runs_on_own_key
+from .key_pools import runs_on_own_key
 from .model_rests import Rests, note, reason_of
 from .model_rests import rests as failure_rests
 from .model_roles import public_local_origin
@@ -96,7 +96,7 @@ class ModelCalls:
     answered: bool = False            # it wrote text or asked for a tool
     unreported: int = 0               # estimated output of rounds without provider counts
     sent: int = 0                     # estimated size of a text request
-    endpoint: tuple | None = None     # an owner's named endpoint and its declared price
+    endpoint: tuple | str | None = None     # who bills: a named endpoint with its declared price, or a provider's id
 
     def add(self, usage):
         from agents.core.orchestrator import _sum_usage
@@ -360,7 +360,7 @@ class ModelOrder:
         self._skipped_now, self._reason = [], ""   # for the notice of the current hop
         self.local_work = local_work   # a local model already wrote or ran something in this turn
         self.dropped_history = False
-        self.calls = [ModelCalls(primary.model, primary.route, endpoint=endpoint_meter(primary.backend))]
+        self.calls = [ModelCalls(primary.model, primary.route, endpoint=billed_by(primary.backend))]
         self._called = primary     # the target of ``calls[-1]``
         self.request_tokens = 0    # estimated size of the text request about to be sent
         self.unasked = True        # no model was chosen for a request yet
@@ -759,8 +759,8 @@ class ModelOrder:
                     trajectory.note_prompt(text_prompt)
             if self._called is not target:
                 self._called = target
-                own = OWN_KEY_METER if runs_on_own_key(target.backend) else None
-                self.calls.append(ModelCalls(target.wire, target.route, sent=self.request_tokens, endpoint=own))
+                self.calls.append(ModelCalls(target.wire, target.route, sent=self.request_tokens,
+                                             endpoint=billed_by(target.backend)))
             _, models = _answered.get() or (None, None)
             if models is not None:
                 models[self.agent.id] = FallbackAnswer(
@@ -871,12 +871,10 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
 
     def request_to(target, text):
         """What *target* would be sent and the window it must fit, or None for a bad window."""
-        from ..context_compressor import window_for
-
         window = resolve_effective_window(target.native, target.model)
         if not window.valid:
             return None
-        tokens = window.tokens or window_for(target.model)
+        tokens = window.working(target.model)
         return window, {
             "prompt": stage_prompt(text),
             "system": agent.model_system_prompt(target.backend, target.model, system, allow_tools=not order.merge),

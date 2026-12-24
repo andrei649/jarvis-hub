@@ -102,20 +102,34 @@ class UnsafeLocalModel(SelectionRefused):
 
 # ── the price table ──────────────────────────────────────────────────────────────
 
-def price_of(model: str) -> dict | None:
+def price_of(model: str, provider: str = "") -> dict | None:
     """``{"input", "output"}`` USD per million tokens for *model*, or None if unpriced. A routed
-    slug (``vendor/model``) and a variant (``model:beta``) are priced by the model."""
+    slug (``vendor/model``) and a variant (``model:beta``) are priced by the model. With the cloud
+    *provider* that would bill, its own price for exactly this model goes first (H369). It is the
+    price of a short request; :func:`_dearest` has the one of a long request."""
     from . import cost_estimator
 
     name = str(model or "").strip()
     if not name:
         return None
+    listed = cost_estimator.price_row(provider, name) if provider else None
+    if listed is not None:
+        return {"input": float(listed["input"]), "output": float(listed["output"])}
     base = name.split(":", 1)[0]
     for candidate in (name, base, base.rsplit("/", 1)[-1]):
         row = cost_estimator.MODELS.get(candidate)
         if row is not None:
             return {"input": float(row["input"]), "output": float(row["output"])}
     return None
+
+
+def _dearest(model: str, provider: str) -> dict | None:
+    """What the longest requests to *model* cost where the vendor asks more for them, else None."""
+    from . import cost_estimator
+    from .model_catalog import long_price_view
+
+    known = cost_estimator.price_record(provider, str(model or "").strip()) if provider else None
+    return max(long_price_view(known["long_prices"]), key=lambda row: row["output_usd"], default=None) if known else None
 
 
 def _cost_line() -> float:
@@ -190,11 +204,16 @@ def cost_guard(choice: Choice) -> Finding | None:
         # signed binding; a matching model name does not supply vendor pricing.
         return None
     line = _cost_line()
-    price = price_of(choice.model)
-    if line <= 0 or price is None or price["output"] < line:
+    price = price_of(choice.model, choice.provider)
+    if line <= 0 or price is None:
         return None
+    long = _dearest(choice.model, choice.provider)       # a chat can grow into that price without a question
+    if max(price["output"], long["output_usd"] if long else 0) < line:
+        return None
+    more = (f", and {_usd(long['input_usd'])} and {_usd(long['output_usd'])} for a request above "
+            f"{long['above_tokens']:,} tokens" if long else "")
     return Finding("cost", CONFIRM_EXPENSIVE, choice,
-                   f"{choice.model} costs {_usd(price['input'])}/M input and {_usd(price['output'])}/M output tokens "
+                   f"{choice.model} costs {_usd(price['input'])}/M input and {_usd(price['output'])}/M output tokens{more} "
                    f"(the owner is asked at {_usd(line)}/M output and up, {COST_SETTING[0]}.{COST_SETTING[1]})",
                    {"input": price["input"], "output": price["output"], "threshold": line})
 
@@ -310,7 +329,7 @@ def adopted_price_guard(choice: Choice) -> Finding | None:
     """Nerva has no price for most models of an adopted provider: the owner confirms
     choosing a model whose cost it cannot show."""
     profile = _adopted_profile_for(choice)
-    if profile is None or price_of(choice.model) is not None:
+    if profile is None or price_of(choice.model, choice.provider) is not None:
         return None
     return Finding("cost", CONFIRM_EXPENSIVE, choice,
                    f"{choice.model} on {profile.display_name}: Nerva has no price for this model, so its cost "

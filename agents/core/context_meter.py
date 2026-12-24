@@ -116,12 +116,13 @@ def _history_rows(turns: list[dict]) -> tuple[int, int, int, int]:
 
 async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dict:
     """The meter for *session_id*: categories, window, tiers and a 100-cell grid."""
-    from .session_runtime import choice_for
+    from .session_runtime import choice_for, chosen_window
 
     choice = choice_for(getattr(orch, "llm_router", None), agent)   # H076, H260: as its next message would
     model = choice.model if choice else orch._compaction_model()
     policy = orch._compaction_policy()
-    window = int(policy.window(model))
+    window = chosen_window(choice).get(model) if choice else None
+    window = int(window or policy.window(model))
     floor = await asyncio.to_thread(_fixed_floor, orch, agent)
     memory_text = ""
     block = getattr(orch, "_living_core_memory_block", None)

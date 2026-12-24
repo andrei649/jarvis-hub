@@ -627,6 +627,19 @@ def chosen_model() -> str:
     return frame.model if frame is not None else ""
 
 
+def chosen_window(frame: TurnRuntime | None = None) -> dict[str, int]:
+    """``{model: tokens}`` for the cloud model of *frame* (this turn's when not given), as the
+    hub's model list has it; empty when it has none or no cloud model is chosen."""
+    from .llm import model_catalog
+
+    frame = frame or current()
+    if frame is None or not frame.model:
+        return {}
+    size = model_catalog.window(frame.provider, frame.model.removeprefix("google/") if frame.provider == "gemini"
+                                else frame.model)
+    return {frame.model: size} if size else {}
+
+
 def _setting(orch: Any, key: str, default: Any) -> Any:
     getter = getattr(orch, "get_setting", None)
     if not callable(getter) or not hasattr(orch, "_runtime_settings"):

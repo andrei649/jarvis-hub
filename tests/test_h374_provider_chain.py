@@ -689,7 +689,7 @@ async def test_a_rate_limit_hold_sends_the_next_turn_straight_to_the_next_model(
 async def test_a_reopened_reply_names_the_models_asked_and_a_price_only_when_every_attempt_was_counted(hub, path):
     """A 429 reports no tokens, so the first reply's price is unknown. While the provider is held
     only the fallback is asked, it reports its tokens, and the second reply has its list price."""
-    from agents.core.llm.cost_estimator import MODELS, PRICES_VERIFIED
+    from agents.core.llm.cost_estimator import price_row
     from agents.core.memory.conversation import ConversationMemory
 
     def counted(row):
@@ -715,11 +715,11 @@ async def test_a_reopened_reply_names_the_models_asked_and_a_price_only_when_eve
     assert [first["reply_usage"], second["reply_usage"]] == [row["reply_usage"] for row in live]
     assert (first["reply_usage"]["cost_basis"], first["reply_usage"]["estimated_cost_usd"]) == ("unknown", None)
     assert first["reply_usage"]["api_calls"] == 2 and first["reply_usage"]["input_tokens"] is None
-    price = MODELS[GEMINI]
+    price = price_row("gemini", GEMINI)
     assert second["reply_usage"]["estimated_cost_usd"] == pytest.approx(
         (12 * price["input"] + 4 * price["output"]) / 1e6)
     assert (second["reply_usage"]["cost_basis"], second["reply_usage"]["price_verified_at"]) == (
-        "price_table", PRICES_VERIFIED)
+        "price_table", price["checked"])
 
 
 async def test_two_turns_at_once_keep_their_own_chain(hub):

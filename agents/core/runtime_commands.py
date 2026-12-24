@@ -318,7 +318,9 @@ def _price_words(choice: dict[str, str]) -> str:
     cost = facts(choice["provider"], choice["model"]) or {}
     if cost.get("input_usd") is None:
         return " Nerva has no price for it."
-    return (f" List price ${cost['input_usd']:g} in, ${cost['output_usd']:g} out per million tokens "
+    dearer = "".join(f"; above {row['above_tokens']:,} tokens ${row['input_usd']:g} in, ${row['output_usd']:g} out"
+                     for row in cost.get("long_prices") or ())
+    return (f" List price ${cost['input_usd']:g} in, ${cost['output_usd']:g} out per million tokens{dearer} "
             f"(checked {cost['price_checked']}).")
 
 

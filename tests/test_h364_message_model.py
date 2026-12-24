@@ -320,11 +320,14 @@ async def test_the_history_consent_is_for_the_model_the_message_is_sent_with(doo
 
 @on_the_hub
 async def test_choosing_a_cloud_model_in_chat_says_what_it_costs(door, hub):  # noqa: F811
+    from agents.core.llm.cost_estimator import price_row
+
     await Cloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True)
     session = await door.conversation("price")
     said = (await door.say("/chat", "/model gemini:gemini-2.5-pro", session))["reply"]
-    assert "List price $1.25 in, $10 out per million tokens (checked " in said
+    price = price_row("gemini", "gemini-2.5-pro")                 # what the turn will be counted with (H369)
+    assert f"List price ${price['input']:g} in, ${price['output']:g} out per million tokens (checked {price['checked']})" in said
     said = (await door.say("/chat", "/model gemini:gemini-0-unheard", session))["reply"]
     assert "Nerva has no price for it." in said and "$" not in said
 
@@ -377,6 +380,7 @@ async def test_a_message_sent_on_from_a_chat_app_keeps_the_model_it_waited_with(
 
 @on_the_hub
 async def test_the_composer_is_told_what_can_be_chosen_and_why_a_cloud_model_cannot(door, hub):  # noqa: F811
+    from agents.core.llm.cost_estimator import price_row
     from agents.core.llm.local_model_inventory import get_local_model_inventory
 
     await get_local_model_inventory(force_refresh=True)
@@ -387,7 +391,9 @@ async def test_the_composer_is_told_what_can_be_chosen_and_why_a_cloud_model_can
     (gemini,) = offered["cloud"]
     assert gemini["provider"] == "gemini" and "llm.chat_cloud_models is off" in gemini["problem"]
     pro = next(row["about"] for row in gemini["models"] if row["model"] == "gemini-2.5-pro")
-    assert (pro["input_usd"], pro["output_usd"], pro["vision"], pro["efforts"]) == (1.25, 10.0, True, ["low", "medium", "high"])
+    price = price_row("gemini", "gemini-2.5-pro")                 # what a turn is counted with (H369)
+    assert (pro["input_usd"], pro["output_usd"], pro["vision"], pro["efforts"]) == (
+        price["input"], price["output"], True, ["low", "medium", "high"])
     hub.set("llm", chat_cloud_models=True)
     offered = (await door.http.get("/api/chat/models", headers=OWNER)).json()
     assert offered["cloud"][0]["problem"] == ""

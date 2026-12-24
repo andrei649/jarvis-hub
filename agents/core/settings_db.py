@@ -327,6 +327,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # H378 — choosing a model whose output costs at least this much asks for an explicit
     # confirmation, on every surface that picks a model (agents/core/llm/selection_guards.py).
     dict(category="llm",     key="cost_confirm_usd_per_mtok", value=40,          label="Ask before choosing a model whose output costs at least this many USD per million tokens (0 = never ask)", kind="number"),
+    # H369 — off as shipped: it is a request to the internet that nobody asked for at that moment.
+    dict(category="llm",     key="model_catalog_refresh", value=False,           label="Read the public model list (names, limits, list prices) from models.dev once a day. Off: only when you ask. The request holds nothing of yours", kind="toggle"),
     dict(category="llm",     key="hybrid_flash_max", value=1000000,                label="Cloud Flash routing threshold — above N input tokens escalates to Pro (0 = unlimited)", kind="number"),
     dict(category="llm",     key="tool_loop_enabled", value=False,                  label="Agent tool loop (experimental)", kind="toggle"),
     dict(category="llm", key="kanban", value=False, label="Owner Kanban board tools; worker dispatch has a separate opt-in setting", kind="toggle"),

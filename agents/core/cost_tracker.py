@@ -472,7 +472,7 @@ def _exact_prices() -> dict:
     return MODELS
 
 
-def _price_for(model: str, route: str = "") -> dict | None:
+def _price_for(model: str, route: str = "", provider: str = "", prompt_tokens: int = 0) -> dict | None:
     """Price row for a model id, most specific source first — or ``None`` if unpriced.
 
     1. an exact row in this module's family table (covers "default", "local");
@@ -487,6 +487,12 @@ def _price_for(model: str, route: str = "") -> dict | None:
     `meta-llama/llama-3.3-70b-instruct` and `qwen/qwen3-max` are all billed OpenRouter
     models that contain a "local" family name, and all four used to meter at a measured
     $0.00 with `priced: True`. A caller that names a zero row exactly still gets it.
+
+    Next, when the caller knows the cloud *provider* that bills, comes that provider's price for
+    exactly this model and a request of *prompt_tokens* (`cost_estimator.price_row`, H369): the
+    per-model table or the hub's model list. Steps 1 to 3 know one price for every size, so at such a
+    provider a request too long for them (`TABLE_UP_TO`) has no known price, rather than one that may
+    be too low.
 
     Steps 1 and 2 try the id as given and then with the vendor segment stripped, because
     a routed cloud id arrives as "vendor/model" often enough that matching only the full
@@ -517,6 +523,16 @@ def _price_for(model: str, route: str = "") -> dict | None:
         # OpenRouter model and `deepseek-r1:7b` is an Ollama tag, and no amount of
         # reading the string tells them apart.
         return MODEL_PRICES["local"]
+    if provider and model:
+        try:
+            from agents.core.llm.cost_estimator import TABLE_UP_TO, price_record, price_row
+
+            known, exact = price_record(provider, model), price_row(provider, model, prompt_tokens)
+        except Exception:  # noqa: BLE001 — a call nobody can price is counted as one
+            logger.warning("the model list could not price a call", exc_info=True)
+            return None
+        if known is not None or prompt_tokens > TABLE_UP_TO:
+            return exact
     key = (model or UNPRICED_MODEL).lower()
     # A routed cloud id usually arrives vendor-prefixed — "anthropic/claude-sonnet-4-5",
     # "openai/gpt-4o-2024-05-13" — and an exact row keyed on the bare id was never found,
@@ -543,11 +559,32 @@ def _price_for(model: str, route: str = "") -> dict | None:
     return MODEL_PRICES[max(matches, key=len)]
 
 
+def _cost_of(price_of_size, input_tokens: int, output_tokens: int, requests) -> tuple[float, bool]:
+    """The cost of these tokens, and whether it is all of it. A vendor may ask more for a long
+    request, so each of *requests*, ``(prompt, output)`` sizes, has the price of its own size. Tokens
+    that belong to no named request are priced as the longest one they can be part of."""
+    rest = [input_tokens - sum(row[0] for row in requests), output_tokens - sum(row[1] for row in requests)]
+    if min(rest) < 0:
+        requests, rest = (), [input_tokens, output_tokens]
+    parts = [(prompt, prompt, output) for prompt, output in requests]
+    if any(rest) or not parts:
+        parts.append((max([rest[0], *(part[0] for part in parts)]), *rest))
+    cost, known = 0.0, True
+    for size, prompt, output in parts:
+        price = price_of_size(size)
+        if price is None:
+            known = False
+        else:
+            cost += prompt / 1_000_000 * price["input"] + output / 1_000_000 * price["output"]
+    return cost, known
+
+
 def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
                      model: str = UNPRICED_MODEL, route: str = "", *,
                      session_id: str = "", purpose: str = "",
                      provider_usage: bool | None = None,
-                     endpoint: tuple[str, dict | None] | None = None) -> dict:
+                     endpoint: tuple[str, dict | None] | str | None = None,
+                     requests: tuple[tuple[int, int], ...] = ()) -> dict:
     """Record token usage for an agent, pricing each call at its own model.
 
     Returns the call as it was metered, so what a page says about one turn is the amount
@@ -555,7 +592,11 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
 
     ``endpoint`` is ``(identity, declared price)`` for a call an owner's named endpoint
     answered. Two of them may serve one model name, so the row names the endpoint, and the
-    price is the declared one or unknown: a vendor's list says nothing about them.
+    price is the declared one or unknown: a vendor's list says nothing about them. A plain
+    string is the id of the built-in cloud provider that answered, whose own price is used.
+
+    ``requests`` has the ``(prompt, output)`` size of each request in these counts. Without it they
+    are priced as one request, which can only choose the higher price (H369).
 
     H403: a call made for a conversation also names it — ``session_id`` with the
     ``purpose`` it served ("turn" when unsaid; "background_review" for the per-turn
@@ -580,8 +621,10 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
     """
     with _lock:
         _load_unlocked()
-        if endpoint is not None:
-            model = f"{endpoint[0]}/{model}"
+        provider = endpoint if isinstance(endpoint, str) else ""
+        named = None if isinstance(endpoint, str) else endpoint
+        if named is not None:
+            model = f"{named[0]}/{model}"
         entry = _usage[agent_name]
         if entry["calls"] and not entry.get("models"):
             # The pre-model rollup named only its last model. Preserve that
@@ -595,15 +638,13 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         entry["output_tokens"] += output_tokens
         entry["calls"] += 1
         entry["model"] = model
-        price = _price_for(model, route) if endpoint is None else endpoint[1]
-        if price is None:
-            logger.debug("unpriced model %r (route %r) — counted in tokens, not dollars",
-                         model, route)
+        # What is known of a call that is only partly priced still counts toward the daily limit.
+        call_cost, priced = _cost_of(
+            (lambda size: _price_for(model, route, provider, size)) if named is None else (lambda _size: named[1]),
+            input_tokens, output_tokens, requests)
+        if not priced:
+            logger.debug("model %r (route %r) has no known price for this call", model, route)
             entry["unpriced_calls"] += 1
-            call_cost = 0.0
-        else:
-            call_cost = (input_tokens / 1_000_000 * price["input"]
-                         + output_tokens / 1_000_000 * price["output"])
         entry["cost_usd"] = round(entry["cost_usd"] + call_cost, 6)
         # Per-(agent, model), so the APM rollup can name the model that is missing a
         # price instead of the one that happened to run last.
@@ -616,7 +657,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         slot["input_tokens"] += input_tokens
         slot["output_tokens"] += output_tokens
         slot["cost_usd"] = round(slot["cost_usd"] + call_cost, 6)
-        if price is None:
+        if not priced:
             slot["unpriced_calls"] += 1
         location = entry.setdefault("localities", {}).setdefault(
             _route_locality(route),
@@ -627,7 +668,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         location["input_tokens"] += input_tokens
         location["output_tokens"] += output_tokens
         location["cost_usd"] = round(location["cost_usd"] + call_cost, 6)
-        if price is None:
+        if not priced:
             location["unpriced_calls"] += 1
         day = _today()
         if call_cost:
@@ -648,20 +689,21 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         row["input_tokens"] += input_tokens
         row["output_tokens"] += output_tokens
         row["cost_usd"] = round(row["cost_usd"] + call_cost, 6)
-        if price is None:
+        if not priced:
             row["unpriced_calls"] += 1
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost,
-                                 priced=price is not None)
+                                 priced=priced)
         _save_unlocked()
         return {"model": model, "locality": locality, "input_tokens": input_tokens,
-                "output_tokens": output_tokens, "cost_usd": call_cost, "priced": price is not None}
+                "output_tokens": output_tokens, "cost_usd": call_cost, "priced": priced}
 
 
 def record(agent_name: str, input_tokens: int, output_tokens: int,
            model: str = UNPRICED_MODEL, route: str = "", *,
            session_id: str = "", purpose: str = "",
            provider_usage: bool | None = None,
-           endpoint: tuple[str, dict | None] | None = None) -> dict | None:
+           endpoint: tuple[str, dict | None] | str | None = None,
+           requests: tuple[tuple[int, int], ...] = ()) -> dict | None:
     """Record one call after refreshing the shared ledger, and return it as it was metered;
     None when the ledger could not take it. Failures leave chat usable."""
     with _lock:
@@ -670,7 +712,7 @@ def record(agent_name: str, input_tokens: int, output_tokens: int,
                 _current_unlocked()
                 return _record_unlocked(agent_name, input_tokens, output_tokens, model, route,
                                         session_id=session_id, purpose=purpose,
-                                        provider_usage=provider_usage, endpoint=endpoint)
+                                        provider_usage=provider_usage, endpoint=endpoint, requests=requests)
         except (CostMeterUnavailable, StoreLockError):
             _state["failed"] = True
             logger.warning("cost meter unavailable for recorded call")

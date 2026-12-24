@@ -33,7 +33,7 @@ from .llm.base import (
 )
 from .llm import local_turn
 from .llm.auth_rotation import AuthLease
-from .llm.custom_endpoint_options import endpoint_meter
+from .llm.custom_endpoint_options import billed_by
 from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.howard_model import refresh_for
@@ -543,6 +543,7 @@ def _sum_usage(running, incoming):
         cache_write=running.cache_write + incoming.cache_write,
         counts_complete=complete,
         prompt_counts_complete=False,
+        requests=(*getattr(running, "each", ()), *getattr(incoming, "each", ())),
     )
 
 
@@ -4236,7 +4237,8 @@ class Orchestrator:
 
     @property
     def _last_endpoints(self) -> dict:
-        """Which named owner endpoint answered for each agent, with its declared price.
+        """Who bills for each agent's call: a named owner endpoint with its declared price, or
+        the id of the built-in cloud provider that answered.
         Two endpoints may serve one model name, so ``_last_models`` alone cannot tell the
         cost meter who bills for a call."""
         return self._meter_store().setdefault("_last_endpoints", {})
@@ -4354,6 +4356,7 @@ class Orchestrator:
             metered = _joined_metered(metered, cost_tracker.record(
                 agent_id, inputs, outputs, model=row.model or cost_tracker.UNPRICED_MODEL,
                 provider_usage=counted, route=row.route or "", endpoint=row.endpoint,
+                requests=getattr(row.usage, "each", ()),
                 session_id=session, purpose=purpose) or _unmetered_call(inputs, outputs))
         return metered
 
@@ -5192,7 +5195,7 @@ class Orchestrator:
                         except BaseException:
                             self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
                                                    self._last_reported_usage.get(agent_id),
-                                                   endpoint=endpoint_meter(backend))
+                                                   endpoint=billed_by(backend))
                             raise
                 synthesized = response
                 record_agent_observation(
@@ -5204,10 +5207,10 @@ class Orchestrator:
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
                 self._last_models[agent_id] = model or ""
-                self._last_endpoints[agent_id] = endpoint_meter(backend)
+                self._last_endpoints[agent_id] = billed_by(backend)
                 self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
                                        self._last_reported_usage.get(agent_id), response,
-                                       endpoint=endpoint_meter(backend))
+                                       endpoint=billed_by(backend))
                 if agent_id in alternatives:
                     # H374: label the turn by the fallback model that served it; every
                     # model is billed for its own calls.
@@ -7332,7 +7335,7 @@ class Orchestrator:
             turn_tools.begin()
             intent = await self.router.classify_deterministic(question, self.agents)
             self._last_models = {agent_id: model}
-            self._last_endpoints = {}
+            self._last_endpoints = {} if local else {agent_id: backend}
             self._last_routes = {agent_id: route_name}
             self._last_latencies = {agent_id: max(0.0, latency)}
             self._last_cached_tokens = {}
@@ -7570,6 +7573,7 @@ class Orchestrator:
                 hard=float(self.get_setting("memory.compaction_hard", 0.85) or 0.85),
                 protect_head=int(self.get_setting("memory.compression_keep_first", 0) or 0),
                 protect_last_n=int(self.get_setting("memory.compaction_protect_last", 4) or 4),
+                per_model=session_runtime.chosen_window(),     # H369: as the model list has it
             )
         except (TypeError, ValueError):
             logger.warning("compaction thresholds are unusable; falling back to defaults")
@@ -8274,7 +8278,7 @@ class Orchestrator:
             # "unknowable", the same signal `_route_for_agent` reports; leaving the
             # entry blank makes the meter say unpriced rather than free.
             self._last_models[agent_id] = model if route_name else ""
-            self._last_endpoints[agent_id] = endpoint_meter(timeout_backend) if route_name else None
+            self._last_endpoints[agent_id] = billed_by(timeout_backend) if route_name else None
             selected_routes[agent_id] = route_name
             # A per-agent copy: the tool loop reads its wall clock from here, and the
             # shared turn context must not carry one agent's budget into another's.
@@ -8312,7 +8316,7 @@ class Orchestrator:
                         self._note_model_calls(
                             agent_id, alternatives.get(agent_id), self._last_models[agent_id], route_name,
                             reported_usage.get(agent_id), resp,
-                            endpoint=endpoint_meter(timeout_backend) if route_name else None)
+                            endpoint=billed_by(timeout_backend) if route_name else None)
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY,
                                  *BANK_FIGURES_REPLIES)
@@ -8732,6 +8736,7 @@ class Orchestrator:
                             model=routed_model or cost_tracker.UNPRICED_MODEL,
                             provider_usage=reported is not None,
                             endpoint=getattr(self, "_last_endpoints", {}).get(agent_id),
+                            requests=getattr(observed, "each", ()),
                             # The route decides whether money moved; the id cannot. A paid
                             # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
                             # an Ollama tag, and pricing the local families on the string

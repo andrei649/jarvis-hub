@@ -1070,7 +1070,9 @@ class AgentToolRuntime:
             return ToolLoopResult(_NO_TOOLS_REPLY, ToolLoopExitReason.NO_TOOLS)
         from .llm.job_selection import selected_window
         known_window = effective_window.tokens if effective_window is not None else selected_window(model)
-        disclosure_window = known_window or int(window_for(model) or 0)
+        # Where nobody reported a window: the model list's, else the family table's (H369).
+        planned_window = effective_window.working(model) if effective_window is not None else window_for(model)
+        disclosure_window = known_window or planned_window
         offer_ceiling = self._offer_ceiling(model, max_tokens, known_window)
         # A first plan over hundreds of new MCP tools cleans every description: off the loop.
         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
@@ -1122,7 +1124,7 @@ class AgentToolRuntime:
         status_window = effective_window.authoritative_tokens() if effective_window is not None else None
         # H297: "attachments" holds each call's image parts (by call id) between the
         # call and its tool message.
-        spent: dict[str, Any] = {"bytes": 0, "window": known_window or max(0, int(window_for(model) or 0)),
+        spent: dict[str, Any] = {"bytes": 0, "window": known_window or planned_window,
                                  "effective_window": known_window or 0,
                                  "attachments": {},
                                  "ran": set()}      # the calls ToolRPC answered, by id
@@ -1153,6 +1155,7 @@ class AgentToolRuntime:
                 model=model,
                 max_tokens=max_tokens,
                 effective_window=known_window,
+                planned_window=planned_window,
                 schema_tokens=schema_tokens,
                 agent_id=agent_id,
                 event_sink=event_sink,
@@ -1218,7 +1221,7 @@ class AgentToolRuntime:
                     trajectory.note_system(rebuilt)
                     if not await self._compact_context(
                         messages, compacted, model=model, max_tokens=max_tokens,
-                        effective_window=known_window, schema_tokens=schema_tokens,
+                        effective_window=known_window, planned_window=planned_window, schema_tokens=schema_tokens,
                         agent_id=agent_id, event_sink=event_sink,
                         output_risks=output_risks, seen_results=seen_results,
                     ):
@@ -1260,8 +1263,7 @@ class AgentToolRuntime:
                     # The new model's own window and reply room; the tool offer keeps the
                     # smallest window and ceiling seen, so a tool the transcript names stays
                     # reachable.
-                    known_window = spent["window"] = spent["effective_window"] = (
-                        window.tokens or window_for(model))
+                    known_window = spent["window"] = spent["effective_window"] = window.working(model)
                     max_tokens = reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known_window)
                     room = self._offer_ceiling(model, max_tokens, known_window)
                     less_room = room is not None and (offer_ceiling is None or room < offer_ceiling)
@@ -1278,7 +1280,7 @@ class AgentToolRuntime:
                         fresh_rows = retry_steering.rows[len(latest_steering.rows):]
                         messages.extend(fresh_rows)
                         latest_steering = retry_steering
-                    request_budget = self._context_budget(model, max_tokens, known_window)
+                    request_budget = self._context_budget(model, max_tokens, known_window, planned_window)
                     if _transcript_tokens(messages, images=images_supported) + schema_tokens > request_budget:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
 
@@ -1447,7 +1449,7 @@ class AgentToolRuntime:
                 replay_size(proposed)  # Validate before any tool side effect.
                 if not await self._compact_context(
                     proposed, set(compacted), model=model, max_tokens=max_tokens,
-                    effective_window=known_window, schema_tokens=schema_tokens,
+                    effective_window=known_window, planned_window=planned_window, schema_tokens=schema_tokens,
                     agent_id=agent_id, event_sink=event_sink,
                     output_risks=dict(output_risks),
                 ):
@@ -1718,7 +1720,7 @@ class AgentToolRuntime:
         window = resolve_effective_window(target.native, target.model)
         if not window.valid:
             return False
-        known = window.tokens or window_for(target.model)
+        known = window.working(target.model)
         room = self._offer_ceiling(target.model, reply_limit(owner_limit, known), known)
         if known < offer_window or (room is not None and _specs_tokens(tools) > room):
             tools = self._disclose(metadata, known, room)[0]
@@ -1738,8 +1740,10 @@ class AgentToolRuntime:
         for a model whose window is not known: there is nothing to measure them against."""
         return self._context_budget(model, max_tokens, known_window) * 3 // 4 if known_window else None
 
-    def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None) -> int:
-        """Tokens the transcript may occupy before the next model turn."""
+    def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None,
+                        planned_window: int = 0) -> int:
+        """Tokens the transcript may occupy before the next model turn. *planned_window* is the
+        size to plan with when no window was reported; without it, the family table's."""
         try:
             configured = _safe_int(self._context_budget_tokens(), default=0, minimum=0)
         except Exception:
@@ -1754,7 +1758,7 @@ class AgentToolRuntime:
         if configured > 0:
             return max(_MIN_CONTEXT_BUDGET, configured)
         reserve = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else 0
-        return max(_MIN_CONTEXT_BUDGET, int(window_for(model) * _CONTEXT_WINDOW_FRACTION) - reserve)
+        return max(_MIN_CONTEXT_BUDGET, int((planned_window or window_for(model)) * _CONTEXT_WINDOW_FRACTION) - reserve)
 
     async def _compact_context(
         self,
@@ -1766,6 +1770,7 @@ class AgentToolRuntime:
         agent_id: str,
         event_sink: ToolEventSink | None,
         effective_window: int | None = None,
+        planned_window: int = 0,
         schema_tokens: int = 0,
         output_risks: dict[int, ToolOutputRisk] | None = None,
         seen_results: dict[str, str] | None = None,
@@ -1800,7 +1805,7 @@ class AgentToolRuntime:
         # can expose a transcript that was never accepted.
         original_messages, original_compacted = messages, compacted
         messages, compacted = list(messages), set(compacted)
-        budget = self._context_budget(model, max_tokens, effective_window) - schema_tokens
+        budget = self._context_budget(model, max_tokens, effective_window, planned_window) - schema_tokens
         if effective_window is not None:
             # The legacy message estimator covers content/roles, not structured
             # assistant tool-call arguments, which remain in the provider payload.

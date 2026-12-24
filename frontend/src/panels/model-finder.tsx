@@ -8,23 +8,25 @@
 import React, { useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { Card, Tag, inpS, mono, note } from '../panel-kit';
+import { longPriceWords, type LongPrice } from '../model-facts';
 import { sentence } from './model-in-use';
 
 export type About = { name: string; retired: boolean; preview: boolean; context_tokens: number; vision: boolean; tools: boolean;
-  efforts: string[]; input_usd: number | null; output_usd: number | null };
-type Offer = About & { provider: string; provider_name: string; model: string; keyed: boolean; group: { label: string } | null };
+  efforts: string[]; input_usd: number | null; output_usd: number | null; long_prices?: LongPrice[] | null };
+type Offer = About & { read?: string; provider: string; provider_name: string; model: string; keyed: boolean; group: { label: string } | null };
 type Found = { model: string; name: string; released: string; offers: Offer[] };
-type Listed = { as_of: string; origin: string; problem: string; models: number; providers: number;
+type Listed = { as_of: string; origin: string; problem: string; models: number; providers: number; stale?: boolean; automatic?: boolean;
   find?: { models: Found[]; more: number } };
 
 const small = { fontSize: 'var(--n-fs-meta)' } as const;
 
-/** Limits and list price, in one line. Not what a call will cost. */
-export function aboutLine(a: About): string {
+/** Limits and list price, in one line. Not what a call will cost. `read`: the day, when it is not the list's. */
+export function aboutLine(a: About, read = ''): string {
   return [a.retired && 'retired by its maker', a.preview && 'preview',
     a.context_tokens > 0 && `reads ${a.context_tokens.toLocaleString('en-US')} tokens`,
     a.vision && 'reads images', a.efforts?.length > 0 && `effort ${a.efforts.join(', ')}`,
-    a.input_usd != null && a.output_usd != null && `list price $${a.input_usd} in, $${a.output_usd} out per million tokens`,
+    a.input_usd != null && a.output_usd != null && `list price $${a.input_usd} in, $${a.output_usd} out per million tokens${longPriceWords(a.long_prices)}`,
+    read && `read ${read}`,
   ].filter(Boolean).join(' · ');
 }
 
@@ -60,6 +62,8 @@ export function ModelFinder({ onPick }: { onPick: (provider: string, model: stri
       </form>
       <div style={{ ...note, marginTop: 4 }}>
         {listed ? <>Model list of {String(listed.as_of).slice(0, 10)}{listed.origin === 'refreshed' ? ', updated from models.dev' : ', which came with Nerva'}.
+          {listed.stale ? ' It may be out of date: limits and prices are the ones of that day.' : ''}
+          {listed.automatic ? ' The hub reads it again once a day.' : ''}
           {listed.problem ? ` ${listed.problem}.` : ''}</> : 'Searching asks no provider. Updating reads one public list and sends nothing of yours.'}
       </div>
       {said && <div role="status" style={{ ...small, marginTop: 4, color: said.startsWith('not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{said}</div>}
@@ -73,7 +77,7 @@ export function ModelFinder({ onPick }: { onPick: (provider: string, model: stri
                   <button className="tool-btn" aria-label={`open ${o.provider_name} with ${o.model}`} onClick={() => onPick(o.provider, o.model)}>{o.provider_name}</button>
                   {o.keyed && <Tag c="var(--amber)">key set</Tag>}
                   <span style={mono}>{o.model}</span>
-                  <span style={{ color: 'var(--ink-2)' }}>{aboutLine(o)}</span>
+                  <span style={{ color: 'var(--ink-2)' }}>{aboutLine(o, o.read && o.read !== String(listed?.as_of).slice(0, 10) ? o.read : '')}</span>
                 </li>
               ))}
             </ul>

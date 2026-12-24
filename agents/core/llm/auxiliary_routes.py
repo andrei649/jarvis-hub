@@ -939,7 +939,7 @@ class _Meter:
 
 
 @contextmanager
-def metered(task: str, model: str, route: str, *, session_id: str = ""):
+def metered(task: str, model: str, route: str, *, session_id: str = "", provider: str = ""):
     """Charge what the provider reported for this call to the task's ledger row. A request
     that was sent and never certified is one unmeasured call, not a zero."""
     from .usage_context import text_usage_scope
@@ -949,10 +949,10 @@ def metered(task: str, model: str, route: str, *, session_id: str = ""):
         with text_usage_scope(meter.usages.append):
             yield meter
     finally:
-        _charge(task, model, route, session_id, meter)
+        _charge(task, model, route, session_id, meter, provider)
 
 
-def _charge(task, model, route, session_id, meter) -> None:
+def _charge(task, model, route, session_id, meter, provider="") -> None:
     from agents.core import cost_tracker
 
     try:
@@ -965,7 +965,7 @@ def _charge(task, model, route, session_id, meter) -> None:
             cost_tracker.record(
                 ledger_name(task), usage.input_tokens + usage.cache_read + usage.cache_write,
                 usage.output_tokens, model=model or cost_tracker.UNPRICED_MODEL, route=route,
-                session_id=session_id, purpose=ledger_name(task), provider_usage=True)
+                session_id=session_id, purpose=ledger_name(task), provider_usage=True, endpoint=provider or None)
         if meter.dispatched > measured:
             cost_tracker.record_unmeasured(ledger_name(task), session_id=session_id,
                                            purpose=ledger_name(task), calls=meter.dispatched - measured)
@@ -1020,7 +1020,7 @@ async def _generate_cloud(router, route: AuxRoute, *, agents, caller, session_id
     call = {"model": route.model, "prompt": prompt, "system": system,
             "max_tokens": max_tokens, "temperature": temperature}
     with (chat_cloud_history.background_dispatch(route.task, prompt, target, route.model, origin),
-          metered(route.task, route.model, label, session_id=session_id) as meter,
+          metered(route.task, route.model, label, session_id=session_id, provider=route.provider) as meter,
           data_handling.auxiliary_request_scope(
               router, backend, route.model, role=route.task,
               request_check=_request_check(router, route, origin, agents, caller, meter)),

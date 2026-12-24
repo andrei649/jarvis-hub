@@ -1,9 +1,10 @@
 """model_facts.py — what this hub knows of one model before it is chosen (H377, H364).
 
 Price, context, images, tools and reasoning efforts, with no provider asked. :func:`about` is what
-Nerva itself declares and works with; :func:`facts` adds, for what Nerva has not recorded, the
-model list on this hub (:mod:`model_catalog`). What nobody has recorded is ``None`` ("unknown"),
-never a zero or a "no": an owner who reads "$0" or "no images" would choose by it.
+Nerva itself declares; :func:`facts` adds the model list on this hub (:mod:`model_catalog`): for
+what Nerva has not recorded, and for the context size and the price as a turn uses them (H369).
+What nobody has recorded is ``None`` ("unknown"), never a zero or a "no": an owner who
+reads "$0" or "no images" would choose by it.
 """
 from __future__ import annotations
 
@@ -65,20 +66,24 @@ def facts(provider: str, model: str) -> dict | None:
     """What a list shows beside a cloud model: :func:`about`, and what the hub's model list says
     where that is unknown. ``price_checked`` is the day of the price that is shown."""
     from . import model_catalog
+    from .cost_estimator import price_record
 
     own, listed = about(provider, model), model_catalog.about(provider, model)
     if own is None or listed is None:
         return own
     out = {**listed, **{key: value for key, value in own.items() if value is not None}}
-    out["context_tokens"] = own["context_tokens"] or listed["context_tokens"]
+    out["context_tokens"] = model_catalog.window(provider, model) or own["context_tokens"]
     if own["efforts"] is None and listed["reasoning"] and not listed["efforts"]:
         out["efforts"] = None                       # it reasons, and the list names no levels
-    if own["input_usd"] is None:
-        prices = listed["input_usd"], listed["output_usd"]
+    row = price_record(provider, model)
+    if row is not None:
+        out["long_prices"] = model_catalog.long_price_view(row["long_prices"])
+        out["input_usd"], out["output_usd"], out["price_checked"] = row["input"], row["output"], row["checked"]
+    elif own["input_usd"] is None:
         # The list writes 0 for a subscription plan or a trial too; only ":free" says it is free.
-        known = None not in prices and (any(prices) or str(model).endswith(":free"))
-        out["input_usd"], out["output_usd"] = prices if known else (None, None)
-        out["price_checked"] = model_catalog.current().as_of[:10] if known else None
+        free = str(model).endswith(":free") and listed["input_usd"] == listed["output_usd"] == 0
+        out["input_usd"], out["output_usd"] = (0.0, 0.0) if free else (None, None)
+        out["price_checked"] = model_catalog.current().read_at(provider)[:10] if free else None
     return out
 
 

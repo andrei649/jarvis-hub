@@ -55,6 +55,7 @@ class Provider(ThreadingHTTPServer):
         self.status = 200
         self.reply = f"answer from {name}"
         self.calls = None                 # tool calls instead of a text answer
+        self.usage = {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}
         super().__init__(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
@@ -108,7 +109,7 @@ class _Handler(BaseHTTPRequestHandler):
                    else {"content": self.server.reply})
         self._send({"choices": [{"message": message,
                                  "finish_reason": "tool_calls" if self.server.calls else "stop"}],
-                    "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}})
+                    "usage": self.server.usage})
 
 
 @pytest.fixture

@@ -825,14 +825,14 @@ def _charge(route: Route, usage: dict) -> None:
     try:
         from agents.core import cost_tracker
 
-        from .custom_endpoint_options import endpoint_meter
+        from .custom_endpoint_options import billed_by
 
         inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
         if inputs is None or outputs is None:
             cost_tracker.record_unmeasured(METER_NAME, purpose=METER_NAME)
             return
         cost_tracker.record(METER_NAME, int(inputs), int(outputs), model=route.model, route=route.route,
-                            purpose=METER_NAME, provider_usage=True, endpoint=endpoint_meter(route.backend))
+                            purpose=METER_NAME, provider_usage=True, endpoint=billed_by(route.backend))
     except Exception:  # noqa: BLE001 — accounting never fails the check
         logger.warning("a connection check was not metered", exc_info=False)
 

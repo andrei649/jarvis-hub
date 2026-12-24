@@ -149,9 +149,8 @@ class PreparedRoute:
 
 
 async def prepare_route(router, agent_id, prompt, max_tokens, temperature, session):
-    from .context_compressor import window_for
     from .llm.base import OllamaBackend, cloud_cap
-    from .llm.job_selection import selected_window
+    from .llm.job_selection import reply_share, selected_window
     from .llm.request_context import ensure_reasoning_active
 
     ensure_reasoning_active()
@@ -182,9 +181,9 @@ async def prepare_route(router, agent_id, prompt, max_tokens, temperature, sessi
                 raise RouteRefused()
             window = EffectiveWindow(min(window.tokens, ceiling) if window.tokens else ceiling)
     estimated = window.tokens is None
-    capacity = window.tokens or window_for(model)
+    capacity = window.working(model)
     if pinned is not None:
-        max_tokens = min(max_tokens, pinned // 4) if max_tokens > 0 else pinned // 4
+        max_tokens = min(max_tokens, reply_share(pinned)) if max_tokens > 0 else reply_share(pinned)
         from .llm.request_context import note_sent
         note_sent("max_tokens", max_tokens)          # H681: a child's budget clamped here
     reserve = (

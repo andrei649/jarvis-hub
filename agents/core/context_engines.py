@@ -213,10 +213,11 @@ async def reads(orch: Any, agent: str = "jarvis") -> int | None:
     try:
         router = orch.llm_router
         backend, model = (session_runtime.route_for(router, agent) or router.select_backend(agent, ""))[:2]
-        known = resolve_effective_window(backend, model).tokens
+        window = resolve_effective_window(backend, model)
+        known = window.tokens
         if known is None and isinstance(backend, OllamaBackend):
             known = await backend.resolve_context_window(model)
-        return int(known or orch._compaction_policy().window(model))
+        return int(known or window.listed or orch._compaction_policy().window(model))
     except Exception:  # noqa: BLE001 — a choice of model never fails because of this figure
         logger.debug("the model's window is not known", exc_info=True)
         return None

@@ -276,6 +276,7 @@ class TurnUsage:
         self._reply_usage: dict | None = None
         self._cache_reads: int | None = 0
         self._in_ledger_usd = 0.0
+        self._price_checked = ""
 
     def claim_session(self, session_id: str) -> bool:
         """One collector may attribute one turn in one session."""
@@ -493,21 +494,21 @@ class TurnUsage:
                 self._add_cost(pair, ((inputs + cache_read + cache_write) * attempt.price["input"]
                                       + outputs * attempt.price["output"]) / 1_000_000)
                 return
-            if pair.provider == "chatgpt-plan" or pair.model is None or cache_write or (
-                    pair.model.startswith("gemini-") and "pro" in pair.model
-                    and inputs + cache_read + cache_write > 200_000):
+            if pair.provider == "chatgpt-plan" or pair.model is None or cache_write:
                 pair.unknown_cost = True
                 return
-            from agents.core.llm.cost_estimator import MODELS  # lazy: llm/ imports this module
+            from agents.core.llm.cost_estimator import price_row  # lazy: llm/ imports this module
 
-            price = MODELS.get(pair.model)
-            if (price is None or (price["input"] == price["output"] == 0)
-                    or (cache_read and price.get("cached") is None)):
+            # Some vendors ask more for a long request, and the whole prompt decides its size.
+            price = price_row(pair.provider or "", pair.model, inputs + cache_read + cache_write)
+            if price is None or (cache_read and price.get("cached") is None):
                 pair.unknown_cost = True
                 return
             rate = price.get("cached") or 0
             amount = (inputs * price["input"] + outputs * price["output"]
                       + cache_read * rate) / 1_000_000
+            # The oldest date of the prices in the total: the receipt claims no newer one.
+            self._price_checked = min(filter(None, (self._price_checked, price["checked"])))
             self._add_cost(pair, amount)
 
     def _add_cost(self, pair: _Pair, amount: float) -> None:
@@ -574,9 +575,7 @@ class TurnUsage:
                 "breakdown_truncated": len(pairs) > _MAX_BREAKDOWN,
             }
             if cost_basis == "price_table":
-                from agents.core.llm.cost_estimator import PRICES_VERIFIED
-
-                result["price_verified_at"] = PRICES_VERIFIED
+                result["price_verified_at"] = self._price_checked
             return result
 
     def status_snapshot(self) -> dict:

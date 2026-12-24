@@ -99,7 +99,7 @@ class TurnCompaction:
         )
 
     def guard_request(self, *, prompt: str, system: str, model: str,
-                      window_tokens: int | None, max_tokens: int) -> None:
+                      window_tokens: int | None, max_tokens: int, planned_tokens: int | None = None) -> None:
         """Refuse a request whose conservative input charge cannot fit on the wire."""
         known_window = type(window_tokens) is int and window_tokens > 0
         if not self.enabled and not known_window:
@@ -107,7 +107,8 @@ class TurnCompaction:
         from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused
 
         charged, ceiling, capacity = request_room(
-            prompt=prompt, system=system, model=model, window_tokens=window_tokens, max_tokens=max_tokens)
+            prompt=prompt, system=system, model=model, window_tokens=window_tokens, max_tokens=max_tokens,
+            planned_tokens=planned_tokens)
         if not self.enabled and charged >= max(1, int(capacity * 0.6)):
             self.warn_blocked("disabled", tokens=charged,
                               threshold=max(1, int(capacity * 0.6)))
@@ -118,12 +119,15 @@ class TurnCompaction:
 
 
 def request_room(*, prompt: str, system: str, model: str,
-                 window_tokens: int | None, max_tokens: int) -> tuple[int, int, int]:
-    """``(charged, ceiling, capacity)`` tokens: a request fits while charged <= ceiling."""
+                 window_tokens: int | None, max_tokens: int,
+                 planned_tokens: int | None = None) -> tuple[int, int, int]:
+    """``(charged, ceiling, capacity)`` tokens: a request fits while charged <= ceiling.
+    *planned_tokens*: the size to plan with when no window was reported (H369)."""
     from .context_compressor import window_for
     from .llm.tokenizer import estimate_tokens
 
-    capacity = window_tokens if type(window_tokens) is int and window_tokens > 0 else window_for(model)
+    capacity = window_tokens if type(window_tokens) is int and window_tokens > 0 else (
+        planned_tokens or window_for(model))
     reserve = max_tokens if type(max_tokens) is int and max_tokens > 0 else 0
     charged = max((len(prompt) + len(system)) // 4,
                   estimate_tokens(prompt) + estimate_tokens(system))

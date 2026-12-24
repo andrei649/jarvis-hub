@@ -1108,6 +1108,7 @@ class Agent:
             compaction.guard_request(
                 prompt=prompt, system=system, model=model,
                 window_tokens=effective_window.tokens if effective_window is not None else None,
+                planned_tokens=effective_window.working(model) if effective_window is not None else None,
                 max_tokens=max_tokens,
             )
         from .llm.base import OllamaBackend
@@ -1268,7 +1269,7 @@ class Agent:
             tool_turn,
             web_turn_active,
         )
-        from .llm.job_selection import selected_window
+        from .llm.job_selection import reply_share, selected_window
         from .llm.request_context import current_session
         projection = None
         # A fallback model may see this text; a cached prompt is only the uncached tail.
@@ -1287,7 +1288,7 @@ class Agent:
         prompt_read(prompt)         # H379: whether it holds more than this conversation
         pinned_window = selected_window(model)
         if pinned_window is not None:
-            cap = pinned_window // 4
+            cap = reply_share(pinned_window)
             max_tokens = min(max_tokens, cap) if max_tokens > 0 else cap
             from .llm.request_context import note_sent
             note_sent("max_tokens", max_tokens)
@@ -1307,6 +1308,7 @@ class Agent:
                 compaction.guard_request(
                     prompt=final_prompt, system=system, model=model,
                     window_tokens=effective_window.tokens if effective_window is not None else None,
+                    planned_tokens=effective_window.working(model) if effective_window is not None else None,
                     max_tokens=max_tokens,
                 )
 
@@ -1768,7 +1770,7 @@ class Agent:
 
         from .cost_tracker import route_bills_nothing
         from .llm.base import is_backend_failure_reply
-        from .llm.custom_endpoint_options import endpoint_meter
+        from .llm.custom_endpoint_options import billed_by
         from .llm.local_fallback import (
             ModelCalls,
             fallback_models,
@@ -1781,7 +1783,7 @@ class Agent:
         from .llm.usage_context import text_usage_scope
 
         order = model_order(self, backend, model, prompt=prompt, merge=True, local_work=local_work)
-        only = ModelCalls(model, route_name, endpoint=endpoint_meter(backend))
+        only = ModelCalls(model, route_name, endpoint=billed_by(backend))
         finished = False
         with fallback_models() as served:
             try:

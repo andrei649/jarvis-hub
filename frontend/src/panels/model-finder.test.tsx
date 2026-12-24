@@ -46,6 +46,35 @@ describe('Find a model', () => {
     expect(calls.every((c) => c.method === 'GET')).toBe(true);                           // finding chooses nothing
   });
 
+  it('says when the list is old and when the hub reads it by itself, and neither when it is not so', async () => {
+    let extra = { stale: true, automatic: true };
+    hub(({ url }) => url.includes('/api/llm/catalog') && { status: 200, body: { ...FOUND, ...extra } });
+    render(<IntegrationsPanel />);
+    await screen.findByText('OpenRouter');
+    type('Model name', 'opal');
+    fireEvent.click(screen.getByText('find'));
+    expect(await screen.findByText(/It may be out of date: limits and prices are the ones of that day/)).toBeTruthy();
+    expect(screen.getByText(/The hub reads it again once a day/)).toBeTruthy();
+    extra = { stale: false, automatic: false };
+    fireEvent.click(screen.getByText('find'));
+    await waitFor(() => expect(screen.queryByText(/It may be out of date/)).toBeNull());
+    expect(screen.queryByText(/reads it again/)).toBeNull();
+  });
+
+  it('says the higher price of a long request, and the day of a row that was read earlier than the list', async () => {
+    const [first, second] = FOUND.find.models[0].offers;
+    const offers = [{ ...first, read: '2027-05-01', long_prices: [{ above_tokens: 200000, input_usd: 4, output_usd: 15 }] },
+      { ...second, read: '2027-06-01', long_prices: [] }];
+    hub(({ url }) => url.includes('/api/llm/catalog') && { status: 200,
+      body: { ...FOUND, find: { more: 0, models: [{ ...FOUND.find.models[0], offers }] } } });
+    render(<IntegrationsPanel />);
+    await screen.findByText('OpenRouter');
+    type('Model name', 'opal');
+    fireEvent.click(screen.getByText('find'));
+    expect(await screen.findByText(/\$2 in, \$10 out per million tokens; above 200,000 tokens \$4 in, \$15 out · read 2027-05-01$/)).toBeTruthy();
+    expect(screen.getByText(/\$2 in, \$10 out per million tokens$/)).toBeTruthy();
+  });
+
   it('says where to choose a model of a provider that has no model field here', async () => {
     const claude = { ...CARD, id: 'model.anthropic', name: 'anthropic', display_name: 'Anthropic Claude', selectable: false };
     hub(({ url }) => (url.includes('/api/llm/catalog') ? { status: 200, body: FOUND }

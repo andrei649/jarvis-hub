@@ -305,15 +305,17 @@ def apply_selection(router, agent_id, backend, model, route):
                 raise SelectionError('pinned model is not one Gemini serves')
             model = name
     from ..context_compressor import MODEL_WINDOWS, window_for
+    from .effective_window import listed_window
     probe = getattr(backend, 'context_window', None)
     window = probe(model) if callable(probe) else None
     if type(window) is not int or window <= 0:
         name = model.lower().rsplit('/', 1)[-1]
         if route.startswith(('local', 'ollama')) and (backend is not baseline_backend or model != baseline_model):
             raise SelectionError('changed local model requires a known loaded context window')
-        if not any(name.startswith(family) for family in MODEL_WINDOWS) and model != baseline_model:
+        listed = listed_window(backend, model)
+        if listed is None and not any(name.startswith(family) for family in MODEL_WINDOWS) and model != baseline_model:
             raise SelectionError('pinned model context window is unknown')
-        window = window_for(model)
+        window = listed or window_for(model)
     if window < 2048:
         raise SelectionError('pinned context window is too small for the job runtime')
     resolved = selection.lifetime.resolved
@@ -321,6 +323,17 @@ def apply_selection(router, agent_id, backend, model, route):
         raise SelectionError('job provider/model/window changed during execution')
     selection.lifetime.resolved = (backend, model, window)
     return scoped_backend(backend, model), model, route
+
+
+def reply_share(window):
+    """How much of a job's window its answer may take: a quarter, and no more than the model list
+    says this model can write (H369), which a vendor would refuse."""
+    from . import model_catalog
+    from .effective_window import listed_provider
+    share = window // 4
+    backend, model, _window = current_selection().lifetime.resolved
+    row = model_catalog.row(listed_provider(backend), model)
+    return min(share, row.output) if row is not None and row.output else share
 
 
 def selected_window(model=None):

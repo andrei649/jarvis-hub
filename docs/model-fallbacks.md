@@ -58,14 +58,50 @@ nerva model --refresh-catalog          # read the public list at models.dev once
 
 The list comes with Nerva and works without a network. It is a copy of
 [models.dev](https://models.dev) (MIT license) for the providers Nerva knows, and shows
-its date. The hub never updates it by itself: `--refresh-catalog`, or the button under
-**Find a model** on the Integrations page, reads the public list once and sends nothing of
-yours. A list that arrives damaged or without Nerva's providers is not used. A provider
+its date. `--refresh-catalog`, or the button under **Find a model** on the Integrations page,
+reads the public list once and sends nothing of yours. To have the hub do that once a day, turn
+on `llm.model_catalog_refresh` (off as shipped, and off in safe mode):
+
+```bash
+nerva config set llm.model_catalog_refresh true
+```
+
+A chat message never waits for that read and never starts it. After a failed read the hub waits
+six hours. A list that arrives damaged or without Nerva's providers is not used. A provider
 that is missing there, has another address or lost most of its models keeps the rows it
-had. Prices in it are list prices to compare with. What a chat cost is counted separately.
-`nerva model`, `/model` and a provider's line on the Integrations page show what Nerva itself
-records and works with, and this list for the rest: a context size there can be smaller than
-the one **Find a model** shows, because it is the size Nerva uses.
+had, with the day they were read. If this computer's clock is behind the date of the list that
+came with Nerva, nothing is read and the message says so.
+
+### Where a model's size and price come from
+
+The hub uses the first of these that says something:
+
+| | How much the model reads at once | Price of a call |
+|---|---|---|
+| 1 | what the server of the model reports, or the size you set | what you declared for your own endpoint; nothing on this machine |
+| 2 | the model list, for the exact model at that provider | the model list or Nerva's own price table: the one that was read last |
+| 3 | Nerva's table of model families | the other one of the two |
+| 4 | 32,000 tokens | the price of the model's family, if Nerva knows one; else unknown |
+
+Conversations, tool results and a job with its own model are cut to that size. Where a provider
+limits the question more than the whole exchange, the smaller number counts, so `nerva model`
+can show less than **Find a model**. A size taken from the list is never shown as measured.
+
+Some vendors ask more for the whole request once the question is long: Claude Haiku 5.5 costs five
+times as much above 100,000 tokens. The list has these prices and where each starts. The daily
+total and the cost line price every request by its own size, and `nerva model`, `/model` and
+**Find a model** say the higher price beside the first one. Where Nerva knows that there is a higher
+price but not how much, or has a price only from its own table, a long request has an unknown price,
+never the lower one.
+
+A price of 0 in the list means a plan or a trial, so Nerva treats it as unknown. Calls without a
+known price are counted, and hold a [daily limit](DAILY_USE_P0.md#check-daily-cloud-spending) until the next day. A reply's
+cost line carries the day its price was read, also for rows kept from an earlier list.
+
+An old list stays in use, because the size of a model hardly ever changes and a dated price
+says more than none. After 30 days, or when its date is in the future, `nerva model --find` and
+**Find a model** say that it may be out of date. If the saved list is damaged, the one that came
+with Nerva answers and both places say so.
 
 A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and
 OpenAI Responses accept only the listed models. The command shows the

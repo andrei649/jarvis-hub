@@ -1,9 +1,11 @@
 """The model catalog: what each declared provider serves, under which names (H359, H680).
 
 The list ships with Nerva (``model_catalog.json``, taken from https://models.dev, MIT), so a
-hub that has never been online resolves a name. Nothing refreshes it by itself: the owner asks
-(:func:`refresh`), which sends one GET for the public list and nothing else. A refreshed list
-is saved in the data folder and used while it is newer than the one that shipped.
+hub that has never been online resolves a name. It is refreshed when the owner asks
+(:func:`refresh`), or once a day when they turn ``llm.model_catalog_refresh`` on
+(:func:`refresh_when_due`; off as shipped). Either sends one GET for the public list and nothing
+else, and never as part of a turn. A refreshed list is saved in the data folder and used while it
+is newer than the one that shipped.
 
 What "verified" means here, on every read and before a refreshed list is saved:
 
@@ -19,8 +21,12 @@ A name is resolved for one provider (:func:`resolve`): its exact model ID, the s
 another way ("Claude Opus 5.5", "anthropic/claude-opus-5.5"), or a family ("opus", "qwen-max"),
 which means its newest released model. When a name fits several models nothing is guessed:
 :class:`AmbiguousModel` lists them. A name the catalog does not know is returned as typed, because
-providers add models before any catalog does. Prices are the catalog's list prices, for reading;
-what a call costs is still counted by ``cost_estimator``.
+providers add models before any catalog does.
+
+A turn reads two facts here, from memory or disk and only for the exact model at the provider that
+serves it (H369): how much it reads at once (:func:`window`) and its list price
+(``cost_estimator.price_row``). An old list keeps answering, marked stale: the size of a model hardly
+ever changes, and an old dated price says more than none.
 """
 
 from __future__ import annotations
@@ -30,8 +36,9 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -46,8 +53,18 @@ BUNDLED = Path(__file__).with_name("model_catalog.json")
 MAX_FILE = 8 * 1024 * 1024
 MAX_MODELS = 2000                    # of one provider
 REFRESH_SECONDS = 45.0
+#: How often the list is read by itself, once the owner turned that on.
+AUTO_SETTING = "llm.model_catalog_refresh"
+AUTO_HOURS = 24.0
+RETRY_SECONDS = 6 * 3600.0           # after a read that failed
+#: Past this age, or with a date in the future, the owner is told that the list may be out of date.
+STALE_DAYS = 30
 #: A refresh that leaves a provider with less than this part of its models keeps the old rows.
 KEEP_BELOW = 0.5
+#: No vendor in the list starts a higher price for long requests below this many tokens. Up to here a
+#: row that does not say where its higher price starts still has a price; above it, none.
+FLAT_UP_TO = 32_000
+MAX_TIERS = 8
 MAX_CANDIDATES = 8
 MAX_FOUND = 20
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -59,6 +76,7 @@ _VERSION = re.compile(r"[a-z]?(\d+)")          # 5, v4, k3
 
 _lock = threading.Lock()
 _loaded: tuple[tuple, Catalog] | None = None
+_wait_until = 0.0                    # monotonic: no read by itself before this
 
 
 class CatalogInvalid(ValueError):
@@ -91,6 +109,16 @@ class Model:
     efforts: tuple[str, ...]
     input_usd: float | None
     output_usd: float | None
+    cached_usd: float | None = None          # a prompt token that was read from the vendor's cache
+    prompt_limit: int = 0                    # less than ``context`` where the vendor caps the prompt alone
+    #: ``(prompt tokens, input, output, cached)``: the whole request costs this once its prompt is above
+    #: that size. ``()``: one price for every size; None: nobody knows where a higher one starts.
+    long_prices: tuple[tuple[int, float, float, float | None], ...] | None = None
+
+    @property
+    def reads(self) -> int:
+        """How many tokens one request may bring, or 0 when the list does not say."""
+        return min(filter(None, (self.context, self.prompt_limit)), default=0)
 
     @property
     def group(self) -> str:
@@ -110,7 +138,14 @@ class Model:
             "context_tokens": self.context, "output_tokens": self.output, "vision": self.vision,
             "tools": self.tools, "reasoning": self.reasoning, "efforts": list(self.efforts),
             "input_usd": self.input_usd, "output_usd": self.output_usd,
+            "long_prices": long_price_view(self.long_prices),
         }
+
+
+def long_price_view(tiers: Iterable[tuple] | None) -> list[dict]:
+    """The higher prices for long requests, as a list or a guard says them."""
+    return [{"above_tokens": above, "input_usd": paid_in, "output_usd": paid_out}
+            for above, paid_in, paid_out, _cached in tiers or ()]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +154,12 @@ class Catalog:
     origin: str                      # "shipped" or "refreshed"
     providers: dict[str, tuple[Model, ...]]
     problem: str = ""                # why a saved copy is not the one in use
+    kept: dict[str, str] = field(default_factory=dict)       # provider → the older day its rows are from
+    shipped_as_of: str = ""          # the date of the list that came with Nerva
+
+    def read_at(self, provider: str) -> str:
+        """When the rows of *provider* were read from models.dev."""
+        return self.kept.get(provider, self.as_of)
 
     def models(self, provider: str) -> tuple[Model, ...]:
         return self.providers.get(provider, ())
@@ -144,6 +185,41 @@ def _count(value: object) -> int:
 
 def _price(value: object) -> float | None:
     return float(value) if type(value) in (int, float) and 0 <= value <= 100_000 else None
+
+
+def _tier(above: object, *prices: object) -> tuple[int, float, float, float | None] | None:
+    paid_in, paid_out, cached = map(_price, prices)
+    if not _count(above) or paid_in is None or paid_out is None or not (paid_in or paid_out):
+        return None
+    return above, paid_in, paid_out, cached
+
+
+def _in_order(tiers: list) -> tuple | None:
+    """*tiers* from the smallest size up, or None when one of them says nothing usable."""
+    if len(tiers) > MAX_TIERS or None in tiers or len({tier[0] for tier in tiers}) != len(tiers):
+        return None
+    return tuple(sorted(tiers))
+
+
+def _long_prices(cost: dict) -> tuple | None:
+    """Where a vendor asks more for a long request. One that is there and cannot be read makes the
+    price above :data:`FLAT_UP_TO` unknown; it is never left out without a word."""
+    rows = cost.get("tiers")
+    if not rows and cost.get("context_over_200k") is not None:
+        over = cost["context_over_200k"]
+        rows = [{**over, "tier": {"type": "context", "size": 200_000}}] if type(over) is dict else None
+    elif rows is None:
+        rows = []
+    if type(rows) is not list:
+        return None
+    tiers = []
+    for row in rows:
+        start = row.get("tier") if type(row) is dict else None
+        size = start.get("size") if type(start) is dict and start.get("type") == "context" else None
+        # Some rows give the last size at the lower price, others the first one at the higher.
+        size = size - 1 if type(size) is int and size % 1000 == 1 else size
+        tiers.append(_tier(size, row.get("input"), row.get("output"), row.get("cache_read")) if size else None)
+    return _in_order(tiers)
 
 
 def _entry(key: str, model: object, entry: object) -> Model | None:
@@ -174,7 +250,9 @@ def _entry(key: str, model: object, entry: object) -> Model | None:
         context=_count(limit.get("context")), output=_count(limit.get("output")),
         vision="image" in reads, tools=entry.get("tool_call") is True, reasoning=entry.get("reasoning") is True,
         efforts=tuple(level for level in EFFORTS if level in levels),
-        input_usd=_price(cost.get("input")), output_usd=_price(cost.get("output")))
+        input_usd=_price(cost.get("input")), output_usd=_price(cost.get("output")),
+        cached_usd=_price(cost.get("cache_read")), prompt_limit=_count(limit.get("input")),
+        long_prices=_long_prices(cost))
 
 
 def _hosts_agree(provider: str, row: dict) -> bool:
@@ -213,19 +291,22 @@ def read_public(payload: object) -> dict[str, tuple[Model, ...]]:
 def _row(model: Model) -> list:
     flags = "".join(mark for mark, on in (("v", model.vision), ("t", model.tools), ("r", model.reasoning)) if on)
     return [model.id, model.name, model.canonical, model.family, model.released, model.status, model.context,
-            model.output, flags, ",".join(model.efforts), model.input_usd, model.output_usd]
+            model.output, flags, ",".join(model.efforts), model.input_usd, model.output_usd,
+            model.cached_usd, model.prompt_limit,
+            None if model.long_prices is None else [list(tier) for tier in model.long_prices]]
 
 
-def _digest(as_of: str, providers: dict[str, list]) -> str:
-    text = json.dumps([SCHEMA, as_of, providers], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def _digest(as_of: str, providers: dict[str, list], kept: dict[str, str] | None = None) -> str:
+    text = json.dumps([SCHEMA, as_of, providers, *([kept] if kept else [])], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def dump(as_of: str, providers: dict[str, tuple[Model, ...]]) -> bytes:
-    """The file :func:`parse` reads: one model a line, so that a change can be reviewed."""
+def dump(as_of: str, providers: dict[str, tuple[Model, ...]], kept: dict[str, str] | None = None) -> bytes:
+    """The file :func:`parse` reads: one model a line, so that a change can be reviewed. *kept*
+    has the older date of each provider whose rows were not read this time."""
     rows = {provider: [_row(model) for model in models] for provider, models in sorted(providers.items())}
     head = {"schema": SCHEMA, "source": SOURCE, "license": "MIT, models.dev (github.com/sst/models.dev)",
-            "as_of": as_of, "sha256": _digest(as_of, rows)}
+            "as_of": as_of, **({"kept": kept} if kept else {}), "sha256": _digest(as_of, rows, kept)}
     def line(value: object) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -236,16 +317,25 @@ def dump(as_of: str, providers: dict[str, tuple[Model, ...]]) -> bytes:
 
 
 def _saved_model(raw: object) -> Model:
-    if type(raw) is not list or len(raw) != 12:
+    # A list saved before H369 says nothing of the cached price, the prompt limit and long requests.
+    raw = [*raw, None, 0, None] if type(raw) is list and len(raw) == 12 else raw
+    if type(raw) is not list or len(raw) != 15:
         raise CatalogInvalid("a row has another shape")
-    texts, (context, output), (flags, efforts), prices = raw[:6], raw[6:8], raw[8:10], raw[10:]
+    said = raw[14]
+    long_prices = (_in_order([_tier(*tier) if type(tier) is list and len(tier) == 4 else None for tier in said])
+                   if type(said) is list else None)
+    texts, (context, output), (flags, efforts) = raw[:6], raw[6:8], raw[8:10]
+    prices, prompt_limit = raw[10:13], raw[13]
     levels = tuple(filter(None, efforts.split(","))) if type(efforts) is str else ("?",)
     if (any(type(value) is not str for value in (*texts, flags)) or not _ID.fullmatch(raw[0])
             or not _DAY.fullmatch(raw[4]) or raw[5] not in STATUSES or not set(flags) <= set("vtr")
-            or not set(levels) <= set(EFFORTS) or _count(context) != context or _count(output) != output
-            or any(price is not None and _price(price) is None for price in prices)):
+            or not set(levels) <= set(EFFORTS)
+            or any(type(size) is not int or _count(size) != size for size in (context, output, prompt_limit))
+            or any(price is not None and _price(price) is None for price in prices)
+            or (long_prices is None) != (said is None)):
         raise CatalogInvalid("a row has a value out of range")
-    return Model(*texts, context, output, "v" in flags, "t" in flags, "r" in flags, levels, *map(_price, prices))
+    return Model(*texts, context, output, "v" in flags, "t" in flags, "r" in flags, levels, *map(_price, prices),
+                 prompt_limit, long_prices)
 
 
 def parse(data: bytes, origin: str) -> Catalog:
@@ -258,18 +348,19 @@ def parse(data: bytes, origin: str) -> Catalog:
         raise CatalogInvalid("the file is not JSON") from exc
     if type(body) is not dict or body.get("schema") != SCHEMA or type(body.get("providers")) is not dict:
         raise CatalogInvalid("the file has another shape")
-    as_of, rows = body.get("as_of"), body["providers"]
+    as_of, rows, kept = body.get("as_of"), body["providers"], body.get("kept", {})
     try:
-        if type(as_of) is not str or datetime.fromisoformat(as_of).tzinfo is None:
+        dates = [as_of, *kept.values()] if type(kept) is dict else [None]
+        if any(type(date) is not str or datetime.fromisoformat(date).tzinfo is None for date in dates):
             raise CatalogInvalid("the file has no date")
-        if body.get("sha256") != _digest(as_of, rows):
+        if body.get("sha256") != _digest(as_of, rows, kept):
             raise CatalogInvalid("the file is damaged: its checksum does not match")
     except (TypeError, ValueError) as exc:
         raise exc if isinstance(exc, CatalogInvalid) else CatalogInvalid("the file has no date") from exc
     if any(type(models) is not list for models in rows.values()):
         raise CatalogInvalid("the file has another shape")
     return Catalog(as_of, origin, {provider: tuple(map(_saved_model, models))
-                                   for provider, models in rows.items() if provider in CATALOG_KEYS})
+                                   for provider, models in rows.items() if provider in CATALOG_KEYS}, kept=kept)
 
 
 # ── the one in use ───────────────────────────────────────────────────────────
@@ -311,12 +402,16 @@ def current() -> Catalog:
             logger.warning("model catalog: %s", problem)
     if refreshed is not None and (not shipped.as_of or datetime.fromisoformat(refreshed.as_of)
                                   > datetime.fromisoformat(shipped.as_of)):
-        chosen = refreshed
-        # A provider this build declares and the older download does not have.
-        chosen.providers.update({p: m for p, m in shipped.providers.items() if p not in chosen.providers})
+        providers, kept = dict(refreshed.providers), dict(refreshed.kept)
+        for provider, models in shipped.providers.items():
+            # One that the download does not have, or whose rows it kept from an older read.
+            if provider not in providers or (datetime.fromisoformat(refreshed.read_at(provider))
+                                             < datetime.fromisoformat(shipped.as_of)):
+                providers[provider], kept[provider] = models, shipped.as_of
+        chosen = replace(refreshed, providers=providers, kept=kept)
     else:
         chosen = shipped
-    chosen = Catalog(chosen.as_of, chosen.origin, chosen.providers, problem)
+    chosen = replace(chosen, problem=problem, shipped_as_of=shipped.as_of)
     with _lock:
         _loaded = (stamp, chosen)
     return chosen
@@ -336,12 +431,13 @@ def _store(payload: object, now: str) -> dict:
     fresh = read_public(payload)
     if not fresh:
         raise CatalogInvalid("it names none of Nerva's providers")
-    providers, kept = merged(fresh, current())
+    held = current()
+    providers, kept = merged(fresh, held)
     from agents.core.persistence.private_file import atomic_private_write
 
     path = _saved_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = dump(now, providers)
+    data = dump(now, providers, {provider: held.read_at(provider) for provider in kept})
     atomic_private_write(path, lambda stage: stage.write_bytes(data))
     return {"kept": kept}
 
@@ -353,17 +449,77 @@ async def refresh() -> dict:
 
     from .vision_catalog import fetch_payload
 
+    shipped = (await asyncio.to_thread(current)).shipped_as_of
+    if shipped and _now() < datetime.fromisoformat(shipped):
+        # A list dated before the shipped one is never used, so there is nothing to read it for.
+        return {"ok": False, "detail": f"This computer's clock says {_now():%Y-%m-%d %H:%M} UTC, which is before the "
+                f"list that came with Nerva was made ({shipped[:10]}). Set the clock, then read the list again. "
+                "The list you have stays in use."}
     payload = await fetch_payload(timeout=REFRESH_SECONDS)
     if payload is None:
         return {"ok": False, "detail": "models.dev did not send its list. The list you have stays in use."}
     try:
-        done = await asyncio.to_thread(_store, payload, datetime.now(UTC).isoformat(timespec="seconds"))
+        done = await asyncio.to_thread(_store, payload, _now().isoformat(timespec="seconds"))
     except CatalogInvalid as exc:
         return {"ok": False, "detail": f"The list from models.dev was not used: {exc}. The list you have stays in use."}
     except OSError:
         logger.warning("model catalog: the refreshed list could not be saved", exc_info=True)
         return {"ok": False, "detail": "The refreshed list could not be saved. The list you have stays in use."}
     return {"ok": True, "detail": "", **done}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def age_days(held: Catalog) -> float | None:
+    """How old the list is by this machine's clock; negative when its date is in the future."""
+    if not held.as_of:
+        return None
+    return (_now() - datetime.fromisoformat(held.as_of)).total_seconds() / 86400
+
+
+def _due(held: Catalog) -> bool:
+    age = age_days(held)
+    return age is None or not -AUTO_HOURS / 24 <= age < AUTO_HOURS / 24
+
+
+async def refresh_when_due() -> dict:
+    """The daily read, for the hub's scheduler. The caller has checked :data:`AUTO_SETTING`."""
+    global _wait_until
+    import asyncio
+
+    if not _due(await asyncio.to_thread(current)):
+        return {"skipped": True, "reason": "fresh"}
+    if time.monotonic() < _wait_until:
+        return {"skipped": True, "reason": "waiting"}
+    _wait_until = time.monotonic() + RETRY_SECONDS
+    done = await refresh()
+    if done["ok"]:
+        # Also by a clock nobody can set: whatever the dates say, one read a day is enough.
+        _wait_until = time.monotonic() + AUTO_HOURS * 3600
+        logger.info("model catalog: read again from models.dev")
+    else:
+        logger.warning("model catalog: %s", done["detail"])
+    return done
+
+
+# ── what a turn reads ────────────────────────────────────────────────────────
+
+def row(provider: str, model: object) -> Model | None:
+    """The list's own row for this exact model at *provider*, or None: also for a provider the owner
+    pointed at another server, whose models no list knows."""
+    if provider not in CATALOG_KEYS or type(model) is not str:
+        return None
+    found = current().get(provider, model)
+    return found if found is not None and at_home(provider) else None
+
+
+def window(provider: str, model: object) -> int | None:
+    """How many tokens this model reads at once, or None when the list does not say."""
+    found = row(provider, model)
+    # Under 1,000 is a placeholder in a public list, not a model that holds a conversation.
+    return found.reads if found is not None and found.reads >= 1000 else None
 
 
 # ── names ────────────────────────────────────────────────────────────────────
@@ -541,7 +697,8 @@ def find(text: str, *, keyed: Collection[str] = (), limit: int = MAX_FOUND) -> d
         for provider, m in rows:
             by_provider.setdefault(provider, []).append(m)
         lead = _best([m for _, m in rows])
-        offers = [{"provider": provider, "model": best.id, "keyed": provider in keyed, **best.about()}
+        offers = [{"provider": provider, "model": best.id, "keyed": provider in keyed,
+                   "read": held.read_at(provider)[:10], **best.about()}
                   for provider, models in by_provider.items() for best in [_best(models)]]
         offers.sort(key=lambda o: (not o["keyed"], o["retired"], o["provider"]))
         out.append({"model": lead.canonical, "name": lead.name.removesuffix("(latest)").strip(),
@@ -549,7 +706,17 @@ def find(text: str, *, keyed: Collection[str] = (), limit: int = MAX_FOUND) -> d
     return {"models": out, "more": max(0, len(ordered) - limit), "provider": only}
 
 
+def automatic() -> bool:
+    """Whether the hub reads the list by itself once a day."""
+    from agents.core import safe_mode
+
+    return safe_mode.get_value(*AUTO_SETTING.split("."), False) is True
+
+
 def summary() -> dict:
     held = current()
+    age = age_days(held)
     return {"as_of": held.as_of, "origin": held.origin, "source": SOURCE, "problem": held.problem,
+            "age_days": None if age is None else max(0, int(age)),
+            "stale": age is None or not -1 <= age <= STALE_DAYS, "automatic": automatic(),
             "providers": len(held.providers), "models": sum(map(len, held.providers.values()))}

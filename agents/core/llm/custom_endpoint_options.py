@@ -241,3 +241,11 @@ def endpoint_meter(backend) -> tuple[str, dict | None] | None:
     from .key_pools import OWN_KEY_METER, runs_on_own_key
 
     return OWN_KEY_METER if runs_on_own_key(backend) else None
+
+
+def billed_by(backend) -> tuple[str, dict | None] | str | None:
+    """Who bills for a call of *backend*, for the cost meter: :func:`endpoint_meter`, else the id of
+    the built-in cloud provider, which has its own price for a model (H369)."""
+    from .effective_window import listed_provider
+
+    return endpoint_meter(backend) or listed_provider(backend) or None

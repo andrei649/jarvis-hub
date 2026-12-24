@@ -7,7 +7,7 @@
    the button there, with its key and its questions. */
 import React, { useMemo, useState } from 'react';
 import { apiPost } from '../api/client';
-import { abilityWords, priced, type ModelAbout } from '../model-facts';
+import { abilityWords, longPriceWords, priced, type ModelAbout } from '../model-facts';
 import { inpS, mono } from '../panel-kit';
 import { sentence } from './model-in-use';
 
@@ -70,7 +70,7 @@ export function ProviderModels({ id, name, rows, chosen, value, readable, anyMod
               </td>
               <td style={cell}>{priced(row.about) ? dollars(row.about.input_usd) : 'unknown'}</td>
               <td style={cell}>{priced(row.about) ? dollars(row.about.output_usd) : 'unknown'}</td>
-              <td style={cell}>{abilityWords(row.about).join(' · ')}{row.data_policy === 'trains-on-inputs' && ' · may train on your prompts'}{row.about?.retired && ' · retired by its maker'}</td>
+              <td style={cell}>{abilityWords(row.about).join(' · ')}{priced(row.about) && longPriceWords(row.about.long_prices).replace('; ', ' · ')}{row.data_policy === 'trains-on-inputs' && ' · may train on your prompts'}{row.about?.retired && ' · retired by its maker'}</td>
             </tr>))}</tbody>
         </table>
       </div>}
@@ -82,7 +82,7 @@ export function ProviderModels({ id, name, rows, chosen, value, readable, anyMod
       </div>}
       <div style={{ ...small, color: 'var(--ink-2)', marginTop: 4 }}>
         {live ? `Prices are ${name}'s own, from the list just read. ` : checked ? `List prices as checked on ${checked}, in US dollars. ` : ''}
-        They are not what one message costs. With a daily cloud limit set, one message to a model that is not in Nerva's own price table holds cloud requests until the next UTC day.
+        They are not what one message costs. With a daily cloud limit set, one message with an unknown price holds cloud requests until the next UTC day.
       </div>
     </div>
   );

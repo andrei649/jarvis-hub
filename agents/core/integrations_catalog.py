@@ -230,17 +230,19 @@ def search_entries() -> list[Entry]:
 
 
 def _model_entry(profile, origin: str, selectable: bool) -> Entry:
+    from agents.core.llm.cost_estimator import price_row
     from agents.core.llm.model_facts import offered
     from agents.core.llm.model_facts import price as price_at
 
     models = offered(profile.id)
-    priced = sum(1 for model in models if price_at(profile.id, model) is not None)
+    # H369: by the same record that a call is counted with.
+    priced = sum(1 for model in models if price_row(profile.id, model) or price_at(profile.id, model))
     if models and priced == len(models):
-        known, note = "yes", "its listed models are in Nerva's own price table"
+        known, note = "yes", "Nerva has a list price for each of its listed models"
     elif priced:
-        known, note = "some", f"{priced} of {len(models)} listed models are in Nerva's own price table"
+        known, note = "some", f"Nerva has a list price for {priced} of {len(models)} listed models"
     else:
-        known, note = "no", "its models are not in Nerva's own price table"
+        known, note = "no", "Nerva has no list price for its models"
     keys = tuple(profile.env_vars) or ((profile.auth_env,) if profile.auth_env else ())
     return Entry(
         id=entry_id(KIND_MODEL, profile.id), kind=KIND_MODEL, name=profile.id,

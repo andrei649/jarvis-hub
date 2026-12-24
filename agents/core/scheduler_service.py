@@ -45,6 +45,7 @@ class SchedulerService:
         self.schedule_memory_maintenance()
         self.schedule_tech_scout()
         self.schedule_llm_backend_refresh()
+        self.schedule_model_catalog_refresh()
         self.schedule_power_monitor()
         self.schedule_pressure_monitor()
         self.schedule_memory_trim()
@@ -408,6 +409,18 @@ class SchedulerService:
         except Exception:
             logger.warning("Failed to schedule the LLM backend re-probe", exc_info=True)
 
+    def schedule_model_catalog_refresh(self):
+        """H369 — look every hour whether the model list is a day old. Nothing is read unless
+        the owner turned ``llm.model_catalog_refresh`` on, which takes effect without a restart."""
+        sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
+        if sched is None:
+            return
+        try:
+            sched.add_job(self.run_model_catalog_refresh, "interval", hours=1,
+                          id="model-catalog-refresh", replace_existing=True)
+        except Exception:
+            logger.warning("Failed to schedule the model list refresh", exc_info=True)
+
     # ── job bodies (no external callers) ──────────────────────────
     def schedule_power_monitor(self):
         """H182 — read the power state every minute, so a resume from sleep is noticed
@@ -510,6 +523,14 @@ class SchedulerService:
         except Exception:
             logger.warning("Local LLM backend re-probe failed", exc_info=True)
             return {"skipped": True, "reason": "probe_failed"}
+
+    async def run_model_catalog_refresh(self):
+        """One look at the model list's age; one read of models.dev when it is due and allowed."""
+        from agents.core.llm import model_catalog
+
+        if not await asyncio.to_thread(model_catalog.automatic):
+            return {"skipped": True, "reason": "off"}
+        return await model_catalog.refresh_when_due()
 
     async def _deferred_on_battery(self) -> bool:
         """H182 — on battery below ``system.battery_defer_percent``: skip this heavy run."""

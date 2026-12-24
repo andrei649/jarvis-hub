@@ -17,7 +17,6 @@ from agents.cli import nerva
 from agents.cli.client import HubClient
 from agents.core import settings_db
 from agents.core.llm import model_catalog, model_facts, provider_models, provider_probe
-from agents.core.llm.cost_estimator import PRICES_VERIFIED
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.model_facts import about
 from tests.test_h208_selected_model_proof import BASE, FIRST, USER, clean, save  # noqa: F401
@@ -90,8 +89,9 @@ async def test_the_owner_sees_prices_and_abilities_then_chooses_a_model_and_prob
     card = await row(hub, "anthropic")
     sonnet = facts(card["model_facts"], "claude-sonnet-4-6")
     assert sonnet == {**model_catalog.about("anthropic", "claude-sonnet-4-6"),           # its name and dates (H359)
-                      "context_tokens": 200_000, "vision": True, "tools": True, "efforts": ["low", "medium", "high", "max"],
-                      "input_usd": 3.0, "output_usd": 15.0, "price_checked": PRICES_VERIFIED}
+                      "context_tokens": model_catalog.window("anthropic", "claude-sonnet-4-6"),
+                      "vision": True, "tools": True, "efforts": ["low", "medium", "high", "max"],
+                      "input_usd": 3.0, "output_usd": 15.0, "price_checked": model_catalog.current().as_of[:10]}      # read after the table (H369)
     assert vendor.asked == []
 
     # OpenRouter says what it has, with its own prices. Its list is public: no key goes with the read.
@@ -175,7 +175,7 @@ def test_a_fact_nobody_recorded_is_unknown_and_never_free_or_no():
     assert about("gemini", "gemini-2.5-pro")["efforts"] == ["low", "medium", "high"]
 
 
-def test_the_hubs_model_list_fills_what_nerva_has_not_recorded_and_replaces_nothing_it_has(monkeypatch):
+def test_the_hubs_model_list_fills_what_nerva_has_not_recorded_and_says_the_size_and_a_newer_price(monkeypatch):
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     def model(name, prices, efforts=(), context=1_000_000):
         return model_catalog.Model(name, name.title(), f"acme/{name}", "acme", "2027-01-01", "", context, 1, True, True, True,
@@ -187,7 +187,9 @@ def test_the_hubs_model_list_fills_what_nerva_has_not_recorded_and_replaces_noth
                      model("gift:free", (0.0, 0.0)))})
     monkeypatch.setattr(model_catalog, "current", lambda: held)
     own, shown = about("anthropic", "claude-sonnet-4-6"), model_facts.facts("anthropic", "claude-sonnet-4-6")
-    assert {key: shown[key] for key in own} == own and shown["name"] == "Claude-Sonnet-4-6"
+    # H369: the size a turn plans with, and the price of a list read after Nerva's table was checked.
+    assert shown["name"] == "Claude-Sonnet-4-6" and {key: shown[key] for key in own} == {
+        **own, "context_tokens": 1_000_000, "input_usd": 99.0, "output_usd": 99.0, "price_checked": "2027-06-01"}
 
     def cost(name):
         said = model_facts.facts("openrouter", name)
@@ -296,7 +298,8 @@ async def test_the_terminal_shows_prices_chooses_a_model_and_checks_it_with_the_
     await save(hub, "model.anthropic", "sk-ant-synthetic-0001")
     code, out, err = await terminal()
     assert code == 0, err
-    assert (f"list price $3 in, $15 out per million tokens (checked {PRICES_VERIFIED}), context 200,000 tokens, "
+    reads = model_catalog.window("anthropic", "claude-sonnet-4-6")
+    assert (f"list price $3 in, $15 out per million tokens (checked {model_catalog.current().as_of[:10]}), context {reads:,} tokens, "
             "images yes, tools yes, effort low/medium/high/max") in out
     rows = json.loads((await terminal("--json"))[1])["choices"]
     number = 1 + next(i for i, r in enumerate(rows) if (r["provider"], r["model"]) == ("openrouter", None))

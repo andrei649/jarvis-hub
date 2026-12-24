@@ -187,8 +187,16 @@ def _named(about):
             "preview" if about.get("preview") else ""]
 
 
-def _offer_line(about):
-    """What the hub's model list says of one model: list prices, not what a call will cost."""
+def _dearer(about):
+    """What a long request costs where the vendor asks more for one, or ""."""
+    rows = about.get("long_prices")
+    return "".join(f"; above {row['above_tokens']:,} tokens ${row['input_usd']:g} in, ${row['output_usd']:g} out"
+                   for row in (rows if isinstance(rows, list) else []))
+
+
+def _offer_line(about, listed=""):
+    """What the hub's model list says of one model: list prices, not what a call will cost.
+    *listed* is the day of the list, for a row that was read earlier."""
     said = _named(about)
     if type(about.get("context_tokens")) is int and about["context_tokens"]:
         said.append(f"reads {about['context_tokens']:,} tokens")
@@ -196,13 +204,19 @@ def _offer_line(about):
         said.append("effort " + "/".join(_plain(level) for level in about["efforts"]))
     prices = about.get("input_usd"), about.get("output_usd")
     if all(type(price) in (int, float) for price in prices):
-        said.append(f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens")
+        said.append(f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens" + _dearer(about))
+    if listed and about.get("read") and about["read"] != listed:
+        said.append(f"read {_plain(about['read'])}")
     return ", ".join(part for part in said if part)
 
 
 def _dated(catalog):
     where = "refreshed from models.dev" if catalog["origin"] == "refreshed" else "came with Nerva, from models.dev"
     line = f"Model list of {_plain(catalog['as_of'])[:10] or 'no date'} ({where})."
+    if catalog.get("stale"):
+        line += " It may be out of date: limits and prices are the ones of that day."
+    if catalog.get("automatic"):
+        line += " The hub reads it again once a day."
     return line + (f" {_plain(catalog['problem'])}." if catalog.get("problem") else "")
 
 
@@ -217,7 +231,7 @@ def _find(client, text, ctx):
         for offer in model["offers"]:
             state = "key set" if offer["keyed"] else "no key"
             ctx.say(_plain(f"   {offer['provider']}  {offer['model']}  {state}"))
-            ctx.say("      " + _offer_line(offer))
+            ctx.say("      " + _offer_line(offer, _plain(catalog["as_of"])[:10]))
     if found["more"]:
         ctx.say(f"{found['more']} more. Add a word, or start with a provider, as in openrouter:{_plain(text)[:40]}.")
     if not found["models"]:
@@ -258,7 +272,7 @@ def _about_line(about):
     prices = about.get("input_usd"), about.get("output_usd")
     if all(type(price) in (int, float) for price in prices):
         checked = about.get("price_checked")
-        said = [f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens"
+        said = [f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens" + _dearer(about)
                 + (f" (checked {_plain(checked)})" if checked else "")]
     else:
         said = ["price unknown"]
