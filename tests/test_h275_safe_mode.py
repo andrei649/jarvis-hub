@@ -700,6 +700,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/hooks/runner.py",
         # The managed Hermes service only refuses enablement while safe mode is on.
         "agents/core/hermes_runtime/service.py",
+        # H379: no background task goes to a cloud (it reads cloud_fallback's stricter value).
+        "agents/core/llm/auxiliary_routes.py",
         # H490: the router's cloud fallback and the model pull cap read the stricter value.
         "agents/core/llm/hybrid_router.py",
         "agents/core/routers/model_setup.py",

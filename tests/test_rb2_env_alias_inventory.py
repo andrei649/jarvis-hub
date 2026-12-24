@@ -47,8 +47,8 @@ NOT_VARIABLES = {
 # Prefix tokens (a name cut at an underscore in prose or a prefix tuple) that are not families.
 NOT_FAMILIES = {"JARVIS_AUX_"}       # mobile/PARITY.md writes "JARVIS_AUX_*" for the AUX_* variables
 # Longer family tokens the declared families already cover.
-_FAMILY_TOKENS = {"JARVIS_ROLE_", "JARVIS_ROLE_MAIN_", "JARVIS_ROLE_VIDEO_FALLBACK_", "JARVIS_VLM_",
-                  "JARVIS_TERMINAL_SSH_"}
+_FAMILY_TOKENS = {"JARVIS_ROLE_", "JARVIS_ROLE_MAIN_", "JARVIS_ROLE_VISION_", "JARVIS_ROLE_VIDEO_FALLBACK_",
+                  "JARVIS_VLM_", "JARVIS_TERMINAL_SSH_"}
 
 
 def _families() -> tuple[str, ...]:

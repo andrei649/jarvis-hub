@@ -243,6 +243,7 @@ RULES = [
     ("/plugins", "admin"),
     ("/api/plugins/extensions", "build"),  # read-only Extensions panel; mutations remain host CLI
     ("/api/models", "admin"),
+    ("/api/model/auxiliary", "admin"),  # H379: who does each background task (ModelPanel)
     ("/api/llm/", "admin"),
     ("/api/oauth", "admin"),
     ("/api/oracle", "admin"),
@@ -553,6 +554,9 @@ MACHINE_FACING: dict[str, str] = {
     "/api/acp/sessions/{session_id}/mcp": (
         "G11 (H545): `nerva acp` registers an editor-supplied MCP server for one session, after "
         "the owner accepted it in the editor"),
+    "/api/admin/llm/builtin-models":
+        "H031: `nerva model` (agents/cli/model_picker.py) lists and picks a built-in cloud provider's "
+        "model; the desktop does the same in the settings rows and the Model Panel",
     "/api/curator/list-unmanaged": "H027: owner `nerva curator list-unmanaged`; the panel reads the same from usage",
     "/api/security/dependencies/audit": (
         "H022: admin-guarded OSV lookup for `nerva security [audit]`; the host CLI "
