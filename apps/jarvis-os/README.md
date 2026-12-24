@@ -246,7 +246,7 @@ Omit `q` for the opening of the note.
 2. **Unified Multi-Platform AI Hub (`⚙️ Settings → AI Connections`)**
    - **Anthropic Subscription (Claude Code CLI `claude -p`)**: Optional cloud connector requiring explicit cloud chat consent. Click **Sign in with Claude Subscription** in Settings to authenticate via browser OAuth; sign-in alone does not enable chat dispatch.
    - **Local Ollama Runtime**: Auto-detects local models (`qwen3.5:4b`, `qwen3.5:0.8b`) at `http://127.0.0.1:11434` for immediate on-device private chat + RAG.
-   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS.
+   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS. Requests to `openrouter.ai` go only to providers that do not store or train on prompts; `"openrouterDataCollection": "allow"` in `config.json` lifts that.
 
 3. **Clean Homescreen + Dedicated `⚙️ Settings` Drawer**
    - Keeps the main galaxy homescreen focused on Search, Inspector, and Top Hubs while housing all **3D Galaxy Forces**, **Render Layers**, **Color Themes**, and **HUD Visibility Toggles** inside **⚙️ Settings → Visual Customizations**.

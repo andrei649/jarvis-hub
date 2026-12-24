@@ -303,7 +303,7 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
     {(draft.enabled||draft.note)&&<div role="status">{draft.note || destinationLabel()}</div>}
     {draft.xaiUnsupported&&<div role="status" style={{color:'var(--amber)'}}>{ro?'xAI acceptă imagini PNG sau JPEG. Elimină imaginile GIF și WebP înainte de trimitere.':'xAI accepts PNG or JPEG images. Remove GIF/WebP images before sending.'}</div>}
     {d?.configured&&d.warning&&<div style={{color:'var(--amber)'}}>{d.warning}</div>}
-    {d?.configured&&d.backend==='openai-responses'&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
+    {d?.configured&&(d.backend==='openai-responses'||d.backend==='nous')&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
     {d?.configured&&d.retry_notice&&<div role="status" style={{color:'var(--amber)'}}>{d.retry_notice}</div>}
     {draft.enabled&&<button type="button" className="tool-btn" onClick={draft.refresh}>{ro?'Verifică din nou destinația imaginii':'Refresh vision destination'}</button>}
     {d?.configured&&d.local!==true&&<label style={{display:'block'}}>

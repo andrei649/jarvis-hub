@@ -311,7 +311,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
                       "cloud image execution claim required",
                       "cloud_image_unavailable", "enforced_mediation_unavailable",
                       "credential_not_configured", "configuration_changed",
-                      "approved_payload_changed", "prompt_screening_refused"),
+                      "approved_payload_changed", "prompt_screening_refused",
+                      "provider_routing_changed", "provider_routing_invalid"),
     "mcp.mutating": (),
     # host.control — the hub's own restart asked for in the HUD (H160): its card, the stops and
     # the control gate are read before anything stops. Model control and keep-awake run at

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from agents.core import settings_db
 
+from .provider_routing import ProviderRoutingInvalid
 from .providers import DATA_POLICIES, get_profile, list_profiles
 
 logger = logging.getLogger("jarvis.llm.data_handling")
@@ -389,7 +390,10 @@ def resolve(router, backend, model, route="") -> Resolved:
     if profile.id == "openrouter":
         # This reader is the exact H583 wire policy, including live owner changes.
         probe = getattr(backend, "_current_block", None)
-        routing = probe() if callable(probe) else None
+        try:
+            routing = probe() if callable(probe) else None
+        except ProviderRoutingInvalid as exc:
+            raise DataHandlingRefused(exc.why) from exc
         if routing and routing.get("data_collection") == "allow":
             policy, note = "trains-on-inputs", "OpenRouter data collection is allowed on this route."
         elif routing and routing.get("data_collection") == "deny":

@@ -23,6 +23,7 @@ from .http_client import PluginHTTPClient, PluginTimeouts
 from .image_generation_runtime import _task_binding
 from .kernel import Action, Verdict, kernel_enabled
 from .llm.key_pools import PoolKey
+from .llm.provider_routing import ProviderRoutingInvalid, image_provider_block
 from .media_backends import (
     codex_image,
     deepinfra_image,
@@ -590,6 +591,8 @@ class CloudImageRuntime:
             fields.add("enhance")
         if plugin == DEEPINFRA_PLUGIN and not refresh:
             fields.add("catalog_digest")
+        if plugin == OPENROUTER_PLUGIN:
+            fields.add("provider_routing")
         if (not isinstance(value, dict) or set(value) != fields
                 or payload["method"] != ("GET" if continuation or refresh else "POST")):
             raise ValueError("invalid cloud image request")
@@ -620,6 +623,13 @@ class CloudImageRuntime:
                 if clean.get("surface") == "images":
                     options["aspect_ratio_exact"] = clean.get("aspect_ratio")
                 valid_version = value["version"] == OPENROUTER_VERSION
+                # H583: the constraints the owner approved are the ones in force, or nothing is sent.
+                try:
+                    in_force = image_provider_block(clean.get("surface"))
+                except ProviderRoutingInvalid:
+                    raise _Declined("provider_routing_invalid", "OpenRouter routing settings unusable") from None
+                if value["provider_routing"] != in_force:
+                    raise _Declined("provider_routing_changed", "OpenRouter routing settings changed")
             elif enhancement:
                 normalized = krea_enhance._checked_body(body)
                 valid_version = value["version"] == KREA_VERSION
@@ -858,6 +868,8 @@ class CloudImageRuntime:
         }
         if plugin == DEEPINFRA_PLUGIN:
             payload["image"]["catalog_digest"] = self._catalog_digest(catalog)
+        if plugin == OPENROUTER_PLUGIN:
+            payload["image"]["provider_routing"] = image_provider_block(body["surface"])
         self.validate(payload)
         task_id = self.worker.govern_enqueue(
             agent=actor,
@@ -1154,7 +1166,9 @@ class CloudImageRuntime:
                 request = {} if catalog_refresh else {"json": deepinfra_image.wire_body(approved_body)}
                 headers = deepinfra_image.auth_headers(key)
             elif plugin == OPENROUTER_PLUGIN:
-                request = {"json": openrouter_image.wire_body(_provider_body(plugin, approved_body), image_inputs)}
+                request = {"json": openrouter_image.wire_body(
+                    _provider_body(plugin, approved_body), image_inputs,
+                    task.payload["image"]["provider_routing"])}
                 headers = openrouter_image.auth_headers(key)
             elif plugin == KREA_PLUGIN:
                 request = {"json": (krea_enhance.wire_body(approved_body) if "enhance" in task.payload["image"]

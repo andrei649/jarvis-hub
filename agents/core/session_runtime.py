@@ -840,6 +840,9 @@ def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> s
     elif provider == "anthropic":
         if not getattr(router, "_claude_available", False) or getattr(router, "_claude_backend", None) is None:
             return "Anthropic is not set up on this hub"
+    elif (provider == compatible and getattr(router, "_compatible_backend", None) is None
+            and (refusal := getattr(router, "_routing_refusal", ""))):
+        return refusal                                    # H583: its routing constraints
     elif provider != compatible or getattr(router, "_compatible_backend", None) is None:
         return f"{name} is not set up as this hub's cloud provider"
     elif provider != "openrouter" and model != getattr(router, "_compatible_model", ""):

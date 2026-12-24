@@ -390,7 +390,9 @@ async def test_a_tampered_row_after_detect_refuses_the_request(temp_settings, mo
     out = await backend.generate("acme/model-a", "hi")
     turn = await backend.generate_tool_turn("acme/model-a", [{"role": "user", "content": "hi"}], [])
     assert bodies == []
-    assert out == "[OpenRouter error]" and turn.content == "[OpenRouter error]"
+    # The answer names the setting to correct, and leaves its value to the log.
+    assert out == turn.content and out.startswith("⚠️ Nothing was sent:")
+    assert "llm.openrouter_only" in out and "not a slug" not in out
     assert "llm.openrouter_" in caplog.text and "not a slug" in caplog.text
     # Fixed through the validated path, the very next request flows again.
     settings_db.put_category("llm", {"openrouter_only": ["anthropic"]})

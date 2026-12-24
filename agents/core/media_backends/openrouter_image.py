@@ -154,9 +154,13 @@ def _valid_body(body):
         raise ValueError("invalid OpenRouter image request")
 
 
-def wire_body(body, image_bytes):
-    """Native JSON for the exact model; artifact ownership/digests remain worker-owned."""
+def wire_body(body, image_bytes, provider=None):
+    """Native JSON for the exact model; artifact ownership/digests remain worker-owned.
+
+    *provider* is the approved routing object (H583): which upstream providers may serve.
+    """
     _valid_body(body)
+    routing = {"provider": provider} if provider else {}
     refs = body["references"]
     if not isinstance(image_bytes, (list, tuple)) or len(image_bytes) != len(refs):
         raise ValueError("OpenRouter image reference mismatch")
@@ -178,12 +182,12 @@ def wire_body(body, image_bytes):
         content.extend({"type": "image_url", "image_url": {"url": url}} for url in urls)
         return {"model": body["model"], "modalities": ["image", "text"],
                 "messages": [{"role": "user", "content": content}],
-                "image_config": {"aspect_ratio": body["aspect_ratio"]}}
+                "image_config": {"aspect_ratio": body["aspect_ratio"]}, **routing}
     result = {k: body[k] for k in ("model", "prompt", "aspect_ratio", "resolution", "quality",
                                   "background", "output_compression", "seed", "n") if k in body}
     if urls:
         result["input_references"] = [{"type": "image_url", "image_url": {"url": url}} for url in urls]
-    return result
+    return {**result, **routing}
 
 
 def _candidate_url(url):

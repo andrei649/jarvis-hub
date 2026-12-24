@@ -134,6 +134,9 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Configure the Gemini provider for this job.'
     elif provider == 'anthropic' and getattr(router, '_claude_backend', None) is None:
         return 'Configure the Anthropic provider for this job.'
+    elif (provider and provider == getattr(router, '_compatible_provider_id', None)
+          and getattr(router, '_compatible_backend', None) is None and getattr(router, '_routing_refusal', '')):
+        return 'Correct the OpenRouter routing settings (llm.openrouter_…) before running this job.'
     elif (provider and provider not in local_providers | {'gemini', 'anthropic'}
           and (getattr(router, '_compatible_backend', None) is None
                or getattr(router, '_compatible_provider_id', None) != provider)):

@@ -12,6 +12,7 @@ from . import selection_guards as sg
 from .data_handling import DataHandlingRefused, physical_request_scope
 from .direct_transport import require_direct_async_transport
 from .model_roles import _is_loopback_base
+from .provider_routing import at_openrouter
 from .providers import DATA_POLICIES, get_profile
 from .vision_retry import RETRY_NOTICE, resolve_vision_empty_retries, vision_retry_scope
 
@@ -121,6 +122,10 @@ def describe(config):
         block = current_provider_block()
         provider_block = json.dumps(block, sort_keys=True, separators=(',', ':'))
         policy, note = policy_for(config.model, block)
+    elif config.backend == 'custom' and at_openrouter(config.base_url):
+        # H583: OpenRouter under the generic name; the owner's constraints still travel.
+        from .vision_openrouter import current_provider_block
+        provider_block = json.dumps(current_provider_block(), sort_keys=True, separators=(',', ':'))
     if config.backend == 'custom':
         policy, note = 'unknown', 'Custom vision endpoint data handling is unknown.'
     elif policy == 'local' and not _is_loopback_base(config.base_url):

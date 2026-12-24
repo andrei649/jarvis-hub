@@ -40,7 +40,7 @@ def _at_home(name, base):
 def _compatible(profile, key, base, model, settings, pool):
     from .hermes_profiles import build_backend, is_adopted_profile
     from .openrouter import OpenRouterBackend
-    from .provider_routing import provider_routing_from_settings
+    from .provider_routing import provider_routing_from_settings, stored_provider_routing
     caps = set(profile.capabilities)
     if _setting(settings, "compatible_reasoning_enabled", False):
         caps.add("reasoning-effort")
@@ -60,7 +60,8 @@ def _compatible(profile, key, base, model, settings, pool):
         key, base_url=base, profile=profile, auth_pool=pool,
         reasoning_effort=_setting(settings, "reasoning_effort", ""),
         effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
-        provider_routing=lambda: provider_routing_from_settings(
+        # H583: without a settings source the owner's stored rows still govern.
+        provider_routing=stored_provider_routing if live is None else lambda: provider_routing_from_settings(
             lambda name, default: _setting(live, name, default)),
         **({'model': model} if isinstance(profile, AdmittedProviderProfile) else {}),
     )
@@ -276,6 +277,7 @@ def construct_selected_backend(runtime, *, settings=None):
 def construct_custom_backend(runtime):
     """Build a keyless compatible adapter around the current custom wire gate."""
     from .openrouter import OpenRouterBackend
+    from .provider_routing import stored_provider_routing
     from .providers.custom_runtime import CustomEndpointRuntime, custom_client
 
     if type(runtime) is not CustomEndpointRuntime:
@@ -283,6 +285,7 @@ def construct_custom_backend(runtime):
     runtime.check()
     client = custom_client(runtime)
     backend = OpenRouterBackend('', base_url=runtime.endpoint.base_url,
-                                client=client, profile=runtime.profile)
+                                client=client, profile=runtime.profile,
+                                provider_routing=stored_provider_routing)
     backend._custom_endpoint_runtime = runtime
     return backend

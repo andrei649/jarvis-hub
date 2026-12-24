@@ -168,12 +168,15 @@ def _refused(router: Any, agent_id: str, exc: Exception | None) -> dict[str, Any
         POLICY_CLOUD,
         POLICY_LOCAL,
         ModelNotApprovedError,
+        ProviderRoutingRefused,
         RuntimeChoiceRefused,
     )
 
     if isinstance(exc, ModelNotApprovedError):
         return _is(BLOCKED, "model_not_approved", "The model in use is not on this agent's approved list.",
                    "llm-routing")
+    if isinstance(exc, ProviderRoutingRefused):
+        return _is(BLOCKED, "routing_refused", f"{exc.why[:1].upper()}{exc.why[1:]}.", "settings")
     if isinstance(exc, RuntimeChoiceRefused):
         with session_runtime.surface_scope(SURFACE):
             return _chosen_refused(router, session_runtime.choice_for(router, agent_id))

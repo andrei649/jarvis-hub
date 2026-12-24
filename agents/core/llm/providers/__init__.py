@@ -444,7 +444,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         base_url_env="JARVIS_NOUS_INFERENCE_BASE_URL",
         capabilities=frozenset({"vision", "model-catalog", "cloud"}),
         data_policy="unknown",
-        data_policy_note="Nous model data handling has not been verified for this vision route",
+        data_policy_note=("Nous model data handling has not been verified for this vision route; the Portal picks "
+                          "the upstream provider itself, so the llm.openrouter_* limits do not apply to it"),
     ),
     ProviderProfile(
         id="xai", display_name="xAI Grok (Responses)", backend_kind="xai-responses",

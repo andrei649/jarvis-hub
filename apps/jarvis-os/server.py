@@ -190,6 +190,7 @@ CONFIG_KEYS = (
     "openrouterKey",
     "openrouterUrl",
     "openrouterModel",
+    "openrouterDataCollection",
     "elevenlabsKey",
     "elevenlabsVoiceId",
 )
@@ -297,6 +298,7 @@ def load_config() -> dict:
         "openrouterKey": os.environ.get("OPENROUTER_API_KEY", ""),
         "openrouterUrl": "https://openrouter.ai/api/v1/chat/completions",
         "openrouterModel": "anthropic/claude-sonnet-4",
+        "openrouterDataCollection": "deny",
         "elevenlabsKey": os.environ.get("ELEVENLABS_API_KEY", ""),
         "elevenlabsVoiceId": os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9"),
     }
@@ -375,6 +377,8 @@ def save_config(updates: dict) -> dict:
                 continue
             if key == "openrouterUrl" and val:
                 val = _validate_http_url(val, field_name="openrouterUrl")
+            elif key == "openrouterDataCollection" and val not in {"deny", "allow"}:
+                raise ValueError("openrouterDataCollection must be deny or allow")
             elif key == "elevenlabsVoiceId" and val and not _VOICE_ID_RE.fullmatch(val):
                 raise ValueError("Invalid elevenlabsVoiceId")
             current[key] = val
@@ -2306,12 +2310,20 @@ def _call_gemini_api(user_payload: str, api_key: str) -> dict:
         return res
 
 
-def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: str, label: str) -> dict:
+def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: str, label: str,
+                            data_collection: str = "deny") -> dict:
     url = _validate_http_url(url, field_name="openrouterUrl")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    routing = {}
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+        # The notes in the prompt go only to upstream providers that do not store or train on
+        # them, unless the config file says "allow" (anything else reads as deny).
+        routing = {"provider": {"data_collection": "allow" if data_collection == "allow" else "deny"}}
     req_body = json.dumps({
+        **routing,
         "model": model,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -2442,6 +2454,7 @@ def call_llm(prompt: str, brain: str, context: dict, cfg: dict) -> dict:
                     cfg.get("openrouterKey", ""),
                     cfg.get("openrouterModel", "anthropic/claude-sonnet-4"),
                     "openrouter_custom",
+                    cfg.get("openrouterDataCollection", "deny"),
                 )
             elif step == "ollama":
                 res = _call_ollama(user_payload, cfg)

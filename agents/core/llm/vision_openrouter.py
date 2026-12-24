@@ -12,22 +12,9 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from ..env_config import env_str
-from .provider_routing import (
-    DEFAULT_DATA_COLLECTION,
-    SETTINGS_KEYS,
-    ProviderRoutingInvalid,
-    build_provider_block,
-)
+from .provider_routing import ProviderRoutingInvalid, build_provider_block, stored_provider_routing
 
 OPENROUTER_VISION_BASE = "https://openrouter.ai/api/v1"
-_DEFAULTS = {
-    "sort": "",
-    "only": [],
-    "ignore": [],
-    "order": [],
-    "require_parameters": False,
-    "data_collection": DEFAULT_DATA_COLLECTION,
-}
 
 
 def _read(env: Mapping[str, str] | None, name: str) -> str:
@@ -126,35 +113,11 @@ def current_provider_block() -> dict:
     The returned block always states ``data_collection``, including the default
     ``deny``; callers can bind its canonical JSON to the approved destination.
     """
-    from .. import settings_db
-
-    knobs = {}
-    present = {}
     try:
-        for name, key in SETTINGS_KEYS.items():
-            found, raw = settings_db.read_setting("llm", key)
-            if not isinstance(found, bool):
-                raise ValueError("invalid setting presence")
-            present[name] = found
-            knobs[name] = raw if found else _DEFAULTS[name]
-    except Exception:
-        raise ValueError("openrouter_routing_unavailable") from None
-
-    # build_provider_block treats None/empty as an unset value for some knobs.
-    # That is appropriate for missing rows, but a present malformed row must
-    # never erase a privacy or provider constraint.
-    try:
-        if (knobs["sort"] is None or knobs["only"] is None or knobs["ignore"] is None
-                or knobs["order"] is None or knobs["data_collection"] in ("", None)):
-            raise ProviderRoutingInvalid("empty routing value")
-        if any(present[name] and knobs[name] == "" for name in ("only", "ignore", "order")):
-            raise ProviderRoutingInvalid("empty provider list value")
-        block = build_provider_block(**knobs)
-        if not block or "data_collection" not in block:
-            raise ProviderRoutingInvalid("data collection missing")
-        return block
-    except (ProviderRoutingInvalid, TypeError, ValueError):
-        raise ValueError("openrouter_routing_invalid") from None
+        return build_provider_block(**stored_provider_routing()) or {}
+    except ProviderRoutingInvalid as exc:
+        raise ValueError("openrouter_routing_invalid" if exc.row else
+                         "openrouter_routing_unavailable") from None
 
 
 def policy_for(model: str, block: dict) -> tuple[str, str]:

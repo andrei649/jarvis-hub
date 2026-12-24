@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from .action_origin import current_action_origin
 from .image_generation_runtime import INPUT_SCHEMA as LOCAL_SCHEMA
+from .llm.provider_routing import ProviderRoutingInvalid
 from .media_backends import deepinfra_image, krea_image, openrouter_image, xai_image
 from .media_backends.codex_image import normalize_request as normalize_codex
 from .media_backends.fal_image import normalize_request as normalize_fal
@@ -172,6 +173,8 @@ class ImageToolDispatcher:
                  {'backend', 'model', 'size', 'quality', 'references'})
                 if key in args
             }, current_action_origin(), actor=actor)
+        except ProviderRoutingInvalid:      # H583: the owner's setting, not the request
+            raise ToolRPCValidationError('openrouter_routing_settings_refused') from None
         except Exception:
             # Provider configuration and prompt screening failures are private.
             # An ambiguous enqueue must never trigger another submission here.

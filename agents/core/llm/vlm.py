@@ -44,6 +44,7 @@ from .base import LLMBackend
 from .egress import llm_async_client
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
 from .native_response import compatible_empty_success, compatible_vision_answer
+from .provider_routing import at_openrouter
 from .vision_retry import current_vision_retry
 
 logger = logging.getLogger("jarvis.llm.vlm")
@@ -522,7 +523,7 @@ class VLMBackend(LLMBackend):
             from .vision_xai_wire import xai_answer, xai_empty, xai_payload
             payload = xai_payload(payload, reasoning_effort=self._reasoning_effort)
             answer, empty = xai_answer, xai_empty
-        if self._provider_id == "openrouter":
+        if self._provider_id == "openrouter" or (not self._provider_id and at_openrouter(self.base_url)):
             from .vision_openrouter import current_provider_block
             payload["provider"] = current_provider_block()
         if history is not None and len(json.dumps(

@@ -23,6 +23,7 @@ from .data_handling import (
 )
 from .direct_transport import require_direct_async_transport
 from .model_roles import RoleConfigError, _is_loopback_base, resolve_video_route
+from .provider_routing import at_openrouter
 from .providers import get_profile
 from .video_native import GEMINI_VIDEO_MAX_REQUEST_BYTES, gemini_request_url
 from .video_routes import VideoRouteConfigError, resolve_video_fallbacks
@@ -84,17 +85,20 @@ def _describe_primary_video_target() -> VideoIdentity | None:
     profile = get_profile(role.provider_id)
     policy, note = profile.data_policy_for(role.model)
     provider_block = ""
-    if role.provider_id == "openrouter":
+    routed = role.provider_id == "openrouter" or (
+        role.provider_id == "openai-compatible" and at_openrouter(role.base_url))
+    if routed:
         from .vision_openrouter import current_provider_block, policy_for
 
         try:
             block = current_provider_block()
-            policy, note = policy_for(role.model, block)
+            if role.provider_id == "openrouter":
+                policy, note = policy_for(role.model, block)
             provider_block = json.dumps(block, sort_keys=True, separators=(",", ":"),
                                         ensure_ascii=False, allow_nan=False)
         except (ValueError, TypeError) as exc:
             raise VideoPolicyRefused("invalid OpenRouter video routing policy") from exc
-    elif role.provider_id == "openai-compatible" or not local:
+    if role.provider_id == "openai-compatible" or (role.provider_id != "openrouter" and not local):
         policy, note = "unknown", "Video endpoint data handling is unknown."
     raw_key = env_str("JARVIS_ROLE_VIDEO_KEY", "")
     if role.provider_id in {"gemini", "openrouter"} and (
@@ -123,7 +127,7 @@ def _describe_primary_video_target() -> VideoIdentity | None:
                local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
     if role.provider_id == "gemini":
         binding += ("gemini_generate_content", "x-goog-api-key")
-    elif role.provider_id == "openrouter":
+    elif routed:
         binding += ("openrouter_provider", provider_block)
     return VideoIdentity(VIDEO_TARGET, role.provider_id, role.model, "dedicated", policy, note,
                          local, request_url, authorization, binding, provider_block)
@@ -146,17 +150,20 @@ def describe_video_route_set() -> tuple[VideoIdentity, ...]:
         profile = get_profile(route.provider)
         policy, note = profile.data_policy_for(route.model)
         provider_block = ""
-        if route.provider == "openrouter":
+        routed = route.provider == "openrouter" or (
+            route.provider == "openai-compatible" and at_openrouter(route.base_url))
+        if routed:
             from .vision_openrouter import current_provider_block, policy_for
 
             try:
                 block = current_provider_block()
-                policy, note = policy_for(route.model, block)
+                if route.provider == "openrouter":
+                    policy, note = policy_for(route.model, block)
                 provider_block = json.dumps(block, sort_keys=True, separators=(",", ":"),
                                             ensure_ascii=False, allow_nan=False)
             except (ValueError, TypeError) as exc:
                 raise VideoPolicyRefused("invalid OpenRouter video routing policy") from exc
-        elif route.provider == "openai-compatible" or not local:
+        if route.provider == "openai-compatible" or (route.provider != "openrouter" and not local):
             policy, note = "unknown", "Video endpoint data handling is unknown."
         base = route.base_url.rstrip("/")
         request_url = (gemini_request_url(base, route.model) if route.provider == "gemini" else
@@ -166,7 +173,7 @@ def describe_video_route_set() -> tuple[VideoIdentity, ...]:
                    local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
         if route.provider == "gemini":
             binding += ("gemini_generate_content", "x-goog-api-key")
-        elif route.provider == "openrouter":
+        elif routed:
             binding += ("openrouter_provider", provider_block)
         identities.append(VideoIdentity(f"role:video_fallback_{route.slot}", route.provider,
                                         route.model, "dedicated", policy, note, local,

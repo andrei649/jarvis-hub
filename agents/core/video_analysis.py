@@ -702,7 +702,7 @@ class VideoAnalysisTool:
             if content is None:
                 content = [{"type": "text", "text": prompt}, {"type": "video_url", "video_url": {"url": data_url}}]
             body = {"model": identity.model, "messages": [{"role": "user", "content": content}], "stream": False}
-        if identity.provider == "openrouter":
+        if identity.provider_block:
             body["provider"] = json.loads(identity.provider_block)
         physical_send = False
 

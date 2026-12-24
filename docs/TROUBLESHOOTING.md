@@ -292,6 +292,23 @@ A key is named and not sent when:
 | `needs_admin_token` | the hub refused the request | set `JARVIS_ADMIN_TOKEN` in this shell to the hub's admin token |
 | `provider_check_status:500` (any other code) / `malformed_reply` | the hub failed the request, is older than the command, or something else listens on its port | restart with `python serve.py`, then re-run; `nerva logs -n 100` if it stays |
 
+### "Nothing was sent: the OpenRouter routing setting …"
+
+The `llm.openrouter_*` settings say which upstream providers may serve a request that goes to
+OpenRouter: chat, images you send, video you have described, and pictures you ask it to make.
+Nerva does not send a request it cannot put under them, and Gemini does not answer it in their
+place.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `the OpenRouter routing setting llm.openrouter_… holds a value that cannot be used` | the stored value is empty in the wrong way or is not one OpenRouter knows; the hub's log shows it | correct that setting in **Admin → Settings** or with `nerva config set`; the running hub takes it over |
+| `… cannot be read` | the settings database could not be read | `nerva doctor` |
+| `OpenRouter's Image API cannot apply llm.openrouter_require_parameters` | that API has no such field | choose an image model that OpenRouter serves through chat (`openai/gpt-5.4-image-2`), or turn the setting off |
+| `not a routing constraint Nerva can apply` when you save | OpenRouter has the option, Nerva does not (`openrouter_allow_fallbacks`, `openrouter_zdr`, `openrouter_max_price` …) | use the six it lists. To allow no fallback provider, list the allowed ones in `openrouter_only` |
+
+An answer that OpenRouter itself refused with 404 usually means that no provider of the model
+meets your limits; the hub's log then names the settings to loosen.
+
 ## Local pilot check
 
 `nerva doctor --local-pilot` is a read-only check of a hub already running on this

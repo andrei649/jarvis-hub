@@ -60,6 +60,11 @@ credentials or permits manual refresh-token injection.
 
 ## Select Nous for images
 
+The Portal picks the upstream provider for a model itself and refuses a request that names
+one, so the `llm.openrouter_*` limits (allowed providers, data collection and so on) do not
+apply here and are not sent. The image screen shows this next to the unknown data handling
+you confirm.
+
 Set `JARVIS_ROLE_VISION_PROVIDER=nous`. `JARVIS_ROLE_VISION_PROFILE` chooses the
 logged-in account, defaulting to `default`. An explicit
 `JARVIS_ROLE_VISION_MODEL` pins the model on the normal inference endpoint. Without

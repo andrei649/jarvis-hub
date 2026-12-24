@@ -245,7 +245,10 @@ def _compatible(router: Any, provider: str) -> Route:
         route.key_name, route.comparable = "the key saved for its package", False
     else:
         route.key_name, route.keys = _saved_key(provider)
-    if backend is None:
+    refusal = getattr(router, "_routing_refusal", "")
+    if backend is None and refusal:
+        route.problem = f"It is chosen, but {refusal}."       # H583: its routing constraints
+    elif backend is None:
         route.problem = (
             "It is chosen, but the endpoint, its key or your consent for it is not usable. Activate it again below."
             if provider.startswith("custom") else

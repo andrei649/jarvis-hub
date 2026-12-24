@@ -41,6 +41,7 @@ from .base import (
     BANK_FIGURES_LOCAL_REPLY,
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
     LOCAL_SELECTION_UNAVAILABLE_REPLY,
+    NOTHING_SENT_PREFIX,
     LLMBackend,
     OllamaBackend,
 )
@@ -313,6 +314,14 @@ class RuntimeChoiceRefused(LocalBackendUnavailableError):
         self.public_reply = reply
 
 
+class ProviderRoutingRefused(RuntimeChoiceRefused):
+    """H583: OpenRouter is the hub's cloud route and its routing constraints are not usable."""
+
+    def __init__(self, why: str):
+        super().__init__(f"{NOTHING_SENT_PREFIX} {why}.")
+        self.why = why
+
+
 class HybridRouter(LLMRouter):
     def __init__(self, gemini_api_key: str = "", anthropic_api_key: str = ""):
         super().__init__()
@@ -350,6 +359,7 @@ class HybridRouter(LLMRouter):
         self._selected_provider_required = False
         self._custom_endpoint_runtime = None
         self._custom_endpoint_required = False
+        self._routing_refusal = ""   # H583: why OpenRouter's constraints switched its route off
 
         # Routing size thresholds (prompt INPUT tokens), live-tunable from /admin
         # via set_local_max / set_flash_max (settings watcher). Default to the
@@ -399,7 +409,13 @@ class HybridRouter(LLMRouter):
     @staticmethod
     def _admin_setting(key: str, default):
         """Read an `llm` setting from /admin config (settings_db), safely. In safe mode a
-        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too."""
+        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too.
+        A routing constraint (H583) is read as stored and raises when it cannot be read:
+        the default in its place would let more providers serve than the owner allowed."""
+        from .provider_routing import SETTINGS_KEYS, stored_row
+
+        if key in SETTINGS_KEYS.values():
+            return stored_row(key, default)
         try:
             from ..safe_mode import get_value
 
@@ -466,7 +482,7 @@ class HybridRouter(LLMRouter):
         reader of the ``llm`` settings; its ``live`` attribute reads past this pass."""
         from .backend_factory import BackendUnavailable, NotConfigured, construct_backend
         from .hermes_profiles import AdoptedKeyRefused
-        from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
+        from .provider_routing import ProviderRoutingInvalid
         from .providers import compatible_choices
 
         try:
@@ -480,9 +496,11 @@ class HybridRouter(LLMRouter):
             if isinstance(cause, ProviderRoutingInvalid):
                 # Fail closed: a stored knob the settings validator would have refused must
                 # not silently widen which providers may serve. (A row tampered with after
-                # this point refuses each request instead.)
+                # this point refuses each request instead.) The reason is kept: no other cloud
+                # provider answers instead (_check_routing_refusal), and correcting the row
+                # brings the route back (settings_moved).
                 logger.error("OpenRouter provider routing refused, compatible route disabled: %s", cause)
-                provider_routing_from_settings(setting)      # held: correcting one brings the route back
+                self._routing_refusal = cause.why
             else:
                 logger.error("Provider %s refused: %s", provider_id,
                              cause if isinstance(cause, AdoptedKeyRefused) else exc)
@@ -581,6 +599,7 @@ class HybridRouter(LLMRouter):
         self._compatible_backend = None
         self._compatible_model = setting("compatible_model", "")
         self._compatible_provider_id = setting("compatible_provider", "")
+        self._routing_refusal = ""
         if self._compatible_provider_id and self._compatible_model:
             self._compatible_backend = self._construct(
                 self._compatible_provider_id, setting, model=self._compatible_model, compatible=True)
@@ -651,6 +670,9 @@ class HybridRouter(LLMRouter):
         held = getattr(self, "_settings_held", None)
         if held is None:
             return False                     # not detected yet: the start reads them all
+        refusal = getattr(self, "_routing_refusal", "")
+        if refusal and self._routing_problem() != refusal:
+            return True                      # the row that switched OpenRouter off was corrected
         for key, (default, value) in list(held.items()):
             now = self._admin_setting(key, default)
             if key == "default_model":       # a switch on the live router is saved afterwards
@@ -661,6 +683,34 @@ class HybridRouter(LLMRouter):
             elif now != value:
                 return True
         return False
+
+    def _routing_problem(self) -> str:
+        """Why the stored OpenRouter routing constraints cannot be applied now, or ``""``."""
+        from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
+
+        try:
+            provider_routing_from_settings(self._admin_setting)
+        except ProviderRoutingInvalid as exc:
+            return exc.why
+        return ""
+
+    def _check_routing_refusal(self, route: str = "cloud", backend=None) -> None:
+        """H583: OpenRouter is the owner's cloud route and its constraints are not usable, so
+        a cloud turn is refused with that reason; Gemini does not answer it instead. A row
+        damaged after the route was built refuses the turn here in the same words."""
+        if not route.startswith("cloud"):
+            return
+        refusal = getattr(self, "_routing_refusal", "")
+        if refusal and getattr(self, "_compatible_backend", None) is None:
+            raise ProviderRoutingRefused(refusal)
+        block = getattr(getattr(backend, "_backend", backend), "_current_block", None)
+        if callable(block):
+            from .provider_routing import ProviderRoutingInvalid
+
+            try:
+                block()
+            except ProviderRoutingInvalid as exc:
+                raise ProviderRoutingRefused(exc.why) from exc
 
     async def refresh_selected(self, service):
         """Apply an owner CAS locally without probing providers or changing local routes."""
@@ -915,6 +965,7 @@ class HybridRouter(LLMRouter):
         backend, model, route = self._chosen_or_policy(agent_id, prompt)
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
+        self._check_routing_refusal(route, backend)
         self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
@@ -950,6 +1001,7 @@ class HybridRouter(LLMRouter):
             raise _bank_refusal(agent_id, f"bank figures cannot go to route {route}")
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
+        self._check_routing_refusal(route, backend)
         self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
@@ -969,7 +1021,16 @@ class HybridRouter(LLMRouter):
         agent_overrides.check_on(self, agent_id, session_runtime.surface())   # H260
         chosen = session_runtime.route_for(self, agent_id)
         if chosen is None:
-            backend, model, route = self._select_backend_inner(agent_id, prompt)
+            try:
+                backend, model, route = self._select_backend_inner(agent_id, prompt)
+            except RuntimeError as exc:
+                # A turn that would have gone to the cloud: OpenRouter's refusal is why it cannot.
+                if (type(exc) in (RuntimeError, CloudBackendUnavailableError)
+                        and not local_turn.strict_local()
+                        and (self._cloud_fallback_mode != "never"
+                             or self.get_agent_policy(agent_id) == POLICY_CLOUD)):
+                    self._check_routing_refusal()
+                raise
             compatible = getattr(self, "_compatible_backend", None)
             if compatible is not None and route.startswith("cloud"):
                 backend, model, route = compatible, self._compatible_model, "cloud-compatible"

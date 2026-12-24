@@ -2167,6 +2167,8 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
     for key, value in data.items():
         spec = _SPEC.get((cat, key))
         if spec is None:
+            if cat == "llm" and (problem := _routing.unsupported_setting_problem(str(key))):
+                errors.append(problem)          # H583: never accepted and then not applied
             continue
         try:
             json.dumps(value)

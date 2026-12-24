@@ -6,7 +6,7 @@ as a drop-in `LLMBackend` over the existing hybrid router. `parse_model_command`
 powers a chat/admin ``/model <id>`` hot-swap. The live network call is the host
 seam; the adapter + parser are offline-testable with an injectable client.
 
-H583 — with the openrouter profile each request also carries OpenRouter's
+H583 — a request to OpenRouter (its profile, or any profile at its address) carries its
 ``provider`` object (see ``provider_routing``), steering which upstream provider may
 serve it. ``HybridRouter`` hands the backend a reader of the llm settings
 ``openrouter_*`` rows, and the object is rebuilt from it before **every** request:
@@ -46,7 +46,12 @@ from ..log_safe import log_safe
 from .base import ENDPOINT_FAILURE_PREFIX, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
 from .provider_errors import note_provider_failure
-from .provider_routing import SETTINGS_KEYS, build_provider_block
+from .provider_routing import (
+    SETTINGS_KEYS,
+    ProviderRoutingInvalid,
+    at_openrouter,
+    build_provider_block,
+)
 from .providers.admitted_profiles import AdmittedProviderProfile
 from .providers.hook_runtime import ProviderHookRuntimeError
 from .repetition_guard import RepetitionStreamGuard
@@ -70,6 +75,11 @@ _ROUTING_SETTINGS = " / ".join(
 
 class _RoutingUnavailable(Exception):
     """The provider object for this request could not be built; nothing is sent."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.reply = (cause if isinstance(cause, ProviderRoutingInvalid)
+                      else ProviderRoutingInvalid(str(cause))).public_reply
 
 
 def _openrouter_instruction_messages(model: str, messages: list[dict]) -> list[dict]:
@@ -101,7 +111,7 @@ class OpenRouterBackend(LLMBackend):
     # OpenRouter speaks the runtime's dialect natively (Hermes absorption, wave 0.1).
     supports_tools = True
 
-    def __init__(self, api_key: str = "", base_url: str = OPENROUTER_BASE, client=None, *, profile=None, reasoning_effort="", effort_declarations=None, provider_routing=None, model=None, auth_pool=None) -> None:
+    def __init__(self, api_key: str = "", base_url: str | None = None, client=None, *, profile=None, reasoning_effort="", effort_declarations=None, provider_routing=None, model=None, auth_pool=None) -> None:
         from .provider_request import profile_with_declarations, require_profile_kind
         from .providers import DEFAULT_REGISTRY
         from .providers.admitted_profiles import AdmittedProviderProfile
@@ -110,17 +120,20 @@ class OpenRouterBackend(LLMBackend):
                         profile_with_declarations(
                             profile or DEFAULT_REGISTRY.get("openrouter"), effort_declarations))
         require_profile_kind(self.profile, "openai-compatible", "chat_completions")
-        if profile is not None and base_url == OPENROUTER_BASE:
-            base_url = self.profile.default_base_url or base_url
+        # An address that was given is kept, OpenRouter's own included: a generic profile
+        # pointed there must not be sent to its default host with OpenRouter's key.
+        if base_url is None:
+            base_url = (self.profile.default_base_url if profile is not None else "") or OPENROUTER_BASE
         self.reasoning_effort = reasoning_effort
         # H583 — OpenRouter's `provider` object (sort/only/ignore/order/
         # require_parameters/data_collection). `provider_routing` is the knob dict,
         # or a zero-argument reader returning it (the router passes one over the
         # llm settings rows) that is re-read before every request. Validated here as
         # well, so a bad knob refuses the backend instead of widening routing. Only
-        # the openrouter profile carries it: a custom OpenAI-compatible server does
-        # not know the object.
-        self._provider_routing = provider_routing if self.profile.id == "openrouter" else None
+        # OpenRouter gets it, under whichever profile its address is configured: a
+        # custom OpenAI-compatible server does not know the object.
+        self._provider_routing = (provider_routing if self.profile.id == "openrouter"
+                                  or at_openrouter(base_url) else None)
         self._current_block()  # raises ProviderRoutingInvalid on a bad knob
         self.api_key = api_key
         self.base_url = base_url
@@ -207,7 +220,7 @@ class OpenRouterBackend(LLMBackend):
             logger.error(
                 "OpenRouter request refused before sending — provider routing (llm.openrouter_*) "
                 "is unusable: %s", log_safe(exc, 300))
-            raise _RoutingUnavailable() from exc
+            raise _RoutingUnavailable(exc) from exc
 
     async def aclose(self):
         try:
@@ -310,8 +323,8 @@ class OpenRouterBackend(LLMBackend):
         }
         try:
             block = await self._provider_block_now()
-        except _RoutingUnavailable:
-            return self._failure_reply
+        except _RoutingUnavailable as exc:
+            return exc.reply
 
         prepared = await self._shape_async(payload, block)
         try:
@@ -360,8 +373,8 @@ class OpenRouterBackend(LLMBackend):
         }
         try:
             block = await self._provider_block_now()
-        except _RoutingUnavailable:
-            return self._failure_reply
+        except _RoutingUnavailable as exc:
+            return exc.reply
         prepared = await self._shape_async(payload, block)
         filter_ = ThinkingStreamFilter()
         repeat = RepetitionStreamGuard()
@@ -467,8 +480,8 @@ class OpenRouterBackend(LLMBackend):
             payload["tool_choice"] = "auto"
         try:
             block = await self._provider_block_now()
-        except _RoutingUnavailable:
-            return ToolTurn(content=self._failure_reply)
+        except _RoutingUnavailable as exc:
+            return ToolTurn(content=exc.reply)
         prepared = await self._shape_async(payload, block)
         try:
             if isinstance(self.profile, AdmittedProviderProfile):
