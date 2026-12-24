@@ -1020,6 +1020,7 @@ def _prompt_places(hub, patch):
     """Blocks beside the message in one turn's prompt, by name: how each gets in, and the reason."""
     from agents.core import context_refs, project_context, session_runtime
     from agents.core.cognition import personality_presets
+    from agents.core.prompt_builder import PromptBuilder
     from agents.core.skills.loader import Skill
 
     orch = hub.orch
@@ -1062,7 +1063,7 @@ def _prompt_places(hub, patch):
                                                 lambda: SimpleNamespace(block=MARK)), project),
         "channel instructions": (lambda: patch.setattr(session_runtime, "instructions_block", lambda: MARK), prompt),
         "personality": (lambda: patch.setattr(personality_presets, "overlay_block", lambda _s: MARK), prompt),
-        "loaded skill": (lambda: patch.setattr(type(orch), "_bundle_prompt_block", lambda *_a: MARK), prompt),
+        "loaded skill": (lambda: patch.setattr(PromptBuilder, "bundle_prompt_block", lambda *_a: MARK), prompt),
         "description of an added skill": (skill, prompt),
         "an unlisted block of the turn": (unlisted_in_the_turn, prompt),
         "an unlisted block of the agent": (unlisted_in_the_agents_prompt, prompt),
