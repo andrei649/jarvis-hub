@@ -118,7 +118,7 @@ def test_config_get_explain_shows_the_same_for_one_variable(tmp_path):
 @pytest.mark.parametrize("name", ["NERVA_HUB_URL", "NERVA_WORKSPACE", "NERVA_WORKSPACE_SSO_HEADER", "NERVA_PUBLIC_PROFILE",
                                   "NERVA_ROLE_VISION_MODEL", "NERVA_TERMINAL_SSH_HOSTS", "NERVA_DESKTOP_HUB", "NERVA_UID",
                                   "DEV_MODE", "AUTONOMY_OWNER_CHAT_ID", "FISH_AUDIO_URL", "NERVA_SKIN",
-                                  "OPENAI_BASE_URL", "GEMINI_API_KEYS", "Z_AI_API_KEY", "BACKUP_DIR"])
+                                  "OPENAI_BASE_URL", "GEMINI_API_KEYS", "Z_AI_API_KEY", "BACKUP_DIR", "PARALLEL_SEARCH_MODE"])
 def test_a_variable_the_code_reads_is_listed_and_never_called_unread(tmp_path, name):
     doc = _rows(tmp_path, **{name: "x"})
     assert next(row for row in doc["variables"] if row["name"] == name)["set"]
@@ -152,7 +152,7 @@ def also_reads(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("read", ['os.environ["BRAND_NEW_KNOB"]', 'os.getenv("BRAND_NEW_KNOB", "x")',
                                   'env_int("BRAND_NEW_KNOB", 5)', '"BRAND_NEW_KNOB" in self.environ',
-                                  'env_flag(KNOB)'])
+                                  'env_flag(KNOB)', 'env_plain("BRAND_NEW_KNOB")', 'reference_in_env("BRAND_NEW_KNOB")'])
 def test_a_new_variable_without_a_declaration_fails_the_generator(also_reads, capsys, read):
     also_reads(f'KNOB = "BRAND_NEW_KNOB"\nvalue = {read}\n')
     with pytest.raises(gen.Undeclared) as refused:
@@ -163,6 +163,15 @@ def test_a_new_variable_without_a_declaration_fails_the_generator(also_reads, ca
     before = gen.OUT.read_bytes()
     assert gen.main([]) == 1 and gen.OUT.read_bytes() == before          # nothing is written
     assert "BRAND_NEW_KNOB" in capsys.readouterr().err
+
+
+def test_a_setting_an_adopted_provider_may_read_is_found(monkeypatch):
+    """Its code is not scanned: the compat ``os`` shows it only the names of this table."""
+    from agents.vendor.hermes_compat import os_env
+
+    monkeypatch.setitem(os_env.ALLOWED, "exa", frozenset({"EXA_SEARCH_DEPTH"}))
+    with pytest.raises(gen.Undeclared, match="EXA_SEARCH_DEPTH: put it in an area"):
+        gen.build()
 
 
 def test_a_nerva_name_that_only_a_table_holds_is_found_too(also_reads):
@@ -373,6 +382,8 @@ _IN_THE_FILE = {
     "NERVA_DESKTOP_QUICK_ENTRY": ("CommandOrControl+Shift+Space", "desktop/src-tauri/src/hotkey.rs",
                                   'pub const DEFAULT: &str = "CommandOrControl+Shift+Space"'),
     "NERVA_HUD": ("v2", "agents/web.py", 'if os.environ.get("JARVIS_HUD", "").lower() != "v1"'),
+    "PARALLEL_SEARCH_MODE": ("agentic", "agents/vendor/hermes/plugins/web/parallel/provider.py",
+                             'os.getenv("PARALLEL_SEARCH_MODE", "agentic")'),
     "PGID": (1000, "deploy/docker/entrypoint.sh", "${PGID:-1000}"),
     "PUID": (1000, "deploy/docker/entrypoint.sh", "${PUID:-1000}"),
 }

@@ -3000,8 +3000,9 @@ It cannot judge two things. Whether a sentence is true beyond that value: read i
 purpose, that each has at least four words and that none opens with another variable's name.
 And a name the code puts together from pieces, or takes from a table and that does not
 start with `NERVA_`: put it on `ALSO_READ` yourself, with the file that holds it. The provider
-profiles and the Integrations, Channels and `nerva config set` tables are read, so their names
-need nothing.
+profiles, the Integrations, Channels and `nerva config set` tables, and the settings adopted
+Hermes code may read (`agents/vendor/hermes_compat/os_env.py`) are read, so their names need
+nothing.
 
 ## Updating the hub (H624)
 

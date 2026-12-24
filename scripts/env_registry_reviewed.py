@@ -375,6 +375,7 @@ DECLARED: dict[str, Default] = {
     "OPENROUTER_BASE_URL": Default("url", "https://openrouter.ai/api/v1"),
     "OPENROUTER_API_KEY": _rule("credential", "none: OpenRouter is not used"),
     "PARALLEL_API_KEY": _rule("credential", _KEY_UNSET),
+    "PARALLEL_SEARCH_MODE": Default("choice", "agentic"),
     "PGID": Default("int", 1000),
     "POSTIZ_API_KEY": _rule("credential", _KEY_UNSET),
     "POSTIZ_URL": _rule("url", "none: the Postiz plugin is not configured"),
@@ -567,6 +568,7 @@ AREAS: tuple[Area, ...] = (
     Area("Web search", "always",
          "NERVA_WEB_BACKEND NERVA_WEB_PROVIDER_TIER NERVA_WEB_RESCUE NERVA_WEB_BLOCKED_DOMAINS SEARXNG_URL TAVILY_API_KEY "
          "BRAVE_SEARCH_API_KEY EXA_API_KEY PARALLEL_API_KEY"),
+    Area("Web search", "Parallel answers the search (PARALLEL_API_KEY)", "PARALLEL_SEARCH_MODE"),
     Area("MCP servers", "an MCP server is saved",
          "NERVA_MCP_AUTOCONNECT NERVA_MCP_HTTP_CLIENT NERVA_MCP_STDIO_ENV_BASELINE NERVA_MCP_SAMPLING_DAILY_TOKENS"),
     Area("MCP servers", "the baseline is on (NERVA_MCP_STDIO_ENV_BASELINE)", "NERVA_MCP_STDIO_ALLOWED_ENV"),

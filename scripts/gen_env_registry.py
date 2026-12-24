@@ -53,8 +53,10 @@ from scripts import env_registry_reviewed as reviewed  # noqa: E402
 OUT = REPO / "agents" / "core" / "env_registry.json"
 GETTERS = {"env_flag": "flag", "env_str": "text", "env_list": "list", "env_int": "int",
            "env_float": "float", "env_json_object": "json", "env_int_map": "int_map"}
+#: Calls that read one variable by name and show no type (``env_plain`` reads the hub's keys).
+_PLAIN_READS = {"getenv", "get_env", "env_plain", "reference_in_env"}
 #: A file without one of these reads no environment, so it is not parsed.
-_READS_ENV = (*GETTERS, "environ", "getenv", "get_env", "env.get(", "env.pop(", "env.setdefault(", "env[", "in env",
+_READS_ENV = (*GETTERS, *sorted(_PLAIN_READS), "environ", "env.get(", "env.pop(", "env.setdefault(", "env[", "in env",
               '"NERVA_', "'NERVA_", '"JARVIS_', "'JARVIS_")
 #: A variable name as the code writes it: capitals with an underscore, or one of these.
 _NAME = re.compile(r"(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|PATH|PATHEXT|HOME|PREFIX|TERM|TMUX|TZ|STY|ZELLIJ|PUID|PGID|DISPLAY"
@@ -510,6 +512,7 @@ OTHER_PURPOSES = {
                       "route.",
     "PARALLEL_API_KEY": "Parallel API key: adds Parallel as a web search backend adopted from Hermes; off until "
                         "set.",
+    "PARALLEL_SEARCH_MODE": "How Parallel searches: agentic, fast or one-shot (any other word means agentic).",
     "QDRANT_COLLECTION": "Collection of the Qdrant service that this profile keeps its search memory in, instead of "
                          "the one made for the profile.",
     "QDRANT_URL": "Address of the Qdrant service used when the vector backend is qdrant (default "
@@ -719,7 +722,7 @@ _HELPER = re.compile(r"_?(?:env_(?:float|int|flag|bool|str)|read)\Z")
 
 def _env_reads(tree: ast.Module):
     """``(name, getter or "", default)`` for each read of the environment by name: a typed
-    getter, ``environ.get`` / ``pop`` / ``os.getenv``, ``environ[...]``, ``in environ``, a
+    getter, ``env_plain``, ``environ.get`` / ``pop`` / ``os.getenv``, ``environ[...]``, ``in environ``, a
     module's own small reader, every quoted ``NERVA_`` name or family member (one in a table
     the code loops over), and the literal behind ``read or "literal"``. *default* is the
     literal, ``"(computed)"`` for any other expression, None when the read has none."""
@@ -741,7 +744,7 @@ def _env_reads(tree: ast.Module):
         func = node.func
         called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
         getter, at = called if called in GETTERS else "", 0
-        if not getter and not (called in ("getenv", "get_env") or called in ("get", "pop", "setdefault")
+        if not getter and not (called in _PLAIN_READS or called in ("get", "pop", "setdefault")
                                and isinstance(func, ast.Attribute) and _is_environment(func.value)):
             at = next((at for at, arg in enumerate(node.args[:2]) if _HUB.match(named(arg))), -1)
             if at < 0 or not _HELPER.match(called):
@@ -1110,6 +1113,7 @@ def build(root: Path = REPO) -> dict:
     from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDERS
     from agents.core.llm.key_pools import pooled_profiles
     from agents.core.llm.providers import list_profiles
+    from agents.vendor.hermes_compat import os_env
 
     faults: list[str] = []
     scanned = _scan_sources(root)
@@ -1172,6 +1176,7 @@ def build(root: Path = REPO) -> dict:
     in_tables = {name for profile in list_profiles()      # read through the profile, never by a name in the code
                  for name in (profile.auth_env, *profile.env_vars, profile.base_url_env) if name}
     in_tables |= {target.shown for target in editable} | set(reviewed.ALSO_READ)
+    in_tables |= {name for names in os_env.ALLOWED.values() for name in names}      # what adopted code may read
     pools = {f"{profile.auth_env}S": profile.auth_env for profile in pooled_profiles()}
     others = {_preferred(name) for name in (*example, *scanned, *launchers, *in_tables, *pools)}
     if {"NERVA_UID", "NERVA_GID"} & launchers:      # the container's older spelling of the same two numbers
