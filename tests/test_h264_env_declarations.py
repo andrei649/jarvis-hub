@@ -356,6 +356,7 @@ def _defaults() -> dict:
         "NERVA_RUNTIME_LOG": runtime_log.default_log_path().as_posix(),
         "NERVA_SESSION_BACKUP_KEEP": session_archive.BACKUP_KEEP_DEFAULT,
         "NERVA_SMART_APPROVALS": smart_policy({}).enabled,
+        "NERVA_SMART_APPROVAL_TOOLS": ",".join(smart_policy({}).tools),
         "NERVA_SMART_DENIAL_BREAKER_THRESHOLD": queue._guardian_denial_threshold(),
         "NERVA_SYSTEM_PROFILE": system_profiles.active_name(),
         "NERVA_TASK_MEDIATION": mediation_head_store.resolve_task_mediation_mode(),
