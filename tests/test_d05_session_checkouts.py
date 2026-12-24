@@ -199,6 +199,43 @@ def test_a_command_in_a_tree_too_large_to_compare_is_listed_as_unsure(hub, monke
     assert (row["path"], row["branch"], row["via"]) == (str(repo), "main", ["unsure"])
 
 
+def test_a_repository_the_command_names_is_seen_inside_a_build_folder_or_a_tree_too_large_to_compare(hub, monkeypatch):
+    chat, commit = hub.new_chat("d05-named"), "git -c user.email=t@example.invalid -c user.name=T commit -qam x"
+    app = _repo(hub.root / "named" / "app")
+    _repo(app / "build" / "lib", "built")
+    (app / "edit.py").write_text("import sys\nopen(sys.argv[1], 'ab').write(b'value = 2\\n')\n", encoding="utf-8")
+    hub.run(chat, f'"{sys.executable}" edit.py build/lib/pkg/deep/app.py', app)
+    hub.run(chat, f"git -C build/lib {commit.removeprefix('git ')}", app)
+    hub.run(chat, f'"{sys.executable}" edit.py pkg/deep/app.py', app)
+    places = hub.places(chat)
+    assert set(places) == {("named/app", "main"), ("named/app/build/lib", "built")}
+    assert places["named/app/build/lib", "built"]["now"]["state"] == "clean"
+    # The folders are those whose files changed, not the one the command started in.
+    assert [row["folders"] for row in places.values()] == [["pkg/deep"], ["pkg/deep"]]
+
+    # The repository around them is too large to compare; each of its worktrees is not.
+    chat = hub.new_chat("d05-named-large")
+    big = _repo(hub.root / "named" / "big")
+    for n in range(8):
+        (big / f"f{n}.txt").write_bytes(b"x")
+    _git(big, "add", ".")
+    _git(big, *IDENTITY, "commit", "-q", "-m", "more")
+    trees = [big / ".worktrees" / name for name in ("a", "b", "c")]
+    for tree in trees:
+        _git(big, "worktree", "add", "-q", "-b", f"sub/{tree.name}", str(tree))
+    (trees[2] / "pkg" / "deep" / "app.py").write_bytes(b"value = 3\n")
+    monkeypatch.setattr(session_checkouts, "MAX_ENTRIES", 15)
+    (big / "extra").mkdir()
+    for n in range(8):
+        (big / "extra" / f"g{n}.txt").write_bytes(b"x")
+    hub.run(chat, commit, trees[2])
+    hub.run(chat, "git worktree add -q -b new .worktrees/z", big)
+    hub.run(chat, "git worktree remove .worktrees/b", big)
+    assert {place: row["via"] for place, row in hub.places(chat).items()} == {
+        ("named/big/.worktrees/c", "sub/c"): ["command"], ("named/big/.worktrees/z", "new"): ["unsure"],
+        ("named/big/.worktrees/b", "sub/b"): ["command"], ("named/big", "main"): ["unsure"]}
+
+
 def test_a_sub_agents_own_checkout_counts_for_the_conversation_and_its_waiting_edit_keeps_it(hub, monkeypatch):
     from agents.core.commands import Principal
     from agents.core.llm.request_context import session_scope
@@ -275,6 +312,16 @@ def test_an_edit_accepted_after_a_restart_still_counts_and_the_record_outlives_i
         assert [r["folders"] for r in fresh.rows(chat)] == [[".", "pkg"]]        # a refused edit changed nothing
     finally:
         store.close()
+
+
+def test_a_folder_name_that_is_not_text_does_not_break_the_list(hub):
+    chat = hub.new_chat("d05-name")
+    repo = _repo(hub.root / "odd")
+    [card] = hub.ask(chat, ("file_write", {"path": str(repo / "a.py"), "content": "a = 1\n"}))
+    checkouts = session_checkouts.SessionCheckouts(hub.orch)
+    checkouts._add(card, [(session_checkouts.checkout_of(repo), "main", "", "command", ["bad\udcff"])])
+    [row] = hub.checkouts(chat)
+    assert row["folders"] == ["bad?"]
 
 
 def test_only_the_owner_reads_it_and_it_goes_and_comes_back_with_the_chat(hub, tmp_path):

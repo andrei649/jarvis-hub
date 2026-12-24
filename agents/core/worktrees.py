@@ -1029,7 +1029,7 @@ def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None,
         report.update(kept=True, reason="waiting_for_approval")
         return report
     try:
-        result = reclaim(repo, path, base=child.base, archive_to=archive_to)
+        result = reclaim(repo, path, base=child.base, archive_to=archive_to, automatic=True)
     except Exception as exc:  # noqa: BLE001
         report.update(kept=True, reason=f"reclaim_failed: {type(exc).__name__}")
         return report

@@ -13,9 +13,10 @@ and, for a sub-agent's call, which sub-agent.
   folders its words name, the other worktrees of those repositories and every repository
   nested in them) are read before and after it. One counts when a file, the branch or a
   commit in it changed; a command that only looks changes none. Branches it committed on and
-  left again are read from the reflog lines it added. A tree with too many files to compare
-  is listed as ``unsure`` rather than left out. Build and cache folders do not count, and a
-  change someone else made in the same moment cannot be told apart.
+  left again are read from the reflog lines it added. One it starts in or names that has too
+  many files to compare is listed as ``unsure`` rather than left out. Files in build and cache
+  folders do not count, a branch moved without being checked out (``git branch -f``) is not
+  seen, and a change someone else made in the same moment cannot be told apart.
 - **No program runs to record this.** ``.git``, ``HEAD`` and the reflog are read as files, so
   a repository's config never matters here.
 
@@ -144,15 +145,15 @@ def _head(checkout: Checkout) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class Mark:
-    """One checkout as it was read: its HEAD, the length of its reflog and its files."""
+    """One checkout as it was read: its HEAD, the length of its reflog and its files by folder."""
 
     checkout: Checkout
     head: tuple[str, str]
     log: int
-    files: str              # '' when there were too many to compare
+    files: dict[str, str] | None        # None when there were too many to compare
 
 
-def _mark(checkout: Checkout, files: str) -> Mark:
+def _mark(checkout: Checkout, files: dict[str, str] | None) -> Mark:
     try:
         log = (checkout.git_dir / "logs" / "HEAD").stat().st_size
     except OSError:
@@ -160,39 +161,45 @@ def _mark(checkout: Checkout, files: str) -> Mark:
     return Mark(checkout, _head(checkout), log, files)
 
 
-def _walk(start: Path, seen: dict[Path, Mark]) -> bool:
+def _walk(start: Path, seen: dict[Path, Mark], apart: Iterable[Path] = ()) -> bool:
     """Read the checkout at *start* and every one nested in it into *seen*; False when it
-    holds more than :data:`MAX_ENTRIES` files and was not read to the end."""
+    holds more than :data:`MAX_ENTRIES` files and was not read to the end. The folders in
+    *apart* are read on their own, so neither a large tree around one nor a build folder it
+    lies in hides it."""
     from .verify.evidence import _TREE_SKIP
 
-    found: dict[Path, tuple[Checkout, Any]] = {}
+    found: dict[Path, tuple[Checkout, dict[str, str]]] = {}
     inside: dict[str, Path] = {}
+    others = {str(root) for root in apart} - {str(start)}
     count, complete = 0, True
     for here, dirs, files in os.walk(start, followlinks=False):
         folder = Path(here)
         if (".git" in dirs or ".git" in files) and (checkout := _checkout_at(folder)) is not None:
-            found[folder] = (checkout, hashlib.sha256())
+            found[folder] = (checkout, {})
             inside[here] = folder
         else:
             inside[here] = inside.get(os.path.dirname(here), start)
-        dirs[:] = sorted(d for d in dirs if d not in _TREE_SKIP)
+        dirs[:] = sorted(d for d in dirs if d not in _TREE_SKIP and os.path.join(here, d) not in others)
         count += len(files) + 1
         if count > MAX_ENTRIES:
             complete = False
             break
-        if inside[here] not in found:
+        root = inside[here]
+        if root not in found:
             continue
-        digest = found[inside[here]][1]
-        for name in sorted(files):
-            if name == ".git":
-                continue
+        digest = hashlib.sha256()
+        links = (d for d in dirs if os.path.islink(os.path.join(here, d)))     # os.walk lists these as folders
+        names = sorted({*files, *links} - {".git"})
+        for name in names:
             path = os.path.join(here, name)
             with contextlib.suppress(OSError):
                 info = os.lstat(path)
                 digest.update(f"{path}\0{info.st_size}\0{info.st_mtime_ns}\0{info.st_mode}\n".encode(
                     "utf-8", "surrogateescape"))
-    for root, (checkout, digest) in found.items():
-        seen[root] = _mark(checkout, digest.hexdigest() if complete else "")
+        if names:
+            found[root][1][folder.relative_to(root).as_posix()] = digest.hexdigest()
+    for root, (checkout, folders) in found.items():
+        seen[root] = _mark(checkout, folders if complete else None)
     return complete
 
 
@@ -223,11 +230,13 @@ def _named_folders(command: str, cwd: Path) -> list[Path]:
     return found
 
 
-def reachable(command: str, cwd: Path, allowed: Any) -> list[Path]:
+def reachable(command: str, cwd: Path, allowed: Any) -> tuple[list[Path], set[Path]]:
     """The checkouts to compare around a command: where it starts, what it names, and the
-    other worktrees of those repositories, inside the owner's file roots (*allowed*)."""
+    other worktrees of those repositories, inside the owner's file roots (*allowed*). The
+    second value is the first two of these."""
     own = checkout_of(cwd)
     starts: list[Path] = [own.root] if own is not None else []
+    named = set(starts)
 
     def add(root: Path) -> None:
         if root not in starts and len(starts) < MAX_STARTS and allowed(root):
@@ -240,14 +249,14 @@ def reachable(command: str, cwd: Path, allowed: Any) -> list[Path]:
                 add(place)                   # a folder of several repositories, or a new clone's
             continue
         add(checkout.root)
+        named.add(checkout.root)
         repo = checkout.repo
         add(repo)
         with contextlib.suppress(OSError):
             for entry in sorted((repo / ".git" / "worktrees").iterdir()):
                 with contextlib.suppress(OSError):
                     add(Path(_line(entry / "gitdir")).parent.resolve())
-    # One inside another is reached from the outer one's walk.
-    return [root for root in starts if not any(other in root.parents for other in starts)]
+    return starts, named
 
 
 @dataclass(frozen=True)
@@ -256,6 +265,7 @@ class Survey:
     cwd: Path
     allowed: Any
     starts: tuple[Path, ...]
+    named: set[Path]        # the checkout it starts in and those its words name
     marks: dict[Path, Mark]
     complete: bool          # every checkout the command can reach is in ``marks``
 
@@ -263,10 +273,11 @@ class Survey:
 def survey(command: str, cwd: Path, allowed: Any, also: Iterable[Path] = ()) -> Survey:
     """Read the checkouts around *command*; *also* are those an earlier survey read, which
     the command may have unlinked since."""
-    starts = tuple(dict.fromkeys([*also, *reachable(command, cwd, allowed)]))
+    found, named = reachable(command, cwd, allowed)
+    starts = tuple(dict.fromkeys([*also, *found]))
     marks: dict[Path, Mark] = {}
-    read = [_walk(start, marks) for start in starts]
-    return Survey(command, cwd, allowed, starts, marks, all(read) and len(starts) < MAX_STARTS)
+    read = [_walk(start, marks, starts) for start in starts]
+    return Survey(command, cwd, allowed, starts, named, marks, all(read) and len(starts) < MAX_STARTS)
 
 
 def _committed_on(before: Mark, after: Mark) -> set[str]:
@@ -290,25 +301,32 @@ def _committed_on(before: Mark, after: Mark) -> set[str]:
     return found
 
 
-def compare(before: Survey, after: Survey) -> list[tuple[Checkout, str, str, str]]:
-    """``(checkout, branch, commit, how)`` for each branch the command changed."""
-    out: list[tuple[Checkout, str, str, str]] = []
-    start = checkout_of(before.cwd)
+#: One branch that changed: ``(checkout, branch, commit, how, the folders with changed files)``.
+Change = tuple[Checkout, str, str, str, list[str]]
+
+
+def compare(before: Survey, after: Survey) -> list[Change]:
+    """Each branch the command changed."""
+    out: list[Change] = []
     for root, now in after.marks.items():
         was = before.marks.get(root)
-        if was is None:
-            if before.complete:                             # a clone or a worktree it made
-                out.append((now.checkout, *now.head, "command"))
+        if was is None:                                     # a clone or a worktree it made
+            if before.complete:
+                out.append((now.checkout, *now.head, "command", []))
+            elif root in after.starts and len(before.starts) < MAX_STARTS:
+                out.append((now.checkout, *now.head, "unsure", []))
             continue
-        same_files = not was.files or not now.files or was.files == now.files
-        if was.head != now.head or was.log != now.log or not same_files:
+        known = was.files is not None and now.files is not None
+        folders = sorted(name for name in {*was.files, *now.files}
+                         if was.files.get(name) != now.files.get(name)) if known else []
+        if was.head != now.head or was.log != now.log or folders:
             branches = _committed_on(was, now)
-            out.append((now.checkout, *now.head, "command"))
-            out.extend((now.checkout, branch, "", "command") for branch in sorted(branches - {now.head[0]}))
-        elif not (was.files and now.files) and start is not None and root == start.root:
-            out.append((now.checkout, *now.head, "unsure"))
-    if after.complete:                                      # a worktree or clone it removed
-        out.extend((was.checkout, *was.head, "command") for root, was in before.marks.items() if root not in after.marks)
+            out.append((now.checkout, *now.head, "command", folders))
+            out.extend((now.checkout, branch, "", "command", []) for branch in sorted(branches - {now.head[0]}))
+        elif not known and root in before.named:
+            out.append((now.checkout, *now.head, "unsure", []))
+    out.extend((was.checkout, *was.head, "command", []) for root, was in before.marks.items()
+               if root not in after.marks and _checkout_at(root) is None)      # one it removed
     return out
 
 
@@ -347,21 +365,20 @@ class SessionCheckouts:
                                       (task_id,)).fetchone()
         return (row[0], row[1]) if row else ("", "")
 
-    def _add(self, task_id: object, found: Iterable[tuple[Checkout, str, str, str]], folder: Path) -> None:
+    def _add(self, task_id: object, found: Iterable[Change]) -> None:
         session, child = self._asked_by(task_id)
         store = self._store()
         if not session or store is None:
             return
         now = time.time()
         with store._lock, store._conn as conn:
-            for checkout, branch, head, how in found:
+            for checkout, branch, head, how, changed in found:
                 key = (session, str(checkout.root), branch, child)
                 row = conn.execute("SELECT folders, via FROM session_checkouts WHERE session_id=? AND path=? "
                                    "AND branch=? AND child=?", key).fetchone()
                 folders, via = (json.loads(row[0]), json.loads(row[1])) if row else ([], [])
-                if folder == checkout.root or checkout.root in folder.parents:
-                    name = folder.relative_to(checkout.root).as_posix()
-                    folders = [name, *(f for f in folders if f != name)][:KEEP_FOLDERS]
+                readable = (name.encode("utf-8", "replace").decode("utf-8") for name in changed)
+                folders = list(dict.fromkeys([*readable, *folders]))[:KEEP_FOLDERS]
                 conn.execute(
                     "INSERT INTO session_checkouts VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id,path,branch,child) "
                     "DO UPDATE SET repo=excluded.repo, head=excluded.head, folders=excluded.folders, "
@@ -382,7 +399,8 @@ class SessionCheckouts:
             folder = target.parent.resolve()
             checkout = checkout_of(folder)
             if checkout is not None:
-                self._add(task_id, [(checkout, *_head(checkout), "edit")], folder)
+                name = folder.relative_to(checkout.root).as_posix()
+                self._add(task_id, [(checkout, *_head(checkout), "edit", [name])])
         except Exception:  # noqa: BLE001
             logger.warning("the checkout an edit changed was not recorded", exc_info=True)
 
@@ -412,7 +430,7 @@ class SessionCheckouts:
         try:
             found = compare(before, survey(before.command, before.cwd, before.allowed, before.starts))
             if found:
-                self._add(task_id, found, before.cwd)
+                self._add(task_id, found)
         except Exception:  # noqa: BLE001
             logger.warning("the checkouts a command changed were not recorded", exc_info=True)
 

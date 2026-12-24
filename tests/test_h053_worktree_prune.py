@@ -487,3 +487,11 @@ def test_a_childs_tree_with_new_files_or_an_unanswered_edit_is_kept_when_the_chi
     asked = worktrees.create_child_tree(repo, "asked")
     report = worktrees.finish_child_tree(asked, waiting={Path(asked.path) / "later.py"})
     assert (report["kept"], report["reason"]) == (True, "waiting_for_approval") and Path(asked.path).is_dir()
+
+
+def test_a_file_that_appears_while_a_childs_tree_is_being_closed_keeps_the_tree(owned, monkeypatch):
+    child = worktrees.create_child_tree(_repo(owned), "late")
+    late = Path(child.path) / "late.txt"
+    monkeypatch.setattr(worktrees, "waits_for", lambda *_a: late.write_bytes(b"only copy") == 0)   # after the check
+    report = worktrees.finish_child_tree(child)
+    assert (report["kept"], report["reason"]) == (True, "untracked_files") and late.read_bytes() == b"only copy"
