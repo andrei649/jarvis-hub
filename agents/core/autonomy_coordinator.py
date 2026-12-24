@@ -1568,10 +1568,16 @@ class AutonomyCoordinator:
                 worker._settle_terminal_denial(task_id)
 
         def _terminal_screen(args):
-            """Refused before a card or a reviewing model sees it: a command the floor never
-            runs (H481), whoever approves it, and one that spells out a key the hub holds (H493)."""
+            """Refused before a card or a reviewing model sees it: a command the runner finds too
+            long or the floor never runs (H481), and one that spells out a key the hub holds (H493)."""
+            from .environments.execution import _MAX_COMMAND_CHARS
             from .tool_rpc import ToolRPCValidationError
 
+            if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
+                # The runner refuses it even once approved, and reading it would hold the hub.
+                raise ToolRPCValidationError(
+                    "command_too_long", detail=f"A terminal command has at most {_MAX_COMMAND_CHARS} characters. "
+                                               "Nothing ran.")
             boundary = getattr(self._orch, "credential_boundary", None)
             if boundary is not None and boundary.holds_known_value(
                     f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):

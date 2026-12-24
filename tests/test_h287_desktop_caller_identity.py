@@ -45,6 +45,7 @@ from agents.core.subagents import SubAgentManager  # noqa: E402
 from tests.test_cloud_image import cloud  # noqa: E402,F401
 from tests.test_cloud_image_tool import tool as image_hub  # noqa: E402,F401
 from tests.test_h277_smart_terminal_integration import runtime, use_real_kernel  # noqa: E402,F401
+from tests.test_image_mediation_composition import composed as local_image  # noqa: E402,F401
 
 STEPS = [
     {"action": "click", "args": {"name": "Save"}},
@@ -434,6 +435,15 @@ async def test_the_other_tools_a_sub_agent_asks_for_reach_the_owner_with_its_nam
         {"tool": tool, "args": args}, actor=agent))
     assert answer["reason"] == "approval_required", answer
     card = cloud.queue.get(answer["task_id"])
+    assert card.agent == "pepper"
+    assert card.title.count(f"asked by sub-agent {spawn} of friday: Tidy the notes") == 1
+
+
+async def test_a_local_image_a_sub_agent_asks_for_reaches_the_owner_with_its_name(local_image, tmp_path):  # noqa: F811
+    spawn, answer = await _delegated(tmp_path, lambda agent: local_image.orch.tool_rpc.handle(
+        {"tool": "image_generate", "args": {"prompt": "blue boat"}}, actor=agent))
+    assert answer["reason"] == "approval_required", answer
+    card = local_image.queue.get(answer["task_id"])
     assert card.agent == "pepper"
     assert card.title.count(f"asked by sub-agent {spawn} of friday: Tidy the notes") == 1
 

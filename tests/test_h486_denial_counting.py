@@ -503,3 +503,32 @@ def test_the_hold_is_one_turn_of_one_conversation_and_follows_the_tally(queue, m
     closed = _turn()
     closed._lifetime.closed = True
     assert _held(queue, closed) is None and _held(queue, _turn()) == _deny(1, True)
+
+
+@pytest.mark.parametrize("tool", ["skill_propose", "propose_job"])
+async def test_a_held_turn_cannot_put_a_proposal_to_the_owner_either(chat, monkeypatch, tool):  # noqa: F811
+    """These run ungated because they only propose, and what they propose waits for the owner."""
+    from agents.core import job_proposal_tool
+    from agents.core.skills import tools as skill_tools
+
+    assert tool in (skill_tools.TOOL_PROPOSE, job_proposal_tool.TOOL_NAME)
+    monkeypatch.delenv("JARVIS_SMART_DENIAL_BREAKER_THRESHOLD", raising=False)
+    proposed = []
+    chat.server.register_tool(tool, lambda args: proposed.append(args) or {"ok": True}, gated=False)
+    chat.server.register_tool("look", lambda args: {"seen": True}, gated=False)
+    for _ in range(3):
+        _reject(chat.q, _ask(chat.q, "file_write"))
+    answers = []
+    for _turn_number in range(2):
+        context = open_approval_turn(
+            session_id="s", session_instance="i", principal=Principal(channel="web", admin=True),
+            session_is_live=lambda *_: True, denial_stop=chat.q.chat_denial_stop)
+        token = bind_approval_turn(context)
+        try:
+            answers.append(await chat.server.handle({"tool": tool, "args": {}}, actor="jarvis"))
+            assert (await chat.server.handle({"tool": "look", "args": {}}, actor="jarvis"))["ok"] is True
+        finally:
+            close_approval_turn(context, token)
+    held, after = answers
+    assert (held["ok"], held["reason"], held["guardian"]) == (False, "guardian_denied", _deny(3, True))
+    assert after["ok"] is True and proposed == [{}]      # the owner's next message lifts it

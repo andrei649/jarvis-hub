@@ -45,6 +45,10 @@ _BASE64_CALL_RE = re.compile(r"\bbase64\b[^|;&\n]*\s(?:-[a-zA-Z]*[dD]|--decode)\
 _HEX_CALL_RE = re.compile(r"\bxxd\b[^|;&\n]*\s-(?:[a-z]*r|r[a-z]*)\b")
 _BASE64_WORD_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{4,}={0,2}(?![A-Za-z0-9+/=])")
 _HEX_WORD_RE = re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-fA-F]{2}){2,}(?![0-9A-Za-z])")
+_NESTING_RE = re.compile(r"\$\(|\)")
+#: A shell given what a command prints as its script file: ``bash <(echo …)``.
+_SUBSTITUTED_SCRIPT_RE = re.compile(
+    r"(?:^|[\s;&|(`/])(?:(?:(?:ba|z|da|k|a|fi)?sh)(?:\s+-\S+)*|source|\.)\s+<\(([^()]*)\)")
 _RUNS_TEXT_RE = re.compile(r"(?:^|[\s;&|(`/])(?:(?:ba|z|da|k|a|fi)?sh|eval|source|\.)(?=[\s;&|)<\"']|$)")
 
 
@@ -158,6 +162,8 @@ def _payloads(words: Sequence[str]) -> list[str]:
     name = _command_name(words[0].lower())
     if name == "eval":
         found.append(" ".join(words[1:]))
+    elif name == "trap" and len(words) > 2:
+        found.append(words[1])
     elif name in _SWITCH_USER:
         for index, word in enumerate(words[1:], start=1):
             if word in ("-c", "--command") and index + 1 < len(words):
@@ -205,10 +211,12 @@ def _literal_payload(text: str) -> str | None:
 
 
 def _piped_scripts(text: str) -> list[str]:
-    """Literal text one stage of a pipe prints and a later stage's shell reads as its script."""
+    """Literal text one command prints and a shell reads as its script: a later stage of its
+    pipe, or the shell it stands behind as ``<( )``."""
     from .terminal_contract import _pipe_stages, _shell_head, _stage_words, _statement_pieces
 
-    found: list[str] = []
+    found = [said for match in _SUBSTITUTED_SCRIPT_RE.finditer(text)
+             if (said := _printed(match.group(1).strip()))] if "<(" in text else []
     if "|" not in text or not _RUNS_TEXT_RE.search(text):
         return found
     for _start, statement in _statement_pieces(text):
@@ -222,6 +230,15 @@ def _piped_scripts(text: str) -> list[str]:
         if last:
             found += [said for stage in stages[:last] if (said := _printed(stage.strip()))]
     return found
+
+
+def _nested(word: str) -> int:
+    """How many ``$(`` are open at once in *word*: resolving it reads the rest again for each."""
+    depth = deepest = 0
+    for match in _NESTING_RE.finditer(word):
+        depth = max(0, depth - 1) if match.group() == ")" else depth + 1
+        deepest = max(deepest, depth)
+    return deepest
 
 
 def _command_words(text: str, position: int, spend: Callable[[int], None]) -> list[str]:
@@ -242,7 +259,7 @@ def _command_words(text: str, position: int, spend: Callable[[int], None]) -> li
         if text[position] in "\n;&|()":
             return words
         _start, position, word = detector._read_shell_word(text, position)
-        spend(8 + len(word) + 20 * (word.count("`") + word.count("$(")))
+        spend(8 + len(word) * (1 + _nested(word)) + 20 * (word.count("`") + word.count("$(")))
         # The program may be spelled in pieces; an argument is unquoted once, as a shell does,
         # because the quotes left inside it belong to the text it may be.
         resolved = (detector._deobfuscate_shell_word_for_detection(word) if not words

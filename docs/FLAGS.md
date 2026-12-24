@@ -303,14 +303,15 @@ command, whoever approved them. So are the spellings a shell resolves itself: th
 quotes (`'mkfs.ext4' /dev/sda`), a literal substitution (`$(printf mkfs).ext4 /dev/sda`), a
 command inside `$( )` or backticks (`echo $(rm -rf /)`), a value set on the same line, `$IFS`,
 `{rm,-rf,/}`, full-width letters, a redirection in front of the command, `timeout`, `setsid`,
-`stdbuf`, `ionice`, `chroot`, `su -c`, `env -S`, `eval`, and literal text, base64 or hex piped
-into a shell. A line nested past what can be read (more than three texts inside each other) is
+`stdbuf`, `ionice`, `chroot`, `su -c`, `env -S`, `eval`, `trap`, and literal text, base64 or hex piped
+into a shell or handed to it as `bash <(echo …)`. A line nested past what can be read (more than three texts inside each other) is
 refused as `unparseable`. It does not read code for another language (`python -c`, `perl -e`),
 a script file, `powershell -EncodedCommand`, text another program transforms (`rev`, `tr`,
 `openssl`), or a value only known once the command runs.
 
 A terminal request is screened when the chat makes it: a command the floor refuses never
-becomes an approval card, and the model gets `hardline_denied` with the rule. Every other
+becomes an approval card, and the model gets `hardline_denied` with the rule. A command of more
+than 4000 characters, which the terminal does not run, is answered `command_too_long`. Every other
 terminal card names what the command would do before you decide, in every spelling above:
 `High risk: recursive delete. Cannot be undone.` for `rm -rf ~/projects`. The levels are
 `high`, `caution` and none. *No known risky pattern* means only that, not that the command is
@@ -2305,7 +2306,8 @@ not a request of the model.
 The breaker also holds. In the first turn after the denial that trips it, a gated tool of that
 conversation queues nothing, whatever the model asks for: the call is answered
 `guardian_denied` before the kernel or any card, and the model gets no tools for the rest of
-the turn, so it has to tell you what it wanted. Your next message lifts the hold for one more
+the turn, so it has to tell you what it wanted. A skill change or a scheduled job it proposes
+is held the same way. Your next message lifts the hold for one more
 request; if you refuse that one as well, the turn after it is held again. Reads and other
 ungated tools are not affected, nor are your own commands. `0` switches this off together with
 the warning.

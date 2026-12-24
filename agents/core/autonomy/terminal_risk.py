@@ -60,7 +60,8 @@ _DATABASES = frozenset({"psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "sqlplu
                         "clickhouse-client", "bq"})
 _TO_SHELL = re.compile(
     r"\|\s*(?:(?:sudo|doas|env|nohup|nice|exec|command)\s+(?:-\S+\s+|\w+=\S*\s+)*)*(?:[^\s|;&]*/)?"
-    r"(?:ba|z|da|k|a|fi)?sh(?:\s+-\S*)*\s*(?:$|[;&|)\n])")
+    r"(?:ba|z|da|k|a|fi)?sh(?:\s+-\S*)*\s*(?:$|[;&|)\n])"
+    r"|(?:^|[\s;&|(`/])(?:(?:ba|z|da|k|a|fi)?sh(?:\s+-\S+)*|source|\.)\s+<\(")
 _HEREDOC = re.compile(r"<<-?\s*[\w'\"]")
 _GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 _REMOTE_VALUE_OPTIONS = frozenset("-" + letter for letter in "BbcDEeFIiJLlmOopQRSWw")

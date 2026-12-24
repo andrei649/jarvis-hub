@@ -59,6 +59,8 @@ CATASTROPHES = [
     ("timeout -k 2 5 setsid reboot", "power_cycle"), ("su -c 'reboot'", "power_cycle"),
     ("# a note\nionice -c 3 reboot", "power_cycle"), ("for i in 1; do timeout 1 reboot; done", "power_cycle"),
     ('sh -c "$(echo reboot)"', "power_cycle"), ("diff <(setsid reboot) x", "power_cycle"),
+    ("bash <(echo 'rm -rf /')", "recursive_root_removal"), (". <(printf 'reboot')", "power_cycle"),
+    ("trap 'rm -rf /' EXIT", "recursive_root_removal"),
 ]
 
 #: What only looks like one of those. None of it runs the thing it names.
@@ -221,7 +223,9 @@ def test_only_terminal_requests_carry_a_command_risk():
 @pytest.mark.parametrize("command", [
     "$(" * 1900, "`" * 3999, "{ " * 1900, "timeout 5 " * 390, "x=aaaa " + "$x" * 1900,
     "sh -c ls;" * 440, "rm -rf x;" * 440, "cat <<E\n$(ls)\nE\n" * 230,
-], ids=["substitutions", "backticks", "groups", "wrappers", "values", "payloads", "commands", "heredocs"])
+    "echo $(" * 440 + "ls" + ")" * 440, "$(" * 900 + "ls" + ")" * 900,
+], ids=["substitutions", "backticks", "groups", "wrappers", "values", "payloads", "commands", "heredocs",
+        "nested-echo", "nested"])
 def test_a_line_built_to_be_slow_is_read_or_refused_quickly(command):
     """Both run on the hub's event loop. A line past the bounds is refused, never half read."""
     started = time.perf_counter()
@@ -234,3 +238,19 @@ def test_a_line_built_to_be_slow_is_read_or_refused_quickly(command):
 def test_harmless_text_in_front_cannot_push_a_catastrophe_out_of_the_reading():
     decoys = "".join(f"sh -c 'echo {n}'; " for n in range(300))
     assert hardline_match(decoys + "eval 'rm -rf /'") is not None
+
+
+async def test_a_command_the_runner_finds_too_long_is_refused_before_it_is_read_or_carded(owner, monkeypatch):
+    from agents.core.environments import terminal_contract
+
+    queue, orch, _sandbox, _http = owner
+    monkeypatch.setattr(terminal_contract, "hardline_match", lambda command: pytest.fail("a long line was read"))
+    answer = await _ask(orch, "echo " + "a" * 4000)
+    assert (answer["ok"], answer["reason"]) == (False, "command_too_long") and "4000" in answer["detail"]
+    assert queue.list() == []
+
+
+@pytest.mark.parametrize("command", ["bash <(./generate.sh)", "source <(kubectl completion bash)", ". <(cat x)"])
+def test_a_script_another_command_prints_is_named(command):
+    assert hardline_match(command) is None
+    assert "run what another command prints" in classify(command)["findings"]

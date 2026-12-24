@@ -271,6 +271,9 @@ _MAX_LABEL_CHARS = 200
 #: warnings on a gated write, which the model would otherwise never read.
 _ANSWER_LABEL_KEYS = ("code_warnings", "code_warning_count")
 
+#: Ungated, for they only propose, but what they propose is put to the owner to decide.
+_PROPOSING_TOOLS = frozenset({"skill_propose", "propose_job"})
+
 _KIND_PREFIX = "toolrpc."
 _RISK_TIER = 2
 
@@ -1045,13 +1048,14 @@ class ToolRPCServer:
             record_tool_refused()
             return denial
 
-        if spec["gated"]:
+        if spec["gated"] or name in _PROPOSING_TOOLS:
             from .approval_outcomes import DENIAL_STOP_NOTICE, denial_stop
 
             stopped = denial_stop()
             if stopped is not None:        # H486: before the kernel, an intake or a card
                 self._record("toolrpc.denial_stop", name, agent=effective_actor)
                 return refused("guardian_denied", guardian=stopped, notice=DENIAL_STOP_NOTICE)
+        if spec["gated"]:
             # External/mutating tool: never runs from the sandbox. Enqueue an
             # ask-tier governed task; the script gets back "approval_required".
             contract_payload = {
