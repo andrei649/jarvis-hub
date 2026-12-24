@@ -5850,31 +5850,96 @@ export function DesignManifestPanel() {
 /* T-0.50 — publish readiness for a finished asset (POST /api/creative/publish/*,
    user-guarded). This surface NEVER publishes: it shows the automatic checks and
    the manual confirmations an owner must tick, and the release payload stays
-   withheld until all of them pass. The terminal upload is owner-gated
-   (per-platform OAuth) and stays approval-held — the panel says so. */
+   withheld until all of them pass. There is no uploader behind it; the owner
+   publishes the file by hand — the panel says so. */
+const NO_FILE = { artifact_id: '', filename: '', media_type: '', bytes: '', duration_seconds: '' };
+const NO_TICKS = { disclosure: false, rights: false, preview: false };
+const FILE_FIELDS = [
+  ['artifact_id', 'artifact id', 'how you find this file again'],
+  ['filename', 'file name', 'finished-cut.mp4'],
+  ['media_type', 'media type', 'video/mp4 or image/png'],
+  ['bytes', 'size in bytes', ''],
+  ['duration_seconds', 'length in seconds', 'blank for an image'],
+];
+/* Blank is missing (null). What is not a plain number goes out as typed, so the server names
+   what is wrong with it; read as null here it would be reported as missing. */
+const numberOrTyped = (text) => {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return /^\d+(\.\d+)?$/.test(t) && Number.isFinite(n) ? n : t;
+};
 export function PublishReadinessPanel() {
   const [platform, setPlatform] = useState('youtube');
   const [meta, setMeta] = useState('{\n  "title": "",\n  "description": "",\n  "thumbnail": ""\n}');
-  const [confirm, setConfirm] = useState({ disclosure: false, rights: false, preview: false });
+  const [file, setFile] = useState(NO_FILE);
+  const [fileNote, setFileNote] = useState('');
+  const [confirm, setConfirm] = useState(NO_TICKS);
   const [out, setOut] = useState(null);
+  const asked = useRef(0);   // the request whose answer still describes what is on screen
+  const picked = useRef(0);  // the chosen file whose length is still wanted
+  // An answer belongs to the details it was asked about: any change drops it, also one in flight.
+  const changed = () => { asked.current += 1; setOut(null); };
   const run = (path) => {
+    changed();
     let parsed = null;
     try { parsed = JSON.parse(meta); } catch { setOut({ error: 'metadata is not valid JSON' }); return; }
-    act(path, { platform, meta: parsed, confirmations: confirm }, setOut);
+    const mine = asked.current;
+    const asset = { ...file, bytes: numberOrTyped(file.bytes), duration_seconds: numberOrTyped(file.duration_seconds) };
+    act(path, { platform, meta: parsed, asset, confirmations: confirm },
+      (answer) => { if (asked.current === mine) setOut(answer); },
+      (err) => { if (asked.current === mine) setOut({ error: notDone('not checked', err, { read: true }) }); });
   };
-  const toggle = (k) => setConfirm((c) => ({ ...c, [k]: !c[k] }));
+  const toggle = (k) => { changed(); setConfirm((c) => ({ ...c, [k]: !c[k] })); };
+  const edit = (k, value) => { changed(); setFile((f) => ({ ...f, [k]: value })); };
+  /* Reads the details off a local file. Nothing is uploaded. Another file starts clean: the id
+     and the confirmations given for the previous one do not carry over to it. */
+  const choose = (chosen) => {
+    if (!chosen) return;
+    changed();
+    const mine = ++picked.current;
+    setFile({ ...NO_FILE, filename: chosen.name, media_type: chosen.type, bytes: String(chosen.size) });
+    setConfirm(NO_TICKS);
+    if (!chosen.type.startsWith('video/')) { setFileNote('read on this device, not uploaded'); return; }
+    setFileNote('reading its length…');
+    const url = URL.createObjectURL(chosen);
+    const video = document.createElement('video');
+    const settle = () => {
+      URL.revokeObjectURL(url);
+      if (picked.current !== mine) return;
+      const known = Number.isFinite(video.duration);
+      setFileNote(known ? 'read on this device, not uploaded' : 'this browser could not read its length, type it below');
+      if (!known) return;
+      changed();
+      setFile((f) => ({ ...f, duration_seconds: f.duration_seconds || String(video.duration) }));
+    };
+    video.preload = 'metadata';
+    video.addEventListener('loadedmetadata', settle, { once: true });
+    video.addEventListener('error', settle, { once: true });
+    video.src = url;
+  };
   const checks = arr(out, 'checklist');
+  const small = { ...noteS, fontSize: 'var(--n-fs-meta)' };
   return (
     <Card title="PUBLISH READINESS" live={'live'}>
       <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
         {['youtube', 'instagram', 'readme'].map((p) => (
-          <button key={p} className={'tool-btn' + (platform === p ? ' on' : '')} aria-pressed={platform === p} onClick={() => setPlatform(p)}>{p}</button>
+          <button key={p} className={'tool-btn' + (platform === p ? ' on' : '')} aria-pressed={platform === p} onClick={() => { changed(); setPlatform(p); }}>{p}</button>
         ))}
       </div>
-      <textarea value={meta} onChange={(ev) => setMeta(ev.target.value)} placeholder="metadata JSON" style={{ ...codeS, minHeight: 70 }} />
+      <input type="file" aria-label="finished file" accept="video/*,image/*" onChange={(ev) => choose(ev.target.files && ev.target.files[0])} style={{ ...inpS, width: '100%' }} />
+      <div role="status" style={{ ...small, color: 'var(--ink-2)', marginTop: 4 }}>{fileNote || 'pick the finished file to fill these in, or type them'}</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 6, margin: '6px 0' }}>
+        {FILE_FIELDS.map(([k, label, hint]) => (
+          <label key={k} style={{ ...small, display: 'grid', gap: 2 }}>{label}
+            <input value={file[k]} placeholder={hint} onChange={(ev) => edit(k, ev.target.value)} style={{ ...inpS, width: '100%', minWidth: 0 }} />
+          </label>
+        ))}
+      </div>
+      <textarea value={meta} onChange={(ev) => { changed(); setMeta(ev.target.value); }} placeholder="metadata JSON" style={{ ...codeS, minHeight: 70 }} />
       <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
         {['disclosure', 'rights', 'preview'].map((k) => (
-          <label key={k} style={{ ...noteS, fontSize: 'var(--n-fs-meta)', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <label key={k} style={{ ...small, display: 'flex', alignItems: 'center', gap: 4 }}>
             <input type="checkbox" checked={confirm[k]} onChange={() => toggle(k)} />{k}
           </label>
         ))}
@@ -5883,15 +5948,19 @@ export function PublishReadinessPanel() {
         <button className="tool-btn" onClick={() => run('/api/creative/publish/checklist')}>check</button>
         <button className="tool-btn" onClick={() => run('/api/creative/publish/package')}>package</button>
       </div>
-      {out && out.error && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{out.error}</div>}
+      {out && out.error && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{out.error}</div>}
       {checks.map((c, i) => (
         <Row key={i}>
           <span style={mono}>{c.id}</span>
+          {c.status === 'manual' && c.detail && <span style={{ ...small, color: 'var(--ink-2)' }}>{c.detail}</span>}
           <span style={{ marginLeft: 'auto', color: c.ok ? 'var(--green)' : 'var(--amber)' }}>{c.ok ? 'ok' : 'pending'}</span>
         </Row>
       ))}
       {out && arr(out, 'violations').length > 0 && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{arr(out, 'violations').join(' · ')}</div>
+      )}
+      {out && arr(out, 'warnings').length > 0 && (
+        <div style={{ ...small, color: 'var(--ink-2)', marginTop: 6 }}>{arr(out, 'warnings').join(' · ')}</div>
       )}
       {out && out.ready_for_approval != null && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6, color: out.ready_for_approval ? 'var(--green)' : 'var(--ink-2)' }}>
@@ -5900,7 +5969,10 @@ export function PublishReadinessPanel() {
             : 'not ready · release payload withheld'}
         </div>
       )}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>never uploads · publishing stays approval-held (owner-gated OAuth)</div>
+      {out && out.ready_for_approval && (
+        <Json v={{ package_id: out.package_id, asset: out.asset, metadata: out.metadata, release_payload: out.release_payload }} />
+      )}
+      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>nothing has been published · this panel never uploads, you publish the file by hand</div>
     </Card>
   );
 }
