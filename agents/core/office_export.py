@@ -1203,7 +1203,7 @@ def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Ce
 
     workbook = _edit_xml(parts["xl/workbook.xml"])
     settings = workbook.find(f"{{{_SHEET_NS}}}calcPr")
-    if settings is not None and settings.get("fullCalcOnLoad") not in ("1", "true"):
+    if settings is not None and settings.get("fullCalcOnLoad") != "1":
         settings.set("fullCalcOnLoad", "1")
         parts["xl/workbook.xml"] = _xml_bytes(workbook)
     cells: dict[Cell, Value] = {}
