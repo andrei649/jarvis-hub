@@ -286,6 +286,40 @@ def test_a_key_that_another_variable_still_holds_is_not_refused_with_the_rotated
     assert hub.seen == ["one-account-two-variables-1"]
 
 
+@pytest.mark.parametrize("place", ["a key pool", "an mcp server", "a setting", "a variable set later"])
+def test_a_replaced_key_that_is_in_use_elsewhere_is_sent_from_there(hub, monkeypatch, place):
+    from agents.core.llm import key_pools
+    from agents.core.mcp import catalog
+
+    old, new = "one-account-two-places-1", "one-account-two-places-2"
+    hub.store("shared", old)
+    monkeypatch.setenv(HOME, handle("shared"))
+    secret_hub.references_moved()
+
+    def hold(value):
+        if place == "a key pool":
+            key_pools.add("deepinfra", value)
+        elif place == "an mcp server":
+            catalog.store_secrets("h272", {"H272_KEY": value})
+        elif place == "a setting":
+            settings_db.put_category("plugins", {"notion_integration_token": value})
+        else:
+            monkeypatch.setenv("GITHUB_TOKEN", value)
+    try:
+        if place != "a variable set later":
+            hold(old)
+        hub.store("shared", new)
+        if place == "a variable set later":
+            assert leases.LEASES.withdrawn("Bearer " + old) == HOME
+            hold(old)
+        assert until(lambda: leases.LEASES.withdrawn("Bearer " + old) is None)
+    finally:
+        settings_db.put_category("plugins", {"notion_integration_token": ""})
+        catalog.delete_secrets("h272")
+        for row in key_pools.overview({}, "deepinfra")["deepinfra"]["profiles"]:
+            key_pools.remove("deepinfra", row["key_id"])
+
+
 def test_revoking_the_admin_secret_closes_the_door_and_does_not_open_it(hub):
     assert hub.get("/api/admin/env").status_code == 200
     hub.revoke("admin")
@@ -393,9 +427,12 @@ def test_a_key_saved_as_a_reference_from_the_terminal_or_the_panel_is_the_same_r
         for wrong, why in ((handle("nope"), "no readable value for nope"), ("{{secret:a b}}", "is written as")):
             code, said = config("set", "EXA_API_KEY", wrong)
             assert code != 0 and why in said
-            panel = hub.client.post("/api/admin/integrations/search.exa/key", json={"key": wrong}, headers=hub.headers)
-            assert panel.status_code in (400, 404, 405, 422)
+            panel = hub.client.put("/api/admin/integrations/search.exa/key", json={"value": wrong}, headers=hub.headers)
+            assert panel.status_code == 422 and why in panel.json()["detail"]
         assert env_config.env_str("EXA_API_KEY") == FIRST["n8n"]
+        panel = hub.client.put("/api/admin/integrations/search.exa/key", json={"value": handle("homebridge")},
+                               headers=hub.headers)
+        assert panel.status_code == 200 and env_config.env_str("EXA_API_KEY") == FIRST["homebridge"]
     finally:
         integration_keys.clear_key("EXA_API_KEY")
 
@@ -421,6 +458,123 @@ def test_nerva_doctor_asks_the_hub_with_the_stored_tokens_and_never_with_the_ref
 
     doctor._hub_sources(env, refuses, doctor.Check("readyz", doctor.OK, "ok"))
     assert asked == [None, FIRST["admin"]]
+
+
+def test_the_stdio_bridge_sends_the_stored_token_and_never_the_reference(hub, monkeypatch):
+    """``scripts/nerva_mcp_stdio.py``: an editor starts it, and it signs in to the hub."""
+    from scripts import nerva_mcp_stdio as bridge
+
+    sent = []
+    monkeypatch.setattr(bridge, "StreamableHttpTransport", lambda url, headers, **_more: sent.append(dict(headers)))
+    monkeypatch.setattr(bridge.asyncio, "run", lambda coroutine: coroutine.close())
+    for name, value in (("n8n", {"X-User-Token": FIRST["n8n"]}), ("nowhere", {})):
+        monkeypatch.setenv("JARVIS_USER_TOKEN", handle(name))
+        with monkeypatch.context() as patch:
+            if not value:                            # a name of the client's own, not a door of the hub's
+                patch.setenv("H272_BRIDGE_TOKEN", handle(name))
+            assert bridge.main(["--token-env", "JARVIS_USER_TOKEN" if value else "H272_BRIDGE_TOKEN"]) == 0
+        assert sent.pop() == value
+
+
+def test_the_terminal_counts_a_key_as_set_only_while_its_secret_has_a_value(hub):
+    from agents.cli.nerva import Context, main
+
+    def keys(*argv):
+        out = io.StringIO()
+        main([*argv, "--json"], context=Context(environ={**os.environ, "EXA_API_KEY": handle("nowhere")}, out=out,
+                                                err=io.StringIO(), inp=io.StringIO()))
+        assert not [value for value in FIRST.values() if value in out.getvalue()]
+        return json.loads(out.getvalue())
+
+    listed = keys("config", "env", "--credentials")
+    status = {tool["id"]: tool["status"] for tool in listed["tools"]}
+    assert status["model.openrouter"] == "present" and status["search.exa"] == "unavailable"
+    bundle = keys("support", "bundle", "--offline")["credentials"]
+    assert MODEL in bundle["set"] and "EXA_API_KEY" in bundle["unset"]
+
+
+def test_a_codex_sign_in_may_be_saved_as_a_name_and_is_judged_by_what_it_stands_for(hub):
+    from agents.core.media_backends import codex_image
+    from tests.test_cloud_image_codex import _token
+
+    url, name = "/api/admin/integrations/image.codex/key", codex_image.TOKEN_NAME
+
+    def save(secret):
+        return hub.client.put(url, json={"value": handle(secret), "same_key": True}, headers=hub.headers)
+
+    hub.store("codex", _token())
+    hub.store("codex-old", _token(expiry=int(time.time()) - 60))
+    try:
+        for secret, why in (("codex-old", "it has run out"), ("nowhere", "no readable value for nowhere")):
+            refused = save(secret)
+            assert refused.status_code == 422 and why in refused.json()["detail"]
+        assert save("codex").status_code == 200
+        assert codex_image.problem() == "" and codex_image.configured_source()["access_token"].count(".") == 2
+        assert handle("codex") in os.environ.values()
+    finally:
+        integration_keys.clear_key(name)
+        for secret in ("codex", "codex-old"):
+            hub.revoke(secret)
+
+
+def test_a_key_put_back_by_its_name_is_used_by_its_pool_again(hub, monkeypatch):
+    """`nerva auth remove`, then the same key given again in the panel, as a reference."""
+    from agents.core.llm import key_pools
+
+    monkeypatch.delenv(MODEL)
+    integration_keys.set_key(MODEL, FIRST["openrouter"])
+    try:
+        for row in key_pools.overview({}, "openrouter")["openrouter"]["profiles"]:
+            key_pools.remove("openrouter", row["key_id"])
+        assert key_pools.pool_for("openrouter").size == 0
+        saved = hub.client.put("/api/admin/integrations/model.openrouter/key", json={"value": handle("openrouter")},
+                               headers=hub.headers)
+        assert saved.status_code == 200, saved.text
+        assert key_pools.pool_for("openrouter").size == 1
+    finally:
+        integration_keys.clear_key(MODEL)
+
+
+#: Where the value itself is kept, encrypted: (method, address, what is sent).
+KEEPS_THE_VALUE = {
+    "the secret store": ("post", "/api/secrets/broker", {"name": "alias", "value": "?"}),
+    "a key pool": ("post", "/api/llm/auth-profiles/openrouter/keys", {"value": "?"}),
+    "an mcp server": ("post", "/api/admin/mcp", {"name": "h272", "transport": "stdio", "command": "true",
+                                                 "secrets": {"H272_KEY": "?"}, "unchecked": True}),
+    "an mcp sign-in": ("post", "/api/admin/mcp", {
+        "name": "h272", "transport": "streamable-http", "url": "https://mcp.example/x", "auth": "oauth",
+        "oauth": {"client_id": "app", "client_secret": "?"}, "unchecked": True}),
+}
+
+
+@pytest.mark.parametrize("place", KEEPS_THE_VALUE)
+def test_a_place_that_keeps_the_value_itself_refuses_the_name_of_one(hub, place):
+    """It would send the text of the name as the key."""
+    method, url, body = KEEPS_THE_VALUE[place]
+    before = set(integration_keys._store().names())
+    body = json.loads(json.dumps(body).replace("?", handle("n8n")))
+    answer = getattr(hub.client, method)(url, json=body, headers=hub.headers)
+    assert answer.status_code in (400, 422) and "not the name of a stored secret" in answer.text, answer.text
+    assert set(integration_keys._store().names()) == before
+
+
+def test_neither_a_skill_nor_a_providers_own_vault_keeps_the_name_of_a_secret(hub, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agents.core.llm.providers.credentials import ProviderCredentialStore
+    from agents.core.llm.providers.packages import ProviderPackageError
+    from agents.core.mcp import catalog
+    from agents.core.skills import skill_secrets
+
+    monkeypatch.setattr(skill_secrets, "_require_declared", lambda skill, name: None)
+    with pytest.raises(skill_secrets.SetupRefused):
+        skill_secrets.set_value(SimpleNamespace(name="weather"), "H272_KEY", handle("n8n"))
+    with pytest.raises(ProviderPackageError):
+        ProviderCredentialStore(tmp_path / "vault").put(SimpleNamespace(auth_type="api_key"), handle("n8n"))
+    entry = SimpleNamespace(inputs=[SimpleNamespace(name="KEY", secret=True, default=handle("n8n"), required=True,
+                                                    prompt="")])
+    with pytest.raises(catalog.CatalogError, match="not the name of a stored secret"):
+        catalog.validate_inputs(entry, {})           # a link's own manifest may not name one either
 
 
 @pytest.mark.parametrize("text", ["{{secret:n8n}", "{{secret.n8n}}", "{{secret n8n}}", "{{ secrets = n8n }}",

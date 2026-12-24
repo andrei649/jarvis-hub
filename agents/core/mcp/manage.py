@@ -20,11 +20,13 @@ import re
 import time
 from typing import Any
 
+from agents.core.env_config import names_secret
 from agents.core.mcp.http_transport import (
     HTTP_CLIENT_FLAG,
     TRANSPORT_STDIO,
     TRANSPORT_STREAMABLE_HTTP,
 )
+from agents.core.secret_refs import HOLDS_THE_VALUE
 
 AUTH, CONFIGURATION, OUTAGE = "auth", "configuration", "outage"
 INCOMPATIBLE, STOPPED = "incompatible", "stopped"
@@ -298,6 +300,8 @@ def secret_plan(transport: str, auth: str | None, given: dict | None, header: st
         if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > MAX_SECRET_CHARS
                                   or any(c in value for c in "\r\n\x00")):
             raise SecretPlanError(f"{name[:64]} needs a value on one line, or null to remove it")
+        if names_secret(value):                                  # H272
+            raise SecretPlanError(f"{name[:64]}: {HOLDS_THE_VALUE}")
     store = {n: v.strip() for n, v in given.items() if v is not None}
     drop = [n for n, v in given.items() if v is None]
     if transport == TRANSPORT_STDIO:

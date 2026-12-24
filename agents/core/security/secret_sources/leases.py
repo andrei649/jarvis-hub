@@ -145,7 +145,8 @@ def list_of(name: str) -> str:
 
 
 def _read_now() -> set[str]:
-    """Every key some variable of the hub's environment holds now, those of a list each."""
+    """Every key some variable of the hub's environment holds now, those of a list each, and the
+    ones the owner gave a key pool, an MCP server or a credential setting as such."""
     from agents.core.env_config import credential_values
     from agents.core.env_provenance import masked
     from agents.core.llm.auth_rotation import _split_keys
@@ -153,7 +154,26 @@ def _read_now() -> set[str]:
     found = set()
     for name, value in credential_values(masked, min_length=MIN_WITHDRAWN):
         found.update([value.strip()], _split_keys(value) if list_of(name) else ())
-    return found
+    return found | _given_elsewhere()
+
+
+def _given_elsewhere() -> set[str]:
+    from agents.core import settings_db
+    from agents.core.llm import key_pools
+    from agents.core.mcp.catalog import SECRET_PREFIX
+
+    found = set()
+    try:
+        store = key_pools._store()               # the one that stays open
+        for name in store.names():
+            if name.startswith((key_pools.KEY_PREFIX, SECRET_PREFIX)):
+                found.add((store.get(name) or "").strip())
+        for category, key in settings_db._SPEC:
+            if key in settings_db.SECRET_KEYS:
+                found.add(str(settings_db.get_value(category, key, "") or "").strip())
+    except Exception as exc:  # noqa: BLE001 — what cannot be read keeps no old key in use
+        logger.debug("the hub's own keys cannot be read (%s)", type(exc).__name__)
+    return found - {""}
 
 
 def _copies(name: str) -> set[str]:
@@ -181,6 +201,7 @@ class CredentialLeases:
         self._handles: dict[str, tuple[str, ErrorKind | None, float]] = {}
         self._published: dict[str, str | None] = {}
         self._withdrawn: dict[str, str] = {}     # a source's value that ended -> its name
+        self._superseded: dict[str, str] = {}    # the part of it a stored secret's change put there (H272)
         self._set_aside: dict[str, str] = {}     # a copy a binding put out of use -> the bound name
         self._groups: list[tuple[str, ...]] = []
         self._leasable: frozenset[str] = frozenset()
@@ -247,7 +268,7 @@ class CredentialLeases:
     def replaced(self, name: str, old: str | None, new: str | None) -> None:
         """H272 — the variable *name*, which names a stored secret, read *old* and reads *new*:
         a client built with *old* may not send it any more. A list of keys is taken key by key,
-        and a key that a variable still holds, this one or another, stays in use."""
+        and a key that the hub still holds for something else (:func:`_read_now`) stays in use."""
         from agents.core.llm.auth_rotation import _split_keys
 
         several = bool(list_of(name))
@@ -255,9 +276,24 @@ class CredentialLeases:
         kept = _read_now() if before else set()
         for value in before:
             if len(value) >= MIN_WITHDRAWN and value not in kept:
-                self._withdrawn[value] = name
+                self._withdrawn[value] = self._superseded[value] = name
         for value in after:
             self._withdrawn.pop(value, None)
+        while len(self._superseded) > MAX_WITHDRAWN:
+            self._superseded.pop(next(iter(self._superseded)))
+
+    def give_back(self) -> None:
+        """H272 — a key :meth:`replaced` put out of use may be sent again once the owner gives it
+        to another variable, pool, server or setting. A source's own refusal stays."""
+        if not self._superseded:
+            return
+        read, rows = _read_now(), self._rows
+        for value, name in list(self._superseded.items()):
+            if self._withdrawn.get(value) != name or name in rows:
+                self._superseded.pop(value, None)
+            elif value in read:
+                self._superseded.pop(value, None)
+                self._withdrawn.pop(value, None)
 
     def withdrawn(self, text: str) -> str | None:
         """The name of a key in *text* that may not be sent any more (:meth:`ended`), or None."""
@@ -511,6 +547,7 @@ class CredentialLeases:
 
     def forget(self) -> None:
         self._rows, self._published, self._withdrawn, self._bulk_shadowed, self._handles = {}, {}, {}, {}, {}
+        self._superseded = {}
         self._set_aside, self._groups, self._leasable = {}, [], frozenset()
         self.sources, self._stamp, self._due = None, None, 0.0
 

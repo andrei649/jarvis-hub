@@ -60,6 +60,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote, quote_plus
 
+from agents.core.env_config import names_secret
+
 logger = logging.getLogger("jarvis.skills.secrets")
 
 PREFIX = "integration.skill."
@@ -344,6 +346,8 @@ def set_value(skill: Any, name: str, value: str) -> dict:
     _require_declared(skill, name)
     value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
+        raise SetupRefused("invalid_value")
+    if names_secret(value):                 # H272: the skill would get the name, not what it stands for
         raise SetupRefused("invalid_value")
     with _LOCK:
         store = _store()

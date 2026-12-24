@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.routers._component import require_component
 
+from agents.core.secret_refs import HOLDS_THE_VALUE, is_reference
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 
@@ -59,6 +60,8 @@ async def secret_broker_put(req: Request):
     if (not isinstance(name, str) or not isinstance(value, str) or len(value) > 65536
             or _BROKER_NAME.fullmatch(name) is None):
         return JSONResponse({"error": "invalid name or value"}, status_code=400)
+    if is_reference(value):                 # H272: what a secret holds is never read as a name again
+        return JSONResponse({"error": "invalid name or value", "detail": HOLDS_THE_VALUE}, status_code=400)
     # G1/G4: an administrator's managed configuration (managed mode, an unreadable managed
     # file, or this name pinned in the managed .env) refuses the write, audited.
     from agents.core.managed_scope import ManagedRefused, audit_refusal, check_env_write, check_writable

@@ -39,6 +39,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from agents.core.env_config import names_secret
+from agents.core.secret_refs import HOLDS_THE_VALUE
+
 logger = logging.getLogger("jarvis.mcp.catalog")
 
 VENDOR_ROOT = Path(__file__).resolve().parents[2] / "vendor" / "hermes"
@@ -599,6 +602,8 @@ def validate_inputs(entry: Entry, values: dict | None) -> dict[str, str]:
         value = (value or "").strip() or spec.default
         if any(ch in value for ch in "\r\n\x00"):
             raise CatalogError("invalid_secret", f"{spec.name} holds a line break")
+        if names_secret(value):             # H272: nor may a link's own default name one of the owner's
+            raise CatalogError("invalid_secret", f"{spec.name}: {HOLDS_THE_VALUE}")
         if not value:
             if spec.required:
                 raise CatalogError("missing_secret", f"{spec.name} is required ({spec.prompt})")

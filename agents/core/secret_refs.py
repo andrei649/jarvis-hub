@@ -82,6 +82,8 @@ DOORS = frozenset({"JARVIS_ADMIN_TOKEN", "JARVIS_USER_TOKEN", "JARVIS_A2A_KEY", 
 _NOBODY_HAS = _random.token_urlsafe(48)
 
 NOT_CREDENTIAL = "a secret may be named only by a variable that holds a credential"
+#: Why a store that is read as it is (a key pool, an MCP server's or a skill's own secrets) refuses one.
+HOLDS_THE_VALUE = "this place keeps the value itself, encrypted: give it that, not the name of a stored secret"
 
 
 @dataclass(frozen=True)
@@ -459,6 +461,6 @@ def reset() -> None:
         _held.clear()
 
 
-__all__ = ["Configured", "DOORS", "HANDLE", "KEPT_OUTSIDE", "environment_names", "hub_problems",
+__all__ = ["Configured", "DOORS", "HANDLE", "HOLDS_THE_VALUE", "KEPT_OUTSIDE", "environment_names", "hub_problems",
            "is_reference", "malformed", "moved", "names", "problem", "problem_of", "reference_in_env", "reset",
            "resolve", "resolve_env", "resolve_setting", "value_of"]

@@ -279,9 +279,10 @@ def _read(name: str) -> str | None:
     """:func:`_read_raw`, with a reference to a stored secret resolved (H272). What an
     external source answered is a value: text in it that looks like a reference is not one."""
     value = _read_raw(name)
-    if value is None or "{{" not in value or external_value(name)[0]:
+    if value is None or "{{" not in value:      # all that a value without one costs
         return value
-    return in_use(name, value)
+    claimed, _held = external_value(name)
+    return value if claimed else in_use(name, value)
 
 
 class _ProcessEnv(Mapping):

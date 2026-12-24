@@ -5,6 +5,7 @@ from __future__ import annotations
 from agents.core import env_alias, integrations_catalog, managed_scope
 from agents.core import env_provenance as ep
 from agents.core.config_resolve import env_surface
+from agents.core.env_config import in_use
 from agents.core.paths import data_root, profile_error, profile_name, user_home
 
 
@@ -70,7 +71,7 @@ def run(ns, ctx) -> int:
             hit = table.get(canonical)
             pinned = canonical in managed or name in managed
             try:
-                value = ep.hub_value(name, ctx.environ)
+                value = in_use(name, ep.hub_value(name, ctx.environ))    # H272: a name without a value is not a key
                 unknown = False
             except Exception:  # noqa: BLE001 — no error detail can leave this names-only view
                 value = None

@@ -235,11 +235,11 @@ def _credentials(environ: Mapping[str, str] | None = None) -> dict:
     """Which credential variables are set — the variable *names*, never a value or a
     prefix of one. Provider keys come from the provider profiles; the ``*_API_KEYS``
     multi-account pool is listed only for the providers that pool (provider_probe)."""
-    from agents.core.env_config import env_str
+    from agents.core.env_config import env_str, in_use
 
     # The hub's own reader: a key bound to an external secret source counts as set only
     # while the source supplies it (H254).
-    read = env_str if environ is None else (lambda name: str(environ.get(name, "")))
+    read = env_str if environ is None else (lambda name: str(in_use(name, environ.get(name)) or ""))
     try:
         from agents.core.llm.provider_probe import POOLED
         from agents.core.llm.providers import list_profiles

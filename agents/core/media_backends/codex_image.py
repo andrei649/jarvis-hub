@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from agents.core.env_config import env_flag, env_str
+from agents.core.env_config import env_flag, env_str, in_use, names_secret
 
 from .openai_image import IMAGE2_TIERS, SIZES
 
@@ -71,6 +71,12 @@ def problem(token=None):
     """Why the sign-in in effect (or *token*, about to be saved) cannot be used, or ""."""
     if switched_off():
         return "Codex images are switched off on the hub (NERVA_CODEX_IMAGE_OAUTH_ENABLED); change that there first"
+    if names_secret(token):                 # H272: judged by the sign-in it stands for
+        from ..secret_refs import problem as reference_problem
+
+        if why := reference_problem(TOKEN_NAME, token):
+            return why
+        token = in_use(TOKEN_NAME, token)
     source = configured_source() if token is None else {
         "access_token": token, "base_url": env_str("NERVA_CODEX_IMAGE_OAUTH_BASE_URL", None) or BASE_URL}
     if source is None:

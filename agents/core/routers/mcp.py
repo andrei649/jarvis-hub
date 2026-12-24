@@ -37,7 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
+from agents.core.env_config import names_secret
 from agents.core.routers._deps import admin_guard, audit_client, audit_door
+from agents.core.secret_refs import HOLDS_THE_VALUE
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY, claim_failure_row, submit_auth_event
 from agents.core.security.browser_session import AUDIT_REASONS
 from agents.core.web_helpers import SendableJSONResponse as JSONResponse
@@ -524,6 +526,8 @@ def _checked_server(req, held=None):
             headers=held.secret_headers if same_kind else None, oauth=pins)
     except manage.SecretPlanError as exc:
         raise _ConfigRefused("invalid_secret", str(exc)) from None
+    if names_secret(oauth_secret):                               # H272
+        raise _ConfigRefused("invalid_secret", f"client_secret: {HOLDS_THE_VALUE}")
     if secret_headers and manage.sends_in_clear(req.url):
         raise _ConfigRefused("insecure_url", "a key is sent over https only, except to an address on your own network")
     if oauth_secret:

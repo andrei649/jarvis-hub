@@ -171,12 +171,14 @@ def main(argv: list[str] | None = None) -> int:
     # differently, is refused here as everywhere; and the variable --token-env names is
     # read under either spelling (the fold has moved it to its JARVIS_ name).
     from agents.core import env_alias
+    from agents.core.env_config import in_use
 
     disagreeing = env_alias.conflicts()
     if disagreeing:
         logger.error("%s", env_alias.conflict_message(disagreeing))
         return 2
-    token = env_alias.lookup(os.environ, args.token_env) or ""
+    # H272: a token written as {{secret:NAME}} is read from this machine's hub store; never sent as text.
+    token = in_use(args.token_env, env_alias.lookup(os.environ, args.token_env)) or ""
     if not token:
         logger.warning(
             "no token in $%s — the hub accepts unauthenticated MCP only from localhost "

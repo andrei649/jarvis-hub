@@ -50,7 +50,7 @@ from pathlib import Path
 
 import httpx
 
-from agents.core.env_config import env_str
+from agents.core.env_config import env_str, in_use, names_secret
 
 from .auth_rotation import (
     DEFAULT_STRATEGY,
@@ -487,6 +487,10 @@ def add(provider: str, value: str, label: str = "") -> dict:
     value, label = str(value or "").strip(), " ".join(str(label or "").split())
     if not MIN_KEY <= len(value) <= MAX_KEY or any(not 33 <= ord(ch) <= 126 for ch in value):
         raise PoolError("invalid_key", "a key is one word of 8 to 4096 printable characters")
+    if names_secret(value):                 # H272: a pool sends what it holds
+        from agents.core.secret_refs import HOLDS_THE_VALUE
+
+        raise PoolError("invalid_key", f"{HOLDS_THE_VALUE}. {profile.auth_env} or {profile.auth_env}S may name it")
     if len(label) > MAX_LABEL or not label.isprintable() or value in label:
         raise PoolError("invalid_label", f"a label is at most {MAX_LABEL} printable characters and not the key")
     from .hermes_profiles import AdoptedKeyRefused, check_adopted_key
@@ -599,7 +603,10 @@ def readmit(names, value: str) -> None:
     """The owner saved *value* in Integrations under one of *names*: a provider that reads the
     name uses it again even if it was removed from the pool before."""
     names = set(names)
-    digest = _digest(str(value or "").strip())
+    value = in_use(next(iter(names), ""), str(value or "").strip())    # H272: a removal knows the key, not its name
+    if not value:
+        return
+    digest = _digest(value.strip())
     with _LOCK:
         for profile in pooled_profiles():
             if not names & {profile.auth_env, *profile.env_vars}:

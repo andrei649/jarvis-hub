@@ -63,6 +63,7 @@ def references_moved() -> set[str]:
     for name, (old, new) in moved.items():
         leases.LEASES.replaced(name, old, new)
         logger.info("%s reads another stored value, or none, from now on", name)
+    leases.LEASES.give_back()
     # A list of keys (``OPENROUTER_API_KEYS``) concerns whatever is built with the one key.
     UNAPPLIED.mark(set(moved) | {single for name in moved if (single := leases.list_of(name))})
     return set(moved)

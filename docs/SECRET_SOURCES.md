@@ -105,8 +105,12 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
   `nerva config set` or in the HUD, and a setting that holds a credential. Anywhere else a write is refused and a
   line in `.env` reads as unset, because such a value is shown on screens. An MCP server has a form of its own
   on its screen, for the same purpose.
+- The places that keep a value of their own, encrypted, take the value and refuse a name: the secret store itself, a key
+  added to a provider's pool (`nerva auth add`), a secret of an MCP server or a skill, and the key of a provider package
+  or a custom model address.
 - It is read each time it is used. A stored value you change or delete counts from the next request; the model
-  provider and the Telegram bot reconnect within seconds, and a request with the old value is refused meanwhile.
+  provider and the Telegram bot reconnect within seconds, and a request with the old value is refused, unless you gave
+  the same key to something else too (another variable, a key pool, an MCP server, a setting).
   A part that reads its key once, at the start (the end-to-end sync key, for example), takes a new one at the
   next restart.
 - A secret that is missing or does not decrypt, and a name that is misspelled, read as unset. The hub's log names
@@ -122,7 +126,9 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
 - A mapped name comes from its source only, as above. A program Nerva starts finds the text, not the value, in an
   inherited environment; a local MCP server gets the value of a variable you listed in `NERVA_MCP_STDIO_ALLOWED_ENV`.
   A library that reads the environment by itself (`HF_TOKEN`) also finds the text: write that one out. So do the
-  scripts that take a token from your shell (`scripts/hermes_control.py`, `scripts/soak_report.py`): give them the value.
+  scripts that take a token from your shell (`scripts/hermes_control.py`, `scripts/soak_report.py`) and
+  `apps/jarvis-os/server.py` run by itself: give them the value. `nerva`, `nerva doctor` and `scripts/nerva_mcp_stdio.py`
+  read the name from the store of the hub on this machine.
 
 ## Rotation, expiry, revocation
 
