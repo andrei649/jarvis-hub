@@ -391,8 +391,10 @@ class HybridRouter(LLMRouter):
         (deliberate intent — honored even if the listing hasn't refreshed), or
         (2) the live backend's served-model listing contains the deep model.
         """
-        if model_config.deep_model_override_configured():
-            return True
+        return model_config.deep_model_override_configured() or self._deep_model_listed()
+
+    def _deep_model_listed(self) -> bool:
+        """Whether the live backend's listing has the deep model, by the loose name match."""
         served = getattr(self, "_served_models", None) or set()
         deep = self._configured_deep_model().lower()
         return any(deep in m.lower() or m.lower() in deep for m in served)

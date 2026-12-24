@@ -183,6 +183,43 @@ def test_a_model_put_in_use_since_the_last_check_is_not_reported_missing(monkeyp
     assert _only(monkeypatch, "ultron", router)["state"] == "ready"
 
 
+def test_a_model_added_or_removed_outside_the_hub_counts_from_the_next_check(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from agents.core.llm import hybrid_router
+
+    monkeypatch.setattr(hybrid_router, "_registry_policies", dict)
+    listed: list[str] = []
+
+    async def answer(_client, url, **_kw):
+        if not str(url).endswith("/v1/models"):
+            raise httpx.ConnectError("nothing there")
+        return httpx.Response(200, json={"data": [{"id": name} for name in listed]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", answer)
+    router = hybrid_router.HybridRouter()
+    asyncio.run(router.detect())
+    seen = lambda: _only(monkeypatch, "ultron", router)  # noqa: E731
+    assert seen()["reason"] == "model_missing"
+    listed.append(router._local_model)           # downloaded in the server's own window
+    assert asyncio.run(router.refresh_availability()) is False
+    assert seen()["state"] == "ready"
+    router.set_active_model(router._local_model)
+    listed[:] = ["another"]
+    asyncio.run(router.refresh_availability())
+    assert seen()["reason"] == "model_missing"
+
+
+def test_a_pinned_deep_model_the_server_does_not_list_is_missing(monkeypatch):
+    monkeypatch.setenv("JARVIS_DEEP_MODEL", "big")
+    got = _only(monkeypatch, "frigga", _router(local=("m", "m"), _deep_model="big"))
+    assert (got["state"], got["reason"]) == ("engine_missing", "model_missing")
+    assert "big" in got["detail"]
+    assert _only(monkeypatch, "frigga", _router(local=("m", "m", "big-7b"), _deep_model="big"))["state"] == "ready"
+
+
 def test_every_remedy_page_is_one_the_desktop_has():
     from agents.core.agent_readiness import PAGES
 
@@ -242,6 +279,14 @@ def test_a_failed_last_turn_is_shown_until_the_next_good_one(monkeypatch, tmp_pa
     assert seen()["reason"] == "server_unreachable"
     router._probed_at += 60
     assert seen()["state"] == "ready"
+    # So does the reply an agent gives when no local server was there at all.
+    from agents.core.llm.base import LOCAL_SELECTION_UNAVAILABLE_REPLY
+
+    for reply in (LOCAL_SELECTION_UNAVAILABLE_REPLY, "[Ultron no LLM backend]"):
+        history.record("ultron", "q", reply, ok=False, ts=router._probed_at + 1)
+        assert (seen()["reason"], seen()["fix"]["path"]) == ("server_unreachable", "/v2/console/integrations")
+        router._probed_at += 60
+        assert seen()["state"] == "ready"
 
 
 def test_reading_the_roster_asks_no_server_and_logs_no_routing_warning(monkeypatch, caplog):

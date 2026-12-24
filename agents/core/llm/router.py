@@ -117,7 +117,8 @@ class LLMRouter:
         11:38, with Howard still falling back for the remaining two hours because
         nothing ever looked again.
 
-        Cheap on the common path: two GETs on a 3s budget and nothing else. A
+        Cheap on the common path: two GETs on a 3s budget, and one that reads the
+        server's model list again (a model can come or go while it stays up). A
         full `detect()` (which tears down and rebuilds the backend's connection
         pool, so it is not free and is best not run against a live request) only
         happens when a backend actually appeared or disappeared.
@@ -131,6 +132,14 @@ class LLMRouter:
         ol_up = await self._check(f"{ol_url}/api/tags")
 
         if not self._availability_changed(lm_up, ol_up):
+            # The model in use stays the one in use; a read that fails leaves the last list.
+            before, put_in_use = self._served_models, self._activated_model
+            if self._backend_name == "lm-studio":
+                await self._fetch_loaded_model(f"{lm_url}/v1/models", "lmstudio")
+            elif self._backend_name == "ollama":
+                await self._fetch_loaded_model(f"{ol_url}/api/tags", "ollama")
+            if self._served_models is not before and self._activated_model == put_in_use:
+                self._activated_model = None        # the new list is the newer evidence
             return False
 
         logger.info(

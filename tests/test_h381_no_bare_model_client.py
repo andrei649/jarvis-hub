@@ -193,7 +193,8 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url (default "
         "localhost) + /v1/models or /api/tags: header-less GETs, no prompt",
     ("agents/core/llm/router.py", "LLMRouter.refresh_availability"):
-        "hands _check the router's own lm_studio_url/ollama_url + /v1/models or /api/tags",
+        "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url + /v1/models or "
+        "/api/tags; no prompt",
     ("agents/core/llm/router.py", "LLMRouter.refresh_active_model"):
         "hands _fetch_loaded_model the router's own lm_studio_url/ollama_url + /v1/models or "
         "/api/tags to adopt the loaded model id; no prompt",

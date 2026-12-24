@@ -625,7 +625,8 @@ def test_a_turn_the_model_server_drops_shows_on_that_agents_card_with_the_page_t
     router = hub.llm_router
     router._backend, router._backend_name = LMStudioBackend(base_url="http://127.0.0.1:9"), "lm-studio"
     router._local_available, router._local_model = True, "m"
-    router._served_models, router._served_models_known = {"m"}, True
+    # The deep model too: the layered .env pins one, and frigga answers with it.
+    router._served_models, router._served_models_known = {"m", router._configured_deep_model()}, True
     router._mark_probed()
     assert _listed(http)["ultron"]["readiness"]["state"] == "ready"
 

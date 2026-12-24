@@ -108,8 +108,9 @@ def _local_model(router: Any, backend: Any, model: str) -> dict[str, Any]:
         known, served = router._served_models_known, router._served_models
         has = (model in served or model == router._activated_model
                or (name == "Ollama" and tagged(model) in {tagged(item) for item in served})
-               # The router took the deep model on its own evidence, looser than an equal name.
-               or (model == router._configured_deep_model() and router._deep_model_available()))
+               # The router matches the deep model looser than by an equal name. One the owner
+               # pinned is routed to unlisted as well, so only the list counts here.
+               or (model == router._configured_deep_model() and router._deep_model_listed()))
     if not model:
         return _is(ENGINE, "model_missing", f"{name} has no model in use.", "model-setup")
     if not known:
@@ -283,11 +284,16 @@ def _failure_marker(reply: str, agent_id: str) -> bool:
 
 def _failure(reply: str, agent_id: str) -> tuple[str, str, str]:
     """``(code, sentence, page)`` for the hub's own failure reply; its text is not repeated."""
-    from agents.core.llm.base import NOTHING_SENT_PREFIX, is_backend_failure_reply
+    from agents.core.llm.base import (
+        LOCAL_SELECTION_UNAVAILABLE_REPLY,
+        NOTHING_SENT_PREFIX,
+        is_backend_failure_reply,
+    )
 
     if reply.startswith(f"[{agent_id} timeout"):
         return "timed_out", "Its last turn ran out of time.", "lm-studio"
-    if reply.startswith("⚠️ I can't reach the local "):
+    if (reply.startswith(("⚠️ I can't reach the local ", LOCAL_SELECTION_UNAVAILABLE_REPLY))
+            or reply.endswith(" no LLM backend]")):
         return "server_unreachable", "Its last turn could not reach the local model server.", "integrations"
     if reply.startswith(NOTHING_SENT_PREFIX):
         return "nothing_sent", "Its last turn was refused before a model was asked.", "llm-routing"
