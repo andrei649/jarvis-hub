@@ -717,7 +717,7 @@ Every cell is what the surface **must** show. Anything else in that condition is
 | Plugin disabled by admin toggle | gatherer logs `E_PLUGIN_BLOCKED`, no data | same | plugin row `enabled:false` in `/plugins` | — | no `plugin_data` | — | agent says it cannot read that source |
 | Orchestrator not initialised (boot race) | `{"reply":"Jarvis not initialized."}` | `503 {"error":"not initialized"}` | the running head says `Offline` or `Unknown` — graded in SHL-236 | `503 {"error":"not initialized"}` | synthetic `standby` payload | — | — |
 | Empty DB / fresh install | works | works | empty conversation pane, no invented history | `{"session":…,"turns":[]}` | `standby` | `[]` | every agent: honest "nothing recorded yet" |
-| Reply truncated before an answer | `My reply was cut short before I finished, sir — the model ran out of context while thinking. Try again, simplify the request, or load a larger-context model in LM Studio.` | same, emitted through `on_token` | that text in the bubble | that text stored | normal | `ok:true` (a known imprecision) | — |
+| The model ends without an answer | `I finished that turn without an answer to send. Send the message again, or check /status if this keeps happening.` | same, emitted through `on_token` | that text in the bubble | that text stored | normal | `ok:false` | — |
 | Client disconnects mid-stream | n/a | runner cancelled and awaited; no partial persisted | partial text retained, no error notice | user turn only | — | — | — |
 | Kill-switch engaged | chat itself is **not** halted by the kill-switch — confirm and record whether that is intended (see §05) | | | | | | |
 

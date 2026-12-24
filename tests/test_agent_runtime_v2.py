@@ -1814,11 +1814,7 @@ async def test_streamed_orchestrator_replaces_blank_tool_answer_once_and_awaits_
         "question", channel="web", on_token=on_token, session_id="blank-seam-session"
     )
 
-    fallback = (
-        "My reply was cut short before I finished, sir — the model ran out of context "
-        "while thinking. Try again, simplify the request, or load a larger-context model "
-        "in LM Studio."
-    )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY as fallback
     assert answer == fallback
     assert on_token.values == [fallback]
     assert len(completion_calls) == 1
@@ -1838,11 +1834,7 @@ async def test_streamed_orchestrator_preserves_falsey_callback_for_blank_legacy_
         "question", channel="web", on_token=on_token, session_id="legacy-blank-session"
     )
 
-    fallback = (
-        "My reply was cut short before I finished, sir — the model ran out of context "
-        "while thinking. Try again, simplify the request, or load a larger-context model "
-        "in LM Studio."
-    )
+    from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY as fallback
     assert answer == fallback
     assert backend.generate_calls == 1
     assert backend.stream_calls == 0

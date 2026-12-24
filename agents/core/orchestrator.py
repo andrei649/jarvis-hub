@@ -158,6 +158,7 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
     reply, the no-model line, or a turn that was refused. A failed model call is answered
     as one of these, never raised, so a caller that must know whether the turn ran asks
     here (H659: a webhook delivery gives its idempotency key back)."""
+    from .channels.outbound_safety import EMPTY_TURN_REPLY
     from .session_continuation import CONTINUATION_REFUSED_REPLY
     from .llm.base import is_backend_failure_reply
 
@@ -165,10 +166,21 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
         (isinstance(response, str) and response.startswith("[data handling error:"))
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
-        or response in (NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
+        or response in (EMPTY_TURN_REPLY, NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
                         turn_runtime.TURN_STALLED_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
                         CHAT_AGENT_UNAVAILABLE_REPLY, skill_bundles.SkillUnavailable.reply())
     )
+
+
+def _unanswered(agent_id: str | None) -> str:
+    """The reply of a turn whose model ended without an answer (H277): said in words and counted
+    as failed, so it is never a blank bubble, a success, or an answer to learn from."""
+    from .channels.outbound_safety import EMPTY_TURN_REPLY
+
+    record_runtime_stop("generation_failed")
+    record_agent_observation(agent_id or "jarvis", "failed")
+    session_runtime.note_no_answer()
+    return EMPTY_TURN_REPLY
 
 
 def _log_task_result(task: "asyncio.Task") -> None:
@@ -4578,6 +4590,8 @@ class Orchestrator:
                 for k, v in (responses or {}).items()
             }
             synthesized = list(responses.values())[0] if responses else ""
+            if not (synthesized or "").strip():
+                synthesized = _unanswered(agent_override)
             t_synthesize = int((time.perf_counter() - t_s0) * 1000)
             await self._complete_llm_turn(
                 text=text,
@@ -4670,6 +4684,8 @@ class Orchestrator:
             k: (strip_egress_memory_fences(v) if isinstance(v, str) else v)
             for k, v in (responses or {}).items()
         }
+        if not (synthesized or "").strip():
+            synthesized = _unanswered(responder_id)
 
         # H332: in a thread, because a learned skill is scored before it is written.
         skill_name = await asyncio.to_thread(self._detect_skill_learning, responses, synthesized, intent)
@@ -5163,9 +5179,7 @@ class Orchestrator:
         # as a blank bubble. The backend already refuses to leak raw reasoning,
         # so an empty string here means "no answer was produced".
         if not (synthesized or "").strip():
-            record_agent_observation(agent_id or "jarvis", "failed")
-            session_runtime.note_no_answer()
-            synthesized = "My reply was cut short before I finished, sir — the model ran out of context while thinking. Try again, simplify the request, or load a larger-context model in LM Studio."
+            synthesized = _unanswered(agent_id)
             if on_token:
                 emitted = on_token(synthesized)
                 if inspect.isawaitable(emitted):
