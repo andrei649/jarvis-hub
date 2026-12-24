@@ -151,6 +151,8 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
         return CommandOutcome(name, "failed", "Invalid governed terminal response.", own_words=True)
     if result.get("reason") == "approval_required" and type(result.get("task_id")) is int:
         return CommandOutcome(name, "queued", f"Quick command queued for approval: {result['task_id']}.")
+    if result.get("reason") == "hardline_denied" and isinstance(result.get("detail"), str):
+        return CommandOutcome(name, "refused", result["detail"], own_words=True)
     if result.get("ok") is not True:
         return CommandOutcome(name, "refused", "Governed quick-command request refused; check the hub log.")
     value = result.get("result")

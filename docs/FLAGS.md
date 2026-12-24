@@ -315,7 +315,7 @@ terminal card names what the command would do before you decide, in every spelli
 `High risk: recursive delete. Cannot be undone.` for `rm -rf ~/projects`. The levels are
 `high`, `caution` and none. *No known risky pattern* means only that, not that the command is
 safe. A program name the hub cannot read, unbalanced quotes and a script file are named as
-such. The same words are on the Docket, the Decision Inbox, Telegram, an ACP editor's card and
+such. The same findings are on the Docket, the Decision Inbox, Telegram, an ACP editor's card and
 `nerva approvals list`; the catalogue is `agents/core/autonomy/terminal_risk.py`.
 
 To ask what the floor does to a command without running it:

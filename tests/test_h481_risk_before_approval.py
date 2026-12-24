@@ -121,6 +121,18 @@ async def test_a_catastrophic_command_never_becomes_a_card_in_any_spelling(owner
     assert sandbox.commands == []
 
 
+async def test_a_catastrophic_quick_command_says_why_it_was_refused(owner, monkeypatch):
+    from agents.core import settings_db
+    from agents.core.commands import Principal, build_default_registry
+
+    queue, orch, _sandbox, _http = owner
+    monkeypatch.setattr(settings_db, "get_value", lambda category, key, default=None: (
+        {"wipe": {"type": "exec", "command": "timeout 5 mkfs.ext4 /dev/sda"}} if key == "quick_commands" else default))
+    outcome = await build_default_registry().dispatch("/wipe", orch=orch, principal=Principal(channel="web", admin=True))
+    assert outcome.status == "refused" and "never runs this command (mkfs)" in outcome.reply
+    assert queue.list() == []
+
+
 @pytest.mark.parametrize(("command", "rule"), CATASTROPHES)
 def test_the_floor_reads_what_a_shell_reads(command, rule):
     assert hardline_match(command) == rule
