@@ -240,6 +240,8 @@ class CommandContext:
     # Original command text, before argument normalization; /diff checks its
     # raw control characters before the shell-style path tokenizer runs.
     raw_text: str = ""
+    # The agent this message is addressed to ("" when the hub chooses): /commands lists its skills.
+    agent: str = ""
 
 
 Handler = Callable[[CommandContext], "str | Awaitable[str]"]
@@ -442,7 +444,7 @@ class CommandRegistry:
             name, args = sub.group(1).lower(), (sub.group(2) or "").strip()
         return ALIASES.get(name, name), args
 
-    async def dispatch(self, text: str, *, orch: Any, principal: Principal,
+    async def dispatch(self, text: str, *, orch: Any, principal: Principal, agent: str = "",
                        _quick_seen: frozenset[str] = frozenset()) -> CommandOutcome | None:
         """Answer a slash command, or return None when *text* is not one."""
         parsed = self.parse(text)
@@ -457,7 +459,7 @@ class CommandRegistry:
             from .quick_commands import dispatch_quick
 
             # A quick command is judged by the access gate inside dispatch_quick, first.
-            quick = await dispatch_quick(self, name, args, text=text,
+            quick = await dispatch_quick(self, name, args, text=text, agent=agent,
                                          orch=orch, principal=principal, seen=_quick_seen)
             if quick is not None:
                 return self._observed(quick)
@@ -508,8 +510,8 @@ class CommandRegistry:
             quoted: list[bool] = []
             watch = _OUTSIDE_WORDS.set(quoted)
             try:
-                result = command.handler(CommandContext(orch=orch, principal=principal, name=name,
-                                                        args=args, source=source, raw_text=text))
+                result = command.handler(CommandContext(orch=orch, principal=principal, name=name, args=args,
+                                                        source=source, raw_text=text, agent=agent))
                 if inspect.isawaitable(result):
                     result = await result
             finally:

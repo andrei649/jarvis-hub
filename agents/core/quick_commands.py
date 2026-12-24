@@ -107,7 +107,7 @@ def alias_target(name: str) -> str | None:
     return None
 
 
-async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
+async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, agent=""):
     from .commands import CommandOutcome
     from .slash_access import refusal
 
@@ -132,7 +132,8 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
         expanded = f"{target if target.startswith('/') else '/' + target} {args}".strip()
         if len(expanded) > _MAX_TEXT:
             return CommandOutcome(name, "refused", "Quick-command alias is too long; nothing changed.")
-        return await registry.dispatch(expanded, orch=orch, principal=principal, _quick_seen=seen | {name})
+        return await registry.dispatch(expanded, orch=orch, principal=principal, agent=agent,
+                                       _quick_seen=seen | {name})
 
     server = getattr(orch, "tool_rpc", None)
     if not callable(getattr(server, "handle", None)):

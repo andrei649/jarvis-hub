@@ -2989,8 +2989,10 @@ class Orchestrator:
             logger.debug("command access probe unavailable; the turn decides", exc_info=True)
             return False
 
-    async def _dispatch_command(self, text: str):
+    async def _dispatch_command(self, text: str, agent_override: str | None = None):
         """Answer a slash command from the registry, or None when *text* is not one."""
+        from .chat_cloud_history import selected_agent
+
         registry = getattr(self, "commands", None)
         # A restart request must never become a model prompt if the command
         # registry disappears or breaks after ingress canonicalization.
@@ -2999,7 +3001,8 @@ class Orchestrator:
         if registry is None:
             return unavailable
         try:
-            outcome = await registry.dispatch(text, orch=self, principal=current_principal())
+            outcome = await registry.dispatch(text, orch=self, principal=current_principal(),
+                                              agent=agent_override or selected_agent() or "")
             return unavailable if outcome is None else outcome
         except Exception:
             logger.warning("slash command dispatch failed closed", exc_info=True)
@@ -4272,7 +4275,7 @@ class Orchestrator:
         if outcome is None and not bundle_loaded:
             outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
         if outcome is None and not bundle_loaded:
-            outcome = await self._dispatch_command(text)
+            outcome = await self._dispatch_command(text, agent_override)
         if outcome is not None and getattr(outcome, "status", None) == "continue":
             # H668: a command that hands the model a prompt as an ordinary turn (/plan).
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
@@ -4660,7 +4663,7 @@ class Orchestrator:
         if outcome is None and not bundle_loaded:
             outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
         if outcome is None and not bundle_loaded:
-            outcome = await self._dispatch_command(text)
+            outcome = await self._dispatch_command(text, agent_override)
         if outcome is not None and getattr(outcome, "status", None) == "continue":
             # H668: a command that hands the model a prompt as an ordinary turn (/plan).
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True

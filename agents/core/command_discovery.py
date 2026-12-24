@@ -58,7 +58,7 @@ def reply(ctx) -> str:
                     collisions += 1
                     continue
                 try:
-                    if loader.catalog_gate(skill):
+                    if loader.catalog_gate(skill, ctx.agent or None):
                         continue
                     inv = slash_load.resolve('/' + label, loader, taken=taken)
                     if inv is None or inv.ambiguous or inv.skill_name != skill.name:
