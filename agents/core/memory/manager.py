@@ -248,12 +248,16 @@ class MemoryManager:
         from .providers import address, collection, refusal
         from .qdrant_store import QdrantVectorStore
 
-        service = QdrantVectorStore(address("qdrant"), collection(), vector_size())
-        refused = refusal("qdrant", self._chosen_by in ("VECTOR_BACKEND", "code"))
+        in_the_environment = self._chosen_by in ("VECTOR_BACKEND", "code")
+
+        def refused() -> str | None:
+            return refusal("qdrant", in_the_environment)
+
+        service = QdrantVectorStore(address("qdrant"), collection(), vector_size(), refused)
         try:
             return Beside(service, self._init_sqlite("qdrant"), self._places, refused=refused)
         except Exception:
-            if refused:
+            if refused():
                 raise
             logger.error("Nothing is kept here while Qdrant is off: the embedding model is not set up as "
                          "EMBED_BACKEND says, or the file beside it could not be opened")
@@ -1215,6 +1219,15 @@ class MemoryManager:
             def copy() -> tuple[VectorStore, dict]:
                 new = self._open_kept(to)
                 rows = list(old.every()) if was not in (None, "off") else []
+                had = {row["id"] for row in new.service.every()} if to == "qdrant" else set()
+                try:
+                    return new, carry(new, rows)
+                except BaseException:
+                    if to == "qdrant":
+                        new.take_back([row["id"] for row in rows], had)
+                    raise
+
+            def carry(new: VectorStore, rows: list[dict]) -> dict:
                 if was == "memory":                # its vectors may come from the stand-in for a model
                     rows = [{**row, "vector": self._own_vector(row["metadata"].get("text"))} for row in rows]
                 for row in rows:
@@ -1223,14 +1236,15 @@ class MemoryManager:
                 lost = [row for row in rows if (row["vector"] or to == "sqlite")
                         and kept.get(row["id"], {}).get("metadata") != row["metadata"]]
                 if lost:
-                    if to == "qdrant":
-                        new.local.clear()          # they were to wait there; they stay where they are
                     raise RuntimeError(f"{len(lost)} of {len(rows)} texts did not arrive")
-                found = same_answers(old, new, rows) if was in KEPT else {"asked": 0, "same": 0}
+                # A service the owner no longer agrees to is read, never asked a question.
+                found = same_answers(old, new, rows) if was in KEPT and not getattr(old, "refused", None) \
+                    else {"asked": 0, "same": 0}
                 if found["same"] != found["asked"]:
                     raise RuntimeError(f"it answers differently: {found['same']} of {found['asked']} searches gave the same")
-                put_category("memory", {"vector_backend": to})
-                return new, {"copied": len(rows), "without_vector": sum(not row["vector"] for row in rows), **found}
+                # Leaving a service takes back the yes to its address (H600).
+                put_category("memory", {"vector_backend": to, **({"provider_consent": ""} if was == "qdrant" else {})})
+                return {"copied": len(rows), "without_vector": sum(not row["vector"] for row in rows), **found}
 
             try:
                 new, result = await asyncio.to_thread(copy)

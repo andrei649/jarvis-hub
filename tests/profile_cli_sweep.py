@@ -203,6 +203,8 @@ r config effective
 r config effective --json
 w memory provider sqlite --force
 ! memory provider qdrant --allow nas:1
+w config set memory.provider_consent nas:1
+w memory provider --revoke
 h approvals accept 1 --payload {}
 h approvals reject 1 --payload {}
 h approvals defer 1 --payload {}

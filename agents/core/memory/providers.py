@@ -12,6 +12,9 @@ file on this computer next to it. While the service does not answer, or while th
 agreed to its address, a new text is kept in that file and found there; nothing is lost and nothing
 is sent. When the service answers again it gets what waited. A deletion it could not do is written
 down (:class:`Places`) and done before anything else, and until then nobody is told it is gone.
+
+The owner can take the yes back at any time, and the running hub obeys at its next request: no text
+and no question goes there. What is there already can still be deleted, exported and brought back.
 """
 
 from __future__ import annotations
@@ -105,6 +108,27 @@ def refusal(name: str, chosen_in_the_environment: bool = False) -> str | None:
             f"it is kept in a file on this computer. To agree: nerva memory provider qdrant --allow {host}")
 
 
+def withdraw() -> tuple[str, bool]:
+    """Take the yes back: the address it was for (``""`` when there was none), and whether the hub's own
+    environment, which only the owner can edit, still agrees to a service on another computer."""
+    from ..settings_db import get_value, put_category
+    from .provider_check import next_start
+
+    was = str(get_value(*CONSENT, "") or "").strip()
+    put_category(CONSENT[0], {CONSENT[1]: ""})
+    store, source = next_start()
+    return was, source == "VECTOR_BACKEND" and PROVIDERS.get(store, PROVIDERS["memory"]).service \
+        and leaves_this_computer(address(store))
+
+
+def agreement(name: str, chosen_in_the_environment: bool) -> str:
+    """Which yes lets texts go to the service *name* on another computer: ``setting`` (it can be taken
+    back), ``environment``, or ``""`` for none."""
+    if refusal(name) is None:
+        return "setting"
+    return "environment" if chosen_in_the_environment else ""
+
+
 class DeletedLater(RuntimeError):
     """The service could not delete it now. It is out of every search, and deleted when it answers."""
 
@@ -139,14 +163,16 @@ class Places(JsonStore):
                 self._places[key] = {"provider": provider, "url": url, "collection": name, "since": time.time(), "owes": []}
                 self._save()
 
-    def owe(self, key: str, what: dict) -> None:
-        """Write down one deletion: ``{"all": true}``, ``{"id": …}`` or ``{"where": [key, value]}``."""
+    def owe(self, key: str, *deletions: dict) -> None:
+        """Write down deletions: ``{"all": true}``, ``{"id": …}`` or ``{"where": [key, value]}``."""
         with self._lock:
             row = self._places.get(key)
-            if row is None or what in row["owes"] or EVERYTHING in row["owes"]:
+            if row is None or EVERYTHING in row["owes"]:
                 return
-            row["owes"] = [what] if what == EVERYTHING else [*row["owes"], what]
-            self._save()
+            new = [what for what in deletions if what not in row["owes"]]
+            if new:
+                row["owes"] = [EVERYTHING] if EVERYTHING in new else [*row["owes"], *new]
+                self._save()
 
     def paid(self, key: str, what: dict) -> None:
         with self._lock:
@@ -181,11 +207,12 @@ def pay(store: VectorStore, owes: list[dict], done: Callable[[dict], None]) -> N
 class Beside(VectorStore):
     """A service with a file on this computer beside it (see the module)."""
 
-    def __init__(self, service: VectorStore, local: Any, places: Places, *, refused: str | None = None):
+    def __init__(self, service: VectorStore, local: Any, places: Places, *,
+                 refused: Callable[[], str | None] = lambda: None):
         self.service, self.local, self.places = service, local, places
         self.dimension = service.dimension
         self.url, self.collection = service.url, service.collection       # what a reviewer is told
-        self.refused = refused
+        self._refused = refused                   # asked before each use: the owner can take the yes back
         self.key = Places.key(self.url, self.collection)
         self._down: str | None = None
         self._ask_again = 0.0                     # a service that is off is not asked at every turn
@@ -195,23 +222,40 @@ class Beside(VectorStore):
 
     # ── what the owner is told ──
     @property
+    def refused(self) -> str | None:
+        """Why nothing may be sent to the service now, or None."""
+        return self._refused()
+
+    @property
     def problem(self) -> str | None:
         """Why the service is not used now, for the memory page."""
-        if self.refused:
-            return self.refused
+        refused = self.refused
+        if refused and self.key not in self.places.rows():
+            return refused
         kept = len(self.local)
         waits = f" {kept} of your texts wait here for it." if kept else ""
         owes = len(self.places.owed(self.key))
         waits += f" It still owes {owes} deletion{'s' if owes != 1 else ''}, done first when it answers." if owes else ""
+        if refused:
+            return (f"{refused}. What was sent there before is still there and is not searched. To bring it back and "
+                    f"erase it there: nerva memory move sqlite.{waits}")
         if self._down:
             return f"{self._down} Until it answers, search memory is kept in a file on this computer.{waits}"
         return getattr(self.service, "problem", None) or self._older
 
     # ── the service, or the file while it cannot be used ──
     def _ready(self, *, now: bool = False) -> bool:
+        """Whether texts and questions may go to the service now, and it answers."""
+        if self.refused:
+            if self.places.owed(self.key):         # a deletion needs no yes
+                self._answers(now=now)
+            return False
+        return self._answers(now=now)
+
+    def _answers(self, *, now: bool = False) -> bool:
         """Whether the service answers. One that did not is left alone for half a minute, unless it
         is asked for *now*."""
-        if self.refused or (not now and time.monotonic() < self._ask_again):
+        if not now and time.monotonic() < self._ask_again:
             return False
         self._down = self.service.trouble()
         self._ask_again = time.monotonic() + RETRY_S if self._down else 0.0
@@ -219,14 +263,25 @@ class Beside(VectorStore):
             self._catch_up()
         return not self._down
 
+    def _holds(self) -> bool:
+        """Whether the service may hold texts of this profile. A version before :class:`Places` wrote
+        nothing down, so one that was not seen since the start is looked at; while it does not answer
+        it counts as holding some. One the owner never agreed to is not asked."""
+        if self.key not in self.places.rows() and not self._looked and not self._ready(now=True) and not self.refused:
+            self.places.note("qdrant", self.url, self.collection)
+        return self.key in self.places.rows()
+
     def _catch_up(self) -> None:
         """Let the service delete what it still owes, then give it what waited here. What it refuses
         stays owed, or stays here."""
         if not self._looked:
             self._looked, self._older = True, self._left_in_the_shared_one()
+            count = getattr(self.service, "texts_in", None)
+            if callable(count) and count(self.collection):
+                self.places.note("qdrant", self.url, self.collection)
         try:
             pay(self.service, self.places.owed(self.key), lambda what: self.places.paid(self.key, what))
-            for row in list(self.local.every()) if self._waits else ():
+            for row in list(self.local.every()) if self._waits and not self.refused else ():
                 if row["vector"]:
                     self._send(row["id"], row["vector"], row["metadata"])
                     self.local.remove(row["id"])
@@ -296,29 +351,29 @@ class Beside(VectorStore):
 
     def is_current(self, record_id: str, revision: str) -> bool:
         return self.local.is_current(record_id, revision) or (
-            self.local.get(record_id) is None and self.service.is_current(record_id, revision))
+            self.local.get(record_id) is None and self._holds() and self.service.is_current(record_id, revision))
 
     def change_if_current(self, record_id: str, revision: str, *, text: str | None = None,
                           vector: list[float] | None = None) -> bool:
         if self.local.get(record_id) is not None:
             return self.local.change_if_current(record_id, revision, text=text, vector=vector)
-        if self.refused:
-            raise RuntimeError(self.refused)
         if text is None:
-            if not self.service.is_current(record_id, revision):
+            if not self._holds() or not self.service.is_current(record_id, revision):
                 return False
             self.remove_verified(record_id)
             return True
+        if refused := self.refused:
+            raise RuntimeError(refused)
         return self.service.change_if_current(record_id, revision, text=text, vector=vector)
 
-    # ── deletions reach both, now or as soon as the service answers ──
+    # ── deletions reach both, now or as soon as the service answers, with the owner's yes or without ──
     def _delete(self, what: dict, do: Callable[[Any], Any]) -> Any:
         done = do(self.local)
-        if self.key not in self.places.rows():        # nothing of ours was ever sent there
+        if not self._holds():
             return done
         try:
-            if not self._ready(now=True):
-                raise RuntimeError(self._down or self.refused or "it does not answer")
+            if not self._answers(now=True):
+                raise RuntimeError(self._down or "it does not answer")
             there = do(self.service)
         except Exception as exc:
             self.places.owe(self.key, what)
@@ -340,16 +395,29 @@ class Beside(VectorStore):
         self.places.owe(self.key, EVERYTHING)         # the service is empty: it is no longer one of the places
         self.places.paid(self.key, EVERYTHING)
 
+    def take_back(self, ids: list[str], had: set[str]) -> None:
+        """A move here failed: the texts it sent are deleted again, but not one the service *had*.
+        What it does not delete now is owed."""
+        for record_id in ids:
+            self.local.remove(record_id)
+        sent = [record_id for record_id in ids if record_id not in had]
+        for at, record_id in enumerate(sent):
+            try:
+                self.service.remove_verified(record_id)
+            except Exception as exc:
+                logger.warning("search memory: a move that failed is not taken back yet (%s)", type(exc).__name__)
+                self.places.owe(self.key, *({"id": left} for left in sent[at:]))
+                return
+
     def records_where(self, key: str, value: Any) -> list[dict] | None:
-        there = self.service.records_where(key, value) if self._ready() else (
-            [] if self.key not in self.places.rows() else None)
+        there = [] if not self._holds() else self.service.records_where(key, value) if self._answers() else None
         return None if there is None else self.local.records_where(key, value) + there
 
     def every(self) -> Iterator[dict]:
         yield from self.local.every()
-        if self.key in self.places.rows():
-            if not self._ready(now=True):
-                raise RuntimeError(self.problem or "Qdrant does not answer")
+        if self._holds():
+            if not self._answers(now=True):
+                raise RuntimeError(self._down or "Qdrant does not answer")
             yield from self.service.every()
 
     def __len__(self) -> int:
@@ -413,7 +481,7 @@ def settle_left(current: VectorStore | None, places: Places, what: dict | None =
     return failed
 
 
-def listed(used: str | None, places: Places) -> list[dict]:
+def listed(used: str | None, places: Places, *, chosen_in_the_environment: bool = False) -> list[dict]:
     """The providers as the owner chooses among them."""
     held = places.rows()
     rows = []
@@ -422,6 +490,8 @@ def listed(used: str | None, places: Places) -> list[dict]:
         rows.append({"name": p.name, "place": p.place, "kept_after_restart": p.keeps, "service": p.service,
                      "needs": list(p.needs), "in_use": p.name == used,
                      **({"address": host_of(url), "other_computer": leaves_this_computer(url),
+                         "agreed": agreement(p.name, p.name == used and chosen_in_the_environment)
+                         if leaves_this_computer(url) else "",
                          "holds": [{"address": key, "deletions_owed": len(row["owes"])} for key, row in held.items()
                                    if row["provider"] == p.name]} if url else {})})
     return rows
@@ -443,5 +513,6 @@ def same_answers(old: VectorStore, new: VectorStore, rows: list[dict], *, most: 
     return {"asked": len(asked), "same": sum(agree(scores(old, row), scores(new, row)) for row in asked)}
 
 
-__all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "Places", "Provider", "address", "collection", "host_of", "left_behind",
-           "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "refusal", "same_answers", "settle_left"]
+__all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "Places", "Provider", "address", "agreement", "collection", "host_of",
+           "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "refusal", "same_answers",
+           "settle_left", "withdraw"]

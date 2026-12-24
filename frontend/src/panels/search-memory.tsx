@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { useApi } from '../panel-kit';
-import { apiPost } from '../api/client';
+import { apiPost, apiPut } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
 
 type Place = { name: string; place: string; kept_after_restart: boolean; service: boolean; in_use: boolean;
-  address?: string; other_computer?: boolean; holds?: { address: string; deletions_owed: number }[] };
+  address?: string; other_computer?: boolean; agreed?: string; holds?: { address: string; deletions_owed: number }[] };
 
 const RO: Record<string, string> = {
   sqlite: 'un fișier din acest profil, pe acest computer', memory: 'memoria Nervei, goală după repornire', qdrant: 'un serviciu Qdrant',
@@ -37,12 +37,29 @@ export function SearchMemoryPlaces({ onMoved }: { onMoved: () => void }) {
     } finally { setBusy(false); reload(); }
   };
 
+  const withdraw = async (from: Place) => {
+    setBusy(true); setSaid(null);
+    try {
+      await apiPut('/api/admin/settings/memory', { values: { provider_consent: '' } }, { admin: true });
+      const stays = !from.in_use ? '' : ro ? ` Ce are deja rămâne acolo și nu se mai caută în el. Mută memoria în sqlite ca să aduci textele înapoi și să le ștergi acolo.`
+        : ' What it already holds stays there and is not searched. Move search memory to sqlite to bring it back and erase it there.';
+      setSaid({ ok: true, text: (ro ? `Nu se mai trimite nimic la ${from.address}.` : `Nothing more is sent to ${from.address}.`) + stays });
+      onMoved();
+    } catch (err: any) {
+      setSaid({ ok: false, text: String(err?.body?.error || (ro ? 'Nu este confirmat. Reîncarcă pagina ca să vezi dacă acordul mai este valabil.' : 'Not confirmed. Reload the page to see whether your agreement still stands.')) });
+    } finally { setBusy(false); reload(); }
+  };
+
   return <div role="group" aria-label={ro ? 'Unde se păstrează memoria pentru căutare' : 'Where search memory is kept'}>
     {e && <p>{ro ? 'Lista locurilor nu se poate citi acum.' : 'The list of places cannot be read now.'}</p>}
     {places.map((p) => <div key={p.name} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0', flexWrap: 'wrap' }}>
       <span style={{ flex: 1, minWidth: 160, overflowWrap: 'anywhere' }}><b>{p.name}</b> · {ro ? RO[p.name] || p.place : p.place}{p.address ? ` · ${p.address}` : ''}
         {p.other_computer ? (ro ? ' · alt computer' : ' · another computer') : ''}
+        {p.other_computer && p.agreed === 'environment' ? (ro ? ' · acceptat în fișierul .env al hub-ului' : " · agreed in the hub's own environment") : ''}
+        {p.other_computer && p.in_use && p.agreed === '' ? (ro ? ' · fără acordul tău: nu i se trimite nimic' : ' · without your agreement: nothing is sent to it') : ''}
         {(p.holds || []).some((h) => h.deletions_owed > 0) ? (ro ? ' · mai are de șters ce ai șters tu' : ' · still has to delete what you deleted') : ''}</span>
+      {p.other_computer && p.agreed === 'setting' && <button className="tool-btn" disabled={busy} onClick={() => withdraw(p)}>
+        {ro ? `retrage acordul pentru ${p.address}` : `withdraw agreement for ${p.address}`}</button>}
       {p.in_use ? <span>{ro ? 'folosit acum' : 'in use'}</span>
         : p.kept_after_restart && <button className="tool-btn" disabled={busy} onClick={() => { setAsked(p); setAgreed(false); setSaid(null); }}>
           {ro ? `mută în ${p.name}` : `move to ${p.name}`}</button>}

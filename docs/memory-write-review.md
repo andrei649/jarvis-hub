@@ -33,12 +33,15 @@ The H605 trial used four separate hub processes and a local test responder. It i
 | `nerva memory provider sqlite` | A file in this profile, the default. Each similarity search scans the whole index, which suits a modest personal index |
 | `nerva memory provider memory` | A temporary store, cleared when the hub stops |
 | `nerva memory provider qdrant` | Your own Qdrant service at `QDRANT_URL`. The indexed text is sent to it. On another computer it also needs `--allow HOST:PORT`, your yes to that address |
+| `nerva memory provider --revoke` | The same store, but nothing more is sent to the address you agreed to. No restart is needed |
 | `nerva memory provider off` | Nothing. No text is embedded, stored or found |
 | `nerva memory provider environment` | What `VECTOR_BACKEND` says (default `sqlite`) |
 
-To take what is stored along, use `nerva memory move sqlite` or `nerva memory move qdrant` instead, or **move to** on the **Remember for search** page. The running hub copies every text, asks both places up to 25 of the same questions, switches and erases the old copy. No restart is needed. If the copy is not whole or the answers differ, nothing changes.
+To take what is stored along, use `nerva memory move sqlite` or `nerva memory move qdrant` instead, or **move to** on the **Remember for search** page. The running hub copies every text, asks both places up to 25 of the same questions, switches and erases the old copy. No restart is needed. If the copy is not whole or the answers differ, search memory stays where it was and the texts already copied are deleted from the new place, at once or when it answers again.
 
 The command checks the store before it saves the choice: that the embedding model is the one `EMBED_BACKEND` names, or that Qdrant answers and its collection holds vectors of the same size. When the check fails nothing is saved and the reason is shown. `--force` saves the choice anyway. The same choice is in the desktop memory settings (`memory.vector_backend`), without the check. `nerva memory provider` neither moves nor erases records. Both kept stores compare texts by meaning with a local LM Studio or Ollama embedding model (`EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION`, default 768).
+
+**To stop sending to a Qdrant on another computer**, use `nerva memory provider --revoke` or **withdraw agreement** on the **Remember for search** page. The running hub sends it no more texts and no more questions, and keeps new texts in a file on this computer. What Qdrant already holds stays there and is not searched, but a deletion still reaches it. `nerva memory move sqlite` brings those texts back, erases them there and takes your yes back as well.
 
 **While Qdrant is off** new texts are kept in a file on this computer (`vector_memory/waiting_for_qdrant.db`) and found there. The memory page says how many wait. When Qdrant answers, it gets them. A text you delete while it is off is out of every search at once, and Qdrant deletes it when it answers. Each named profile has its own collection, `jarvis_memory_<profile>`. Before 2026-12-24 all profiles shared `jarvis_memory`: if the texts there are this profile's, set `QDRANT_COLLECTION=jarvis_memory` in its `.env`.
 

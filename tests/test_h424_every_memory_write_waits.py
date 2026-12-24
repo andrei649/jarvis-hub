@@ -885,13 +885,14 @@ WRITERS = {
     "agents/core/memory/incremental.py:link": STORE,
     "agents/core/memory/incremental.py:unlink": STORE,
     "agents/core/memory/manager.py:_init_sqlite": STORE,                  # the same texts, for another model (H432)
-    "agents/core/memory/manager.py:copy": OWN + "the owner moves what is stored already to another place (H432)",
+    "agents/core/memory/manager.py:carry": OWN + "the owner moves what is stored already to another place (H432)",
     "agents/core/memory/providers.py:_catch_up": STORE,
     "agents/core/memory/providers.py:_send": STORE,
     "agents/core/memory/providers.py:add": STORE,
     "agents/core/memory/providers.py:change_if_current": STORE,
     "agents/core/memory/providers.py:pay": STORE,
     "agents/core/memory/providers.py:remove": STORE,
+    "agents/core/memory/providers.py:take_back": STORE,                   # a move that failed (H600)
     "agents/core/memory/providers.py:remove_verified": STORE,
     "agents/core/memory/manager.py:_store_remembered": STORE,
     "agents/core/memory/manager.py:_write": GATED,
@@ -958,7 +959,8 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
 #: timeline already holds.
 AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync", "redraw"}
 #: What a forget or a session delete calls.
-ERASES = {"clear", "delete", "forget", "remove_where"}
+ERASES = {"clear", "delete", "forget", "remove_where",
+          "take_back"}                                                         # H600: what a failed move had sent
 #: Reads the ring's own file again; strength and tier of what is already there.
 UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_without_lock",
           "access", "maintain", "consolidate", "reproject_stale", "close",

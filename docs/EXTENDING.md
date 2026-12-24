@@ -105,12 +105,13 @@ an entry. A new one is a class with the methods of `VectorStore` and a row in th
 |---|---|
 | Chosen | By the owner only. The check asks the service first, and names what is wrong |
 | Agreed to | A service on another computer gets nothing until the owner has named its address: `nerva memory provider qdrant --allow HOST:PORT`, the tick on the page, or both lines in the hub's own environment. Another address needs another yes |
+| Taken back | `nerva memory provider --revoke`, or **withdraw agreement** on the page. The running hub asks for the yes before each request, so no text and no question goes there any more, and new texts stay in the file on this computer. What is there already can still be deleted, exported and moved back. A yes given by `VECTOR_BACKEND` in the hub's own environment ends there, or with a move |
 | Used | Every request is in the record of what leaves the hub (`search-memory` in **Network**). Each profile has a collection of its own |
 | Off for a while | New texts are kept in a file on this computer and found there. The memory page says so. When the service answers, it gets them |
 | Deleted from | A deletion the service could not do is written down. No search finds that text any more, and the service deletes it as soon as it answers. The hub says which one still holds it |
 | Exported | The owner's export (`python -m agents.core.data_export`) has the texts of every place, and names one it could not read |
-| Left | `nerva memory move sqlite` copies every text back, asks both places the same questions, switches and erases the collection. When the owner changes the setting instead, the texts stay there, and a forget still reaches them |
+| Left | `nerva memory move sqlite` copies every text back, asks both places the same questions, switches, erases the collection and takes back the yes to its address. When the owner changes the setting instead, the texts stay there, and a forget still reaches them |
 
-`tests/test_h432_recall_across_stores.py` holds each step, and that all stores give the same answers with the same
+`tests/test_h432_recall_across_stores.py` and `tests/test_h600_withdraw_memory_consent.py` hold these steps, and the first that all stores give the same answers with the same
 scores. No service that keeps memory for you on its own servers is included, by the decision in H431: what it is sent
 could be neither checked nor proven deleted.

@@ -4,7 +4,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -16,12 +16,12 @@ from .store import VectorRecord, VectorStore
 logger = logging.getLogger("jarvis.memory.qdrant")
 
 
-def _recorded(request: httpx.Request) -> None:
+def _recorded(request: httpx.Request, allowed: bool = True) -> None:
     from ..http_client import host_is_local
     from ..observability.egress_monitor import EGRESS_MONITOR, request_port
 
     url = request.url
-    EGRESS_MONITOR.record("search-memory", url.host, request.method, allowed=True, local=host_is_local(url.host),
+    EGRESS_MONITOR.record("search-memory", url.host, request.method, allowed=allowed, local=host_is_local(url.host),
                           port=request_port(url.scheme, url.port))
 
 
@@ -30,16 +30,26 @@ def _record_id_to_uuid(record_id: str) -> str:
 
 
 class QdrantVectorStore(VectorStore):
-    def __init__(self, url: str = "http://localhost:6333", collection: str = "jarvis_memory", dimension: int = 768):
+    def __init__(self, url: str = "http://localhost:6333", collection: str = "jarvis_memory", dimension: int = 768,
+                 refused: Callable[[], str | None] = lambda: None):
+        self._refused = refused
         self.url = url.rstrip("/")
         self.collection = collection
         self.dimension = dimension
         # Every request is in the record of what leaves the hub, like a plugin's or a model's.
-        self._client = httpx.Client(timeout=10.0, event_hooks={"request": [_recorded]},
+        self._client = httpx.Client(timeout=10.0, event_hooks={"request": [self._may_go]},
                                     **sync_client_options(base_url=self.url))
         self._collection_ready = False
         self.problem: str | None = None      # why nothing is stored or found, for the memory page
         logger.info(f"QdrantVectorStore initialized (url={url}, collection={collection}, dim={dimension})")
+
+    def _may_go(self, request: httpx.Request) -> None:
+        """A text or a question goes out only while the owner agrees (``refused``); the rest reads or
+        deletes what is there already."""
+        why = self._refused() if request.method == "PUT" or request.url.path.endswith("/points/search") else None
+        _recorded(request, allowed=not why)
+        if why:
+            raise PermissionError(why)
 
     def _ensure_collection(self):
         if self._collection_ready:

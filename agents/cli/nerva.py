@@ -1058,6 +1058,8 @@ def build_parser() -> argparse.ArgumentParser:
     memory_provider.add_argument("--force", action="store_true", help="save it although the check failed")
     memory_provider.add_argument("--allow", metavar="HOST:PORT",
                                  help="agree that a service on another computer gets the texts, by its address (H600)")
+    memory_provider.add_argument("--revoke", action="store_true",
+                                 help="take that yes back: a running hub sends nothing more there, at once (H600)")
     memory_provider.add_argument("--json", action="store_true")
     memory_move = memory_verbs.add_parser(
         "move", help="take search memory to another store now: copy it, check that it answers the same, use it and "
@@ -7246,14 +7248,20 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
     from agents.core.memory import provider_check
 
     load_hub_env()                          # QDRANT_URL and EMBED_* may be only in .env
+    if ns.revoke:
+        if ns.choice or ns.allow:
+            ctx.err.write("--revoke stands alone: nerva memory provider --revoke\n")
+            return EXIT_USAGE
+        return _memory_revoke(ctx)
     if ns.allow and ns.choice != "qdrant":
         ctx.err.write("--allow names the address of a service: use it with qdrant\n")
         return EXIT_USAGE
     if ns.choice:
-        if ns.allow:
-            from agents.core.memory import providers
-            from agents.core.settings_db import put_category
+        from agents.core.memory import providers
+        from agents.core.settings_db import get_value, put_category
 
+        before = get_value(*providers.CONSENT, "")
+        if ns.allow:
             host = providers.host_of(providers.address(ns.choice))
             if ns.allow.strip().lower() != host:
                 ctx.err.write(f"QDRANT_URL points at {host}, not at {ns.allow}. Nothing was changed.\n")
@@ -7261,6 +7269,8 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
             put_category("memory", {"provider_consent": host})
         problem = provider_check.why_not(ns.choice)
         if problem and not ns.force:
+            if ns.allow:
+                put_category("memory", {"provider_consent": before})
             ctx.err.write(f"{problem}\nNothing was changed. --force saves it anyway.\n")
             return EXIT_FAILED
         code = cmd_config(argparse.Namespace(action="set", name=provider_check.SETTING, value=ns.choice,
@@ -7275,7 +7285,7 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
                 "To take it along while the hub runs: nerva memory move " + (ns.choice if ns.choice == "qdrant" else "sqlite"))
         return EXIT_OK
     saved, source = provider_check.next_start()
-    problem = provider_check.why_not(saved)
+    problem = provider_check.why_not("environment" if source == "VECTOR_BACKEND" and saved == "qdrant" else saved)
     try:
         status = ctx.client().get("/api/memory")
     except HubError as exc:
@@ -7297,6 +7307,20 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
             + (". Restart the hub to apply it" if status is not None and used != saved else ""))
     if problem:
         ctx.say(f"check: {problem}")
+    return EXIT_OK
+
+
+def _memory_revoke(ctx: Context) -> int:
+    """H600 — ``nerva memory provider --revoke``: the running hub reads the yes before each request."""
+    from agents.core.memory import providers
+
+    was, environment = providers.withdraw()
+    if environment:
+        ctx.err.write("VECTOR_BACKEND in the hub's own environment names the service, and that is a yes too. To stop: "
+                      "nerva memory move sqlite, or take that line out and restart the hub.\n")
+        return EXIT_FAILED
+    ctx.say(f"Nothing more is sent to {was}. What it already holds stays there and is not searched. To bring it back "
+            "and erase it there: nerva memory move sqlite" if was else "You had agreed to no address. Nothing was changed.")
     return EXIT_OK
 
 
@@ -11289,7 +11313,7 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
     "backup": lambda ns: ns.action in ("create", "cancel"),
     "kernel": lambda ns: ns.action == "mark",
-    "memory": lambda ns: ns.action == "provider" and ns.choice is not None,
+    "memory": lambda ns: ns.action == "provider" and (ns.choice is not None or ns.revoke),
     "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
     "update": lambda ns: ns.action == "rollback" and ns.offline and ns.yes,
     "uninstall": lambda ns: ns.purge_data,

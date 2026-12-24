@@ -1731,13 +1731,15 @@ async def memory_status():
 async def memory_providers():
     """H431 — the providers of search memory the owner can choose from: what each is, whether it
     keeps texts after a restart, what it needs, its address when it is a service, whether that is
-    another computer, and what this profile still has there. No text is read and no service asked."""
+    another computer, whether the owner agreed to it (``agreed``: ``setting``, ``environment`` or empty),
+    and what this profile still has there. No text is read and no service asked."""
     from agents.core.memory import providers
 
     memory = getattr(get_orch(), "memory", None)
     used = getattr(memory, "vector_backend", None)
     return shown_json({"in_use": used, "providers": await asyncio.to_thread(
-        providers.listed, used, getattr(memory, "_places", None) or providers.Places())})
+        providers.listed, used, getattr(memory, "_places", None) or providers.Places(),
+        chosen_in_the_environment=getattr(memory, "_chosen_by", "") == "VECTOR_BACKEND")})
 
 
 class MemoryMoveBody(BaseModel):
@@ -1755,7 +1757,7 @@ async def memory_move(body: MemoryMoveBody):
     providers and how many texts, never a text)."""
     from agents.core import safe_mode
     from agents.core.memory import providers
-    from agents.core.settings_db import put_category
+    from agents.core.settings_db import get_value, put_category
 
     memory = getattr(get_orch(), "memory", None)
     if not callable(getattr(memory, "move_search_memory", None)):
@@ -1767,16 +1769,24 @@ async def memory_move(body: MemoryMoveBody):
         if body.allow.strip().lower() != host:
             return shown_json({"ok": False, "reason": "other_address", "address": host,
                                  "error": f"the service is at {host or 'no address'}, not at the one you named"}, status_code=409)
+        before = await asyncio.to_thread(get_value, *providers.CONSENT, "")
         await asyncio.to_thread(put_category, "memory", {"provider_consent": host})
     refused = await asyncio.to_thread(providers.refusal, body.provider)
     if refused:
         return shown_json({"ok": False, "reason": "consent_needed", "address": host, "error": refused}, status_code=409)
+
+    async def nothing_changed():
+        if body.allow.strip():
+            await asyncio.to_thread(put_category, "memory", {"provider_consent": before})
+
     try:
         result = await memory.move_search_memory(body.provider)
     except ValueError as exc:
+        await nothing_changed()
         return shown_json({"ok": False, "reason": "not_possible", "error": str(exc)}, status_code=409)
     except Exception as exc:
         logger.warning("search memory was not moved", exc_info=True)
+        await nothing_changed()
         return shown_json({"ok": False, "reason": "not_moved",
                              "error": f"Nothing was changed: {exc}"}, status_code=502)
     with contextlib.suppress(Exception):

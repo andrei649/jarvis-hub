@@ -9,14 +9,16 @@ const PLACES = [
     other_computer: true, holds: [{ address: 'nas.example:6333/jarvis_memory', deletions_owed: 0 }] },
 ];
 let sent: any[] = [];
+let list: any[] = PLACES;
 let answer: { status: number; body: any };
 
 beforeEach(() => {
   sent = [];
+  list = PLACES;
   answer = { status: 200, body: { ok: true, from: 'sqlite', to: 'qdrant', copied: 8, asked: 8, same: 8, erased: true, still_there: '' } };
   vi.stubGlobal('fetch', vi.fn(async (url: any, init: any = {}) => {
-    if (init.method === 'POST') { sent.push([String(url), JSON.parse(init.body)]); return new Response(JSON.stringify(answer.body), { status: answer.status }); }
-    return new Response(JSON.stringify({ in_use: 'sqlite', providers: PLACES }), { status: 200 });
+    if (init.method === 'POST' || init.method === 'PUT') { sent.push([String(url), JSON.parse(init.body)]); return new Response(JSON.stringify(answer.body), { status: answer.status }); }
+    return new Response(JSON.stringify({ in_use: 'sqlite', providers: list }), { status: 200 });
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.documentElement.lang = ''; });
@@ -49,6 +51,32 @@ describe('where search memory is kept', () => {
     answer = { status: 200, body: { ok: true, copied: 8, asked: 0, same: 0, erased: false, still_there: 'Qdrant does not answer' } };
     fireEvent.click(screen.getByRole('button', { name: /move now to qdrant/ }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Moved 8 texts, but the old copy is not gone yet: Qdrant does not answer'));
+  });
+
+  it('takes the agreement back in one click, says what stays there, and offers it only where there is one to take back', async () => {
+    const [here, , there] = PLACES;
+    list = [{ ...here, in_use: false }, { ...there, in_use: true, agreed: 'setting' }];
+    render(<SearchMemoryPlaces onMoved={() => {}} />);
+    const stop = await screen.findByRole('button', { name: 'withdraw agreement for nas.example:6333' });
+    list = [{ ...here, in_use: false }, { ...there, in_use: true, agreed: '' }];
+    fireEvent.click(stop);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/^Nothing more is sent to nas\.example:6333\. What it already holds stays there/));
+    expect(sent).toEqual([['/api/admin/settings/memory', { values: { provider_consent: '' } }]]);
+    await screen.findByText(/without your agreement: nothing is sent to it/);
+    expect(screen.queryByRole('button', { name: /withdraw agreement/ })).toBeNull();
+  });
+
+  it('does not say it stopped when the hub refused, and names an agreement only the environment can take back', async () => {
+    list = [{ ...PLACES[2], in_use: true, agreed: 'setting' }];
+    answer = { status: 409, body: { error: 'an administrator pinned this setting' } };
+    const { unmount } = render(<SearchMemoryPlaces onMoved={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /withdraw agreement/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('an administrator pinned this setting');
+    unmount();
+    list = [{ ...PLACES[2], in_use: true, agreed: 'environment' }];
+    render(<SearchMemoryPlaces onMoved={() => {}} />);
+    await screen.findByText(/agreed in the hub's own environment/);
+    expect(screen.queryByRole('button', { name: /withdraw agreement/ })).toBeNull();
   });
 
   it('speaks Romanian', async () => {
