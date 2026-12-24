@@ -7,6 +7,8 @@
        Sent ✓ (asked) → Started — asked <Agent> (the first `start`) → Writing (the first `token`);
      - the tool cards (`tool` frames, turn-tools.tsx mergeToolEvent), a "Tools" step only when
        cards exist, each with its state;
+     - the hub's line about work before the answer (`status` frames: a conversation being
+       compacted, a page being read), until the first words;
      - the model the turn's live outcome reported (`outcome_progress`), for the latest turn.
    Not drawn: Classify / Route / Gather / Synthesize and "asking Pepper and Stark" — the stream
    does not report routed agents (gap-2 §5.2). The current step has a dotted rule; nothing
@@ -114,6 +116,7 @@ export function WorkingReply({ message, turn, agentName, onStop, outcome, latest
     : running.length > 1 ? plural(lang, s.statusRunningMore, running.length - 1, { tool: running[0].tool })
     : running.length === 1 ? fmt(s.statusRunning, { tool: running[0].tool })
     : calling.length ? fmt(s.statusCalling, { tool: calling[0].tool })
+    : message._status ? message._status       // H412: the hub's own line, until the first words
     : firstToken ? plural(lang, s.statusWriting, words)
     : s.statusFirstWords;
   const stateWord = (state: StepState) => (state === 'done' ? s.stepDone : state === 'now' ? s.stepNow : s.stepTodo);

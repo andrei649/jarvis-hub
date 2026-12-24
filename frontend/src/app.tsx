@@ -1009,7 +1009,7 @@ function App({ floating = false }: {
         // The reply is drawn again from its first word.
         streamed = '';
         if (questionTurn.current === id) { questionTurn.current = null; setQuestion(null); }
-        updateBubble(message => ({ ...message, text: '', tools: undefined, _turnNotice: evt.shortened
+        updateBubble(message => ({ ...message, text: '', tools: undefined, _status: undefined, _turnNotice: evt.shortened
           ? (lang === 'ro' ? 'Începutul răspunsului apare când se termină.' : 'The start of this reply appears when it finishes.') : undefined }));
         return;
       }
@@ -1040,10 +1040,15 @@ function App({ floating = false }: {
         try { if(source==='voice' && streamed.length>spoken)voiceRef.current?.pushSpeakDelta(streamed.slice(spoken)); } catch { /* never break the stream over TTS */ }
         spoken=Math.max(spoken,streamed.length);   // a replayed start is not said twice
         const tokenAt=Date.now();
-        updateBubble(message=>({...message,text:streamed,_firstTokenAt:message._firstTokenAt??tokenAt}));
+        updateBubble(message=>({...message,text:streamed,_status:undefined,_firstTokenAt:message._firstTokenAt??tokenAt}));
       } else if (evt.type === 'tool') {
         // H137 — one card per tool call, updated in place (no arguments or results ride here).
         updateBubble(message=>({...message,tools:mergeToolEvent(message.tools,evt.event)}));
+      } else if (evt.type === 'status') {
+        // H412 — what the hub does before there is an answer: a compaction, a page being read.
+        const line=evt.status;
+        if (typeof line?.text === 'string') updateBubble(message=>({...message,
+          _status:line.kind === 'page' && line.phase === 'done' ? undefined : line.text.slice(0,300)}));
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
       } else if (evt.type === 'end' && evt.held && typeof evt.held === 'object') {
@@ -1139,7 +1144,7 @@ function App({ floating = false }: {
           }
           setMessages([said]);
         } else {
-          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,approvals:approvalIds(evt.pending_approvals),files:replyFiles(evt.attachments),
+          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,_status:undefined,approvals:approvalIds(evt.pending_approvals),files:replyFiles(evt.attachments),
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);
@@ -1525,7 +1530,7 @@ function App({ floating = false }: {
     const forStop = !demo && [...unansweredStopsNow.current.values()].includes(sessionId.current) && !text.trim().startsWith('/');
     if (!releasing && (forStop || (holdFollowups && (turnBusy.current || textTurns.current.size > 0 || thinking ||
         reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))))) {
-      const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
+      const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@(?:file|url):/.test(text);
       if (!ordinary) { setHeldProblem('unsupported'); return false; }
       if (text.trim()) {
         if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }

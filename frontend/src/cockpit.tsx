@@ -535,7 +535,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   // What the encrypted copy of the draft names as lost after a reload: it never holds the contents.
   const attachedNames = [...office.attachments.map(item => item.name), ...(draft.images || []).map(image => image.name), ...vault.selected,
     ...(workshopCard || currentHistory || boardResult.active ? [lang === 'ro' ? 'Un pasaj din Workshop sau dintr-o conversație salvată' : 'A passage from Workshop or a saved chat'] : [])];
-  const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff');
+  const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff') && !val.includes('@url:');
   // A strictly local agent (signals/agents-policy.ts, the hub's LOCAL_ONLY_AGENTS) never sends
   // board passages to a cloud provider, so it needs no cloud consent.
   const boardCloudCapable = !isLocalOnlyAgent(agent);
@@ -1041,9 +1041,9 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         <input type="checkbox" checked={boardCloudConsent} disabled={boardResult.busy} onChange={event => setBoardCloudConsent(event.target.checked)}/>
         {lang === 'ro' ? 'Permit trimiterea pasajelor revizuite către furnizorul cloud al acestui agent.' : 'Allow these reviewed passages to reach this agent’s cloud provider.'}
       </label>}
-      {boardResult.active && val.includes('@file:') && <p role="status">{lang === 'ro'
-        ? 'Fișierele @file și rezultatele împart limita de 128.000 de octeți. Dacă nu încap toate, selectează pasaje mai scurte înainte de trimitere.'
-        : 'Files referenced with @file and task results share 128,000 bytes. If they do not fit together, select shorter passages before sending.'}</p>}
+      {boardResult.active && (val.includes('@file:') || val.includes('@url:')) && <p role="status">{lang === 'ro'
+        ? 'Fișierele @file, paginile @url și rezultatele împart limita de 128.000 de octeți. Dacă nu încap toate, selectează pasaje mai scurte înainte de trimitere.'
+        : 'Files named with @file, pages named with @url and task results share 128,000 bytes. If they do not fit together, select shorter passages before sending.'}</p>}
       {showComparison && <CompareAgentsDialog question={comparison.question} agent={agent} agents={choices}
         lang={lang} opener={comparison.opener} onClose={() => setComparison(null)}/>}
       {historyOpener?.scope === historyScope && <ChatHistorySearch lang={lang} opener={historyOpener.node} onClose={() => setHistoryOpener(null)}

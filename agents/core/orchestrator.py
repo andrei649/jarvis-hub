@@ -70,6 +70,7 @@ from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn
                            settle_agent_turn, record_accepted_compression,
                            record_recall_status)
 from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
+from . import turn_status  # H412: what a turn does before there is an answer
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
 from .commands import (
     ADMIN,
@@ -496,10 +497,11 @@ def child_turn_scope(session_id: str):
     (H400 review, minor 1): the runtime-stop collector, the turn-outcome collector and
     the trajectory recorder — a child's loop exit, refusals and transcript are its own,
     not the request that delegated. The pending-approval collector stays: an approval a
-    child queued is one that request is waiting on. Everything else the context carries
+    child queued is one that request is waiting on. Its status lines (H412) are not
+    the chat's either. Everything else the context carries
     (the principal, the action origin and its taint, a job's toolset bound) is inherited
     on purpose."""
-    from . import trajectory, turn_outcome, turn_stops
+    from . import trajectory, turn_outcome, turn_status, turn_stops
 
     shared = _session_is_shared.get()
     tokens = (
@@ -510,6 +512,7 @@ def child_turn_scope(session_id: str):
         (turn_outcome._current, turn_outcome._current.set(None)),
         (trajectory._active, trajectory._active.set(None)),
         (trajectory._cancelled_at, trajectory._cancelled_at.set(None)),
+        (turn_status._listener, turn_status._listener.set(None)),
     )
     try:
         yield
@@ -3004,8 +3007,12 @@ class Orchestrator:
                 elif malformed and not observe_only:
                     response = malformed
                 elif change is not None and not observe_only:
-                    response = await service.change(source, change, shared=shared, draft=draft,
-                                                    authorize=lambda: current_principal().admin)
+                    # H412: a summary can take a while; its steps stand where the answer will.
+                    from .turn_status import written_into
+
+                    async with written_into(draft if change.kind == "compress" else None):
+                        response = await service.change(source, change, shared=shared, draft=draft,
+                                                        authorize=lambda: current_principal().admin)
                 elif not observe_only and (given := self._answered_elsewhere(channel, kwargs.get("chat_id"), text)):
                     now = turn_key.current()                                         # H085: another hub answers this chat
                     response = await self.room_relay.answer(
@@ -3623,10 +3630,14 @@ class Orchestrator:
         except session_commands.ChangeRefused as exc:
             self.session_id = base
             return exc.reply
+        except asyncio.CancelledError:
+            self.session_id = base          # stopped halfway: the copy is gone, the chat stays here
+            raise
         except (OSError, ValueError, KeyError, TypeError, ContinuationRefused, ForeignHistoryRefused, RewindRefused):
             logger.warning("direct session change unavailable", exc_info=True)
             self.session_id = base
-            return "Conversation change unavailable; the previous conversation remains selected."
+            return session_commands.not_done(
+                change, "Conversation change unavailable; the previous conversation remains selected.")
 
     async def _replace_direct_session(self, base: str, change):
         """Put what *change* keeps of *base* into a new session and select that one."""
@@ -4965,6 +4976,11 @@ class Orchestrator:
             agent_override = writer
             intent.context = {**(intent.context or {}), "_answers_alone": True}
         await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
+        # H412: the pages the owner named with @url:, once it is sure that a model answers.
+        from .context_pages import read_pages
+
+        if await read_pages(self):
+            _taint_attached_context()       # the turn began before anything of them was here
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
@@ -7383,6 +7399,8 @@ class Orchestrator:
             if local is not None:
                 holds = self._summary_holder()
                 if not holds.paused(sid):
+                    turn_status.say("compaction", "summarising", "A model is adding the older replies to the "
+                                                                 "rolling summary")
                     from .compaction_hold import HOLD_SETTING, hold_seconds
 
                     source = ContextCompressor(structured=True)
@@ -7434,6 +7452,10 @@ class Orchestrator:
                 _refresh_souls_at_boundary(self)
             if committed:
                 record_accepted_compression(clock.session_id, clock.instance_id)
+                if turn_status.unfinished("compaction"):
+                    turn_status.say("compaction", "done", "The rolling summary holds the older replies"
+                                    if not fallback else f"{compaction_lineage.FALLBACKS[fallback]}; a fixed digest "
+                                    "of the older replies was kept instead", outcome="fallback" if fallback else "compacted")
                 await compaction_lineage.settle(compaction_lineage.begin_rolling(self, cp, clock, summary, fallback))
             return bool(committed)
         except asyncio.CancelledError:
@@ -7442,6 +7464,8 @@ class Orchestrator:
             logger.warning("post-turn micro-compaction deferred", exc_info=True)
             return False
         finally:
+            if turn_status.unfinished("compaction"):
+                turn_status.say("compaction", "done", "The rolling summary stays as it was", outcome="no_op")
             if owned_lifetime:
                 lifetime.close()
 
@@ -8386,6 +8410,11 @@ class Orchestrator:
                         clock_revision=getattr(committed, "revision", None), compaction_sha256=sha if committed else ""),
                     result["summary"], held=lambda: callable(stored) and stored(committed, sha),
                     quiet=bool(result.get("summary_deferred"))))
+                turn_status.say("compaction", "done", compaction_lineage.done_line(receipt.row),
+                                outcome="fallback" if lineage.get("fallback") else "compacted")
+            elif not result["compressed"] and turn_status.unfinished("compaction"):
+                turn_status.say("compaction", "done", "Nothing was compacted; the conversation goes to the model "
+                                                      "as it is", outcome="no_op")
             if result.get("summary_deferred"):
                 # H674 — the turn went on without its summary: say so, and leave the
                 # merge prior to the summary still being written (a digest here would

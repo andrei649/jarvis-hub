@@ -76,6 +76,19 @@ describe('context refs — H579', () => {
     expect(acceptRef('explain @fi', '@file:')).toBe('explain @file:');
   });
 
+  it('offers a page beside a file, and takes the address as it is typed (H412)', async () => {
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => '',
+      json: async () => ({ ok: true, types: ['file', 'diff', 'url'], items: [] }) }));
+    render(<Composer />);
+    const box = screen.getByLabelText('composer');
+    fireEvent.change(box, { target: { value: 'read @u' } });
+    await waitFor(() => expect(screen.getByRole('option').textContent).toContain('@url:'));
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(box.value).toBe('read @url:');
+    fireEvent.change(box, { target: { value: 'read @url:https://example.com/a' } });
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+  });
+
   it('never offers a list fetched for what was typed before', async () => {
     global.fetch = vi.fn(async (url) => {
       calls.push(String(url));

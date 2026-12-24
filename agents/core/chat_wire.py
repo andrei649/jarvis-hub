@@ -45,7 +45,7 @@ _NOT_FORWARDED = frozenset({b"connection", b"upgrade", b"content-length", b"cont
                             b"last-event-id", b"transfer-encoding", *CALLER_HEADERS})
 
 #: ``turn.event`` carries one of these, exactly as ``POST /chat/stream`` sends it.
-TURN_EVENTS = ("start", "token", "tool", "outcome_progress", "clarify", "end", "session_replaced",
+TURN_EVENTS = ("start", "token", "tool", "status", "outcome_progress", "clarify", "end", "session_replaced",
                # Only after a drop: the reply from its start, and a question no longer open.
                "replay", "clarify_closed")
 

@@ -48,6 +48,8 @@ export interface TalkMessage extends ReplyStamps {
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
+  /** What the hub does while there is nothing of the answer yet; the first words replace it. */
+  readonly _status?: string;
   /** H678: the reply to this message was cut off: the words that are kept, `''` when none are, and
       `live` while it was still being written when the chat was read. */
   readonly interruptedReply?: { readonly text: string; readonly truncated: boolean; readonly live?: boolean };

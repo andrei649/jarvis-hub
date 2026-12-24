@@ -147,7 +147,7 @@ class _Head:
     def __init__(self):
         self.text: list[str] = []
         self.events: list[dict] = []
-        self.outcome = None
+        self.outcome = self.status = None
         self.size, self.shortened = 0, False
 
     def add(self, frame):
@@ -155,6 +155,9 @@ class _Head:
         kind = event.get("type")
         if kind == "outcome_progress":
             self.outcome = event          # each one replaces the last
+            return
+        if kind == "status":              # so does this one (H412)
+            self.status = event
             return
         self.size += len(event.get("text") or "") if kind == "token" else len(frame)
         if kind == "token":
@@ -168,6 +171,8 @@ class _Head:
 
     def replay(self):
         shown = [event for event in self.events if event.get("type") != "clarify" or _question_waits(event)]
+        if self.status:
+            shown.append(self.status)
         if self.text:
             shown.append({"type": "token", "text": "".join(self.text)})
         if self.outcome:

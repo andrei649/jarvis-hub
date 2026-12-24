@@ -63,6 +63,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from . import turn_status
 from .security.rag_guard import (
     COMPRESSION_CONTEXT_MAX_CHARS,
     COMPRESSION_TURN_MAX_CHARS,
@@ -698,6 +699,8 @@ class ContextCompressor:
         if self._checkpoint is None:
             return None
         from .memory.precompress import CheckpointAborted
+        turn_status.say(turn_status.COMPACTION, "checkpoint",
+                        "Making sure that the older messages are kept before they are summarised")
         try:
             await self._checkpoint(list(leaving), list(turns))
         except CheckpointAborted as exc:
@@ -745,6 +748,8 @@ class ContextCompressor:
             summary = sanitize_compression_context(prior_summary, max_chars=self.max_context_chars)
         elif self._summarize is not None:
             request = self._summarizer_input(new_older, prior_summary)
+            turn_status.say(turn_status.COMPACTION, "summarising", "A model is writing the summary of about "
+                            f"{sum(self._turn_tokens(t) for t in new_older):,} tokens of older messages")
 
             async def _run_sanitized_summary() -> str:
                 nonlocal raw_summary_tokens
@@ -768,8 +773,10 @@ class ContextCompressor:
                 summary = ""
                 raw_summary_tokens = 0
                 failed = True
-                from .compaction_lineage import fallback_reason
+                from .compaction_lineage import FALLBACKS, fallback_reason
                 fallback = fallback_reason(exc)
+                turn_status.say(turn_status.COMPACTION, "digest",
+                                f"{FALLBACKS[fallback]}; the hub writes a fixed digest instead")
         if not summary:
             method = "digest"
             # The digest stands beside the last good summary, never in place of it: together

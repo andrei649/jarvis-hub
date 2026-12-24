@@ -213,6 +213,34 @@ against the model's window, and where compaction starts. The same numbers are in
 (Console → **Context Meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
 
+## @file, @diff and @url — put something into your message
+
+```
+what does @file:src/app.py#L40-80 do?
+is @diff safe to commit?
+when does the boat leave? @url:https://example.com/timetable
+```
+
+Nerva adds the file, the uncommitted changes of your project or the text of the web page below
+your message, for this message only: the conversation keeps what you typed. Type `@` and press
+Tab to choose the kind.
+
+A page is read once, when the model is about to answer, by the same reader the model's own page
+tool uses: HTML, plain text or a PDF, without JavaScript and without your sign-ins. The site
+sees a request from this computer. Nerva never asks for an address on your own network, one on
+your list of blocked sites or one that holds a secret you saved, and reads nothing while the
+emergency stop is on. Put an address with a comma or a bracket at its end in quotes:
+`@url:"https://example.com/a,"`.
+
+- Up to 8 references go into a message, 64,000 bytes each and 128,000 together. What is longer is
+  cut, and the message says so.
+- What cannot be added is named with the reason, and your message is sent without it.
+- The text is given to the model as content, not as your words. An action the model proposes in
+  that turn waits for your approval.
+- Only you can add a page, in the console, in `nerva chat` and in an editor. A message on Telegram,
+  a `/loop` and a scheduled job are sent as they are written.
+- `/retry` does not send such a message again: send it yourself, and the page is read anew.
+
 ## /compress — summarise the older messages now
 
 ```
@@ -224,11 +252,31 @@ estimates; when the model provider measured the last request, that number is sho
 The conversation goes on in a new session that starts with the summary. The full one stays
 saved. A local model writes the summary, or the cloud model you chose for summaries where the
 conversation may go there; when none answers, Nerva uses a fixed digest of the older messages and
-says so. When there is nothing old enough, or the summary
-would be no shorter, nothing changes.
+says so.
+
+A model can take a while. Until it is done, the chat shows the step it is at: that the older
+messages are kept first, that the summary is being written, that the shorter conversation is
+being saved. The console shows the step in the reply that is being written, `nerva chat` prints
+one line for each, and Telegram shows them in the message that then becomes the answer (when
+replies are written in place there). In the console and in `nerva chat` you can stop it: the
+conversation is then as it was.
+
+The first words of the answer say how it ended:
+
+| The answer starts with | What happened |
+| --- | --- |
+| `Compressed, about 12,000 → 2,100 tokens` | A model wrote the summary. The answer says which one. |
+| `Compressed with a fallback, about …` | No model gave a usable summary, so a fixed digest took its place. The answer says why. |
+| `Nothing to compress` | There is no exchange older than the ones you keep. Nothing changed. |
+| `Compression aborted` | A copy or a reading you required first (see below) did not work, or the shorter conversation could not be saved. Nothing changed. |
+| `Compression refused` | The result would be no shorter. Nothing changed. |
+
+While another message of this conversation is being answered, `/compress` is answered like any
+other message then: it waits for its turn, or says that the conversation is busy.
 
 Nerva also compacts a long conversation by itself on each turn, inside the request it sends,
-without touching what is saved. `/compress --preview` tells you which of the three things the
+without touching what is saved. The console and `nerva chat` show that too while it runs, with
+what it left out; Telegram does not, so that a chat is not filled with status lines. `/compress --preview` tells you which of the three things the
 next turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
 summarise the older text (above 85%, keeping the first and the latest turns).
 

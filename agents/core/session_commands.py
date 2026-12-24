@@ -23,7 +23,8 @@ import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from . import own_messages
+from . import own_messages, turn_status
+from .turn_status import COMPACTION
 
 logger = logging.getLogger("jarvis.session_commands")
 
@@ -49,7 +50,13 @@ retry_lead: ContextVar[str | None] = ContextVar("h064_retry_lead", default=None)
 
 
 class ChangeRefused(ValueError):
-    """The command cannot be done; the message is the whole answer and nothing changed."""
+    """The command cannot be done; the message is the whole answer and nothing changed.
+    *outcome* tells a ``/compress`` with nothing to do and one that was cut short from one
+    that is refused (H412)."""
+
+    def __init__(self, message: str, outcome: str = "refused") -> None:
+        super().__init__(message)
+        self.outcome = outcome
 
     @property
     def reply(self) -> str:
@@ -254,6 +261,9 @@ async def note_retry(orch, sid: str | None, lead: str) -> None:
 
 async def report(orch, sid: str, prepared: Prepared) -> str:
     """The answer to a finished change: what was done, the state, and any prompt taken back."""
+    if prepared.lineage is not None:
+        turn_status.say(COMPACTION, turn_status.DONE, _headline(prepared.lead),
+                        outcome="fallback" if prepared.lineage.get("fallback") else "compacted")
     text = f"{prepared.lead} {await state_line(orch, sid)}"
     return f"{text}\nRemoved prompt, to edit and send again:\n{prepared.echo}" if prepared.echo else text
 
@@ -368,7 +378,7 @@ def _prepare_retry(orch, source: str, turns: list[dict], users: list[int]) -> Pr
     if (any(turn.get("media") for turn in exchange) or MARKER in text or has_references(text)
             or _MACHINE_READ in text
             or any(turns[cut].get(name) for name in ("history_source", "board_sources", "workshop_source"))):
-        raise ChangeRefused("Your last message came with an image, a file or a saved source that is not "
+        raise ChangeRefused("Your last message came with an image, a file, a page or a saved source that is not "
                             f"kept with it. Send it again with the attachment. {_UNCHANGED}")
     return Prepared([*turns[:cut], *_sent_since(turns, cut)],
                     "Sent your last message again; the earlier reply stays in the previous session.", retry=text)
@@ -394,12 +404,19 @@ def _split_for_compress(users: list[int], keep: int) -> int:
 
 async def _prepare_compress(orch, source: str, turns: list[dict], users: list[int],
                             change: SessionChange) -> Prepared:
+    """The conversation with a summary in place of its older messages. Every end of it is
+    named in the first words of the answer: compressed, compressed with a fallback, nothing to
+    do, aborted, refused."""
+    from .compaction_lineage import FALLBACKS
     from .context_compressor import ContextCompressor, lineage_row
 
     cut = _split_for_compress(users, change.count)
     if not cut:
-        raise ChangeRefused(f"This conversation has {_count(len(users), 'exchange')} and the "
-                            f"last {change.count} are kept word for word, so there is nothing to compress. {_UNCHANGED}")
+        raise ChangeRefused(f"Nothing to compress: this conversation has {_count(len(users), 'exchange')} and the "
+                            f"last {change.count} are kept word for word. {_UNCHANGED}", "no_op")
+    older, kept = _count(messages(orch, turns[:cut]), "message"), _count(change.count, "exchange")
+    turn_status.say(COMPACTION, "started", f"Compressing this conversation: a summary replaces the older {older}, "
+                                           f"the last {kept} stay word for word")
     build = getattr(orch, "_compression_summarizer", None)
 
     # Strictly local or nothing: the summariser reads the raw conversation, and with no
@@ -408,22 +425,24 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
     from .orchestrator import _checkpoint_comes_first, _precompress_checkpoint
 
     checkpoint = _precompress_checkpoint(orch, source) if _checkpoint_comes_first(orch) else None    # H427
-    result = await ContextCompressor(
+    compressor = ContextCompressor(
         summarizer=make, max_tokens=0,
         keep_recent=len(turns) - cut, structured=make is not None, untrusted_history=True,
         checkpoint=checkpoint,
-    ).compress(turns)
+    )
+    result = await compressor.compress(turns)
     if result.get("checkpoint_aborted"):
         why = str(result["checkpoint_aborted"]).split(": ", 1)[-1].rstrip(".")
-        raise ChangeRefused("The older messages have to be kept before they are summarised, and that did not "
-                            f"work: {why}. {_UNCHANGED}")
+        raise ChangeRefused("Compression aborted: the older messages have to be kept before they are summarised, "
+                            f"and that did not work: {why}. {_UNCHANGED}", "aborted")
     if not result["compressed"]:
-        raise ChangeRefused(f"A summary would be no shorter than the messages it replaces. {_UNCHANGED}")
+        what = "the summary model gave no summary, and a fixed digest" if result.get("summary_failed") else "a summary"
+        raise ChangeRefused(f"Compression refused: {what} would be no shorter than the messages it replaces. "
+                            f"{_UNCHANGED}")
     # H390: the compressor says who wrote the text. An answer that held nothing usable is no summary.
     answered = result.get("summary_method") == "model"
     tier = str(getattr(make, "tier", "") or "")
     model = "the cloud model you chose for summaries" if tier == "cloud-auxiliary" else "the local model"
-    how = model if answered else "a fixed digest, because no model gave a usable summary"
     text = result["summary"]
     if not text.startswith("[summary of earlier conversation]"):
         text = "[summary of earlier conversation]\n" + text
@@ -434,9 +453,17 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
         prior_summary=before,
         method="model" if answered else "digest", written_by=tier if answered else "",
         fallback="" if answered else str(result.get("summary_fallback") or "no_model"))
+    before_tokens = sum(compressor.estimate_tokens(str(turn.get("content") or "")) for turn in turns)
+    size = f", about {before_tokens:,} → {int(result['tokens']):,} tokens"
+    if answered:
+        lead = f"Compressed{size}: summarised the older {older} with {model}"
+    else:
+        lead = (f"Compressed with a fallback{size}. {FALLBACKS.get(lineage['fallback'], FALLBACKS['no_model'])}, "
+                f"so a fixed digest stands for the older {older}. Details can be missing from it. Nerva")
+    turn_status.say(COMPACTION, "saving", "Saving the shorter conversation; the full one stays saved")
     return Prepared([summary, *turns[cut:]],
-                    f"Summarised the older {_count(messages(orch, turns[:cut]), 'message')} with {how} and kept the last "
-                    f"{_count(change.count, 'exchange')} word for word. The full conversation is still saved.",
+                    f"{lead}{' and' if answered else ''} kept the last {kept} word for word. "
+                    "The full conversation is still saved.",
                     lineage=lineage)
 
 
@@ -454,6 +481,30 @@ async def compress_preview(orch, sid: str, keep: int) -> str:
 
 async def prepare(orch, source: str, change: SessionChange) -> Prepared:
     """What the session after *change* holds; ChangeRefused when it cannot be done."""
+    try:
+        return await _prepare(orch, source, change)
+    except ChangeRefused as exc:
+        if change.kind == "compress":
+            turn_status.say(COMPACTION, turn_status.DONE, _headline(exc.reply), outcome=exc.outcome)
+        raise
+
+
+def not_done(change: SessionChange, otherwise: str) -> str:
+    """The answer when *change* could not be saved and the chat stays where it was: *otherwise*,
+    unless it was a ``/compress``, which names its end like any other of its ends."""
+    if change.kind != "compress":
+        return otherwise
+    reply = f"Compression aborted: the shorter conversation could not be made or saved. {_UNCHANGED}"
+    turn_status.say(COMPACTION, turn_status.DONE, _headline(reply), outcome="aborted")
+    return reply
+
+
+def _headline(reply: str) -> str:
+    """The first sentence of a ``/compress`` answer, for its last status line."""
+    return reply.split(". ", 1)[0].rstrip(".")
+
+
+async def _prepare(orch, source: str, change: SessionChange) -> Prepared:
     if change.kind in {"new", "reset", "topic"}:
         return Prepared(lead="Started a new conversation. Your previous conversation is still saved.",
                         title=change.text, copied=False)

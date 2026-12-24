@@ -99,7 +99,7 @@ KEY_HELP: tuple[str, ...] = (
     "Ctrl+X Ctrl+E    compose in $VISUAL/$EDITOR (also /edit)",
     "Ctrl+L           redraw",
     "Esc Esc          discard the draft (Ctrl+Y brings it back)",
-    "Tab / Shift+Tab  cycle completions: /commands and @file: paths",
+    "Tab / Shift+Tab  cycle completions: /commands, @file: paths, @diff and @url:",
     "Up / Down        history",
     "Ctrl+A/E/W/U/K/Y and the other readline chords edit the line",
     *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items()),
@@ -115,6 +115,8 @@ EXIT_ARM_SECONDS = 3.0
 #: keeps a reply nobody reads for longer, so it would go on writing.
 STOP_RETRY_SECONDS = 300.0
 STOP_RETRY_EVERY = 2.0
+#: What an ``@`` can name (``agents.core.context_refs``): a file, the working diff, a web page.
+REFERENCE_KINDS = ("@file:", "@diff", "@url:")
 #: Tab asks the hub for ``@file:`` paths with this budget; an unreachable hub is not
 #: asked again for COMPLETION_BACKOFF seconds, so Tab never freezes the prompt.
 COMPLETION_TIMEOUT = 1.0
@@ -188,7 +190,7 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
     client's own; when no name starts with it, the closest names by name and
     *described* description are offered instead (H231/H235, ``agents.core.fuzzy_match``:
     ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). ``@file:prefix`` anywhere
-    completes from *refs* (the hub's scope)."""
+    completes from *refs* (the hub's scope), and an ``@`` alone the kinds of reference."""
     if text.startswith("/") and not line[:begin].strip():
         names = sorted(set(commands) | set(LOCAL_COMMANDS))
         matches = [name for name in names if name.startswith(text)]
@@ -205,8 +207,8 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
         # path has a space): used as they are, never prefixed again.
         prefix = text[len("@file:"):]
         return [ref for ref in refs(prefix) if ref.startswith("@file:")]
-    if text.startswith("@") and "@file:".startswith(text):
-        return ["@file:"]
+    if text.startswith("@"):
+        return [kind for kind in REFERENCE_KINDS if kind.startswith(text)]
     return []
 
 
@@ -1429,6 +1431,11 @@ class Repl:
                     if line:
                         feed.flush()
                         self.say(line)
+                elif kind == "status":                    # H412: a compaction, or a page being read
+                    line = status_line(event.get("status"))
+                    if line:
+                        feed.flush()
+                        self.say(line)
                 elif kind == "clarify" and isinstance(event.get("id"), str):
                     # A hub that ignored the poll header asks in the stream instead.
                     with self._lock:
@@ -1796,6 +1803,18 @@ def _wrap_point(text: str, start: int, width: int) -> int | None:
 
 
 _TOOL_MARKS = {"tool_start": "⋯", "tool_end": "✓", "tool_error": "✗"}
+
+
+def status_line(status: Any) -> str | None:
+    """One line about what the hub does before there is an answer (H412): a compaction and how
+    it ended, a page it reads."""
+    from .chat_prompts import card_safe
+
+    text = card_safe(status.get("text"))[:300] if isinstance(status, dict) else ""
+    done = bool(text) and status.get("phase") == "done"
+    if not text or (done and status.get("kind") != "compaction"):
+        return None
+    return f"  {'⋯' if not done else '✗' if status.get('outcome') in ('aborted', 'refused') else '✓'} {text}"
 
 
 def tool_line(event: Any) -> str | None:

@@ -2369,7 +2369,7 @@ def _validate_strict_attachment_request(req: ChatRequest):
 
         if (not req.require_full_attachments or len(req.attachments or []) != 1
                 or req.history_reference or req.board_references or req.cloud_history
-                or "@file:" in req.message or "@diff" in req.message
+                or any(mark in req.message for mark in ("@file:", "@diff", "@url:"))
                 or preappend_command_name(req.message) or side_question_command_name(req.message)):
             raise HTTPException(status_code=422, detail="invalid_workshop_source")
         if req.agent not in LOCAL_ONLY_AGENTS and not req.allow_workshop_cloud:
@@ -2397,6 +2397,17 @@ def _verify_workshop_passage(source: WorkshopChatSource, passage: ChatAttachment
                 and passage.text.strip() and passage.text in text):
             return
     raise HTTPException(status_code=409, detail="workshop_source_changed")
+
+
+async def _expand_references(req: ChatRequest, request: Request):
+    """What the message names with ``@file:``, ``@diff`` and ``@url:``. The message of a guest, on
+    a hub that can tell one from the owner, names nothing here: the files are the owner's, also
+    where the two share a conversation (H435)."""
+    from agents.core import context_refs
+
+    if _admin_configured() and _user_credential_required() and not _web_principal(request).admin:
+        return context_refs.refuse_all(req.message)
+    return await asyncio.to_thread(context_refs.expand, req.message)
 
 
 async def _attach_editor_attachments(req: ChatRequest, expansion):
@@ -2472,7 +2483,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # turn is appended: it is not a message for the model, so nothing is attached
         # or prefixed to it.
         checkpoint_command = preappend_command_name(req.message) is not None
-        expansion = None if checkpoint_command else await asyncio.to_thread(context_refs.expand, req.message)
+        expansion = None if checkpoint_command else await _expand_references(req, request)
         expansion = await _attach_editor_attachments(req, expansion)
         if expansion is not None:
             expansion = _attach_history_source(req, expansion, verified_history)
@@ -2731,19 +2742,24 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             except RuntimeError:
                 loop.call_soon_threadsafe(enqueue_progress, event)
 
-        def tool_progress(row):
-            # G11 (H544): already cut to tool/call id/status by the trail itself.
+        def row_progress(kind, row):
             try:
                 if asyncio.get_running_loop() is loop:
-                    enqueue_progress(("tool", row))
+                    enqueue_progress((kind, row))
                     return
             except RuntimeError:
                 pass
-            loop.call_soon_threadsafe(enqueue_progress, ("tool", row))
+            loop.call_soon_threadsafe(enqueue_progress, (kind, row))
 
+        def tool_progress(row):
+            # G11 (H544): already cut to tool/call id/status by the trail itself.
+            row_progress("tool", row)
+
+        from agents.core import turn_status
         from agents.core.observability.tool_events import turn_listener
         listening = turn_listener(tool_progress) if tool_events else nullcontext()
-        with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops, listening:
+        with (chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops,
+              listening, turn_status.listening(lambda row: row_progress("status", row))):      # H412
             collector.observe_progress(usage_progress)
             live_usage = collector
             await run_in_scope(collector, stops, usage_progress)
@@ -2991,6 +3007,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 yield f"data: {json.dumps({'type': 'outcome_progress', 'outcome': data})}\n\n"
             elif kind == "tool":
                 yield f"data: {json.dumps({'type': 'tool', 'event': data})}\n\n"
+            elif kind == "status":
+                yield f"data: {json.dumps({'type': 'status', 'status': data})}\n\n"
             elif kind == "clarify":
                 prompt, acknowledged = data
                 yield f"data: {json.dumps(safe_prompt(prompt))}\n\n"
@@ -3090,7 +3108,7 @@ async def chat_stream(req: ChatRequest, request: Request):
 
     checkpoint_command = preappend_command_name(req.message) is not None   # see /chat
     expansion = (None if checkpoint_command or refused is not None
-                 else await asyncio.to_thread(context_refs.expand, req.message))
+                 else await _expand_references(req, request))
     expansion = await _attach_editor_attachments(req, expansion)
     if expansion is not None:
         expansion = _attach_history_source(req, expansion, verified_history)

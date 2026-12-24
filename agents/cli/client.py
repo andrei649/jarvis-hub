@@ -503,7 +503,7 @@ class _Seen:
     def add(self, event: dict[str, Any]) -> None:
         if event.get("type") == "token":
             self.text += len(event.get("text") or "")
-        elif event.get("type") != "outcome_progress":   # each one replaces the last
+        elif event.get("type") not in ("outcome_progress", "status"):   # each one replaces the last
             self.others.append(event)
 
     def missing(self, replay: dict[str, Any]) -> Iterator[dict[str, Any]]:

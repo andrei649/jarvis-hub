@@ -191,7 +191,7 @@ ends the chat with one line, exit 1, and the same hint.
 | Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft |
 | Ctrl+L | redraw |
 | Esc Esc | discard the draft (Ctrl+Y brings it back) |
-| Tab, Shift+Tab | cycle completions: the slash commands this credential may run (`GET /api/commands`), the client commands below, and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
+| Tab, Shift+Tab | cycle completions: the slash commands this credential may run (`GET /api/commands`), the client commands below, the kinds of reference after an `@` (`@file:`, `@diff`, `@url:`), and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
 | Up, Down | history |
 | paste | bracketed paste: a multi-line paste is one message |
 

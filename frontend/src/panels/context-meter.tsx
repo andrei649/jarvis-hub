@@ -12,7 +12,7 @@
    The categories (system, tools, skills, memory, history, attachments) add up to `used`;
    `free` is the rest of the window. `last_compaction` (H390) is the newest one the audit log has
    for this conversation, with the hub's own words and whether its row is still as written. Read-only: nothing here compacts or changes the
-   conversation — /compress in the chat reports what the next turn's compaction will do. */
+   conversation: /compress in the chat does, and /compress --preview says what the next turn does by itself. */
 import React, { useState } from 'react';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';

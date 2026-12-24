@@ -24,6 +24,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from . import turn_status
+
 logger = logging.getLogger("jarvis.compaction")
 
 COMPACTED = "context.compacted "
@@ -169,6 +171,19 @@ async def record_command(orch: Any, session_id: str, lineage: dict, stored: str)
     return f" {proof(receipt)}" if receipt.row.get("fallback") or not receipt.confirmed else ""
 
 
+def done_line(row: dict) -> str:
+    """What a compaction a turn made left out, for the line shown while it goes on (H412)."""
+    count, images = int(row.get("evicted_turns") or 0), int(row.get("images_dropped") or 0)
+    parts = [f"{images} older {'image' if images == 1 else 'images'} left out"] if images else []
+    if count:
+        cause = FALLBACKS.get(str(row.get("fallback") or ""))
+        how = {"model": "summarised", "reused": "covered by the summary there was already",
+               "left_out": "left out"}.get(str(row.get("method")), "replaced by a fixed digest")
+        what = f"{count} older {'message' if count == 1 else 'messages'}"
+        parts.append(f"{cause}: {what} {how}" if cause else f"{what} {how}")
+    return "Compacted for this message: " + ("; ".join(parts) or "the older text was shortened")
+
+
 def fallback_line(receipt: Receipt) -> str:
     cause = FALLBACKS.get(str(receipt.row.get("fallback") or ""))
     if cause is None:
@@ -193,6 +208,8 @@ async def refuse(orch: Any, exc: BaseException, session_id: Any, *, agent: str =
     reason = getattr(exc, "reason", "")
     reason = reason if reason in REFUSALS else "unavailable"
     record_turn_notice(REFUSED_NOTICE, REFUSALS[reason])
+    if turn_status.unfinished(turn_status.COMPACTION):
+        turn_status.say(turn_status.COMPACTION, turn_status.DONE, REFUSALS[reason], outcome="refused")
     row = {"session": str(session_id or "")[:128], "reason": reason, **({"agent": str(agent)[:64]} if agent else {})}
     audit = getattr(orch, "audit", None)
 

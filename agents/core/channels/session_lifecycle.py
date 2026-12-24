@@ -488,7 +488,7 @@ class ChannelSessionLifecycle:
             return exc.reply
         except (SessionResetError, RewindRefused, OSError, ValueError, KeyError, TypeError):
             logger.warning("channel session change unavailable", exc_info=True)
-            return UNAVAILABLE
+            return session_commands.not_done(change, UNAVAILABLE)
 
     @staticmethod
     def _authorized(authorize) -> None:

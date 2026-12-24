@@ -317,10 +317,10 @@ def render(meter: dict, *, expand: bool = False) -> str:
 
 
 def compress_report(meter: dict) -> str:
-    """``/compress``: what compaction does for this conversation now — never a rewrite.
+    """``/compress --preview``: what compaction does for this conversation now — never a rewrite.
 
     Nerva compacts on the turn, inside the request it builds (the policy above), and
-    never edits the stored conversation. So a manual ``/compress`` reports, from the
+    never edits the stored conversation. So the preview reports, from the
     same policy, which of the three outcomes the next turn will take: nothing (below the
     soft tier), drop images (soft), or summarise older text (hard)."""
     tier = meter["compaction_tier"]
