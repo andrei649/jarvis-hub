@@ -118,5 +118,19 @@ describe('SessionsPanel retained conversation preview', () => {
   if (action === 'rename') fireEvent.click(screen.getByLabelText('rename chat-a'));
   expect(screen.queryByText('Safe answer')).toBeNull();
  });
-
+ it('pages through a long conversation and saves the page on screen (H640)', async () => {
+  const page = (start, count, more) => ({ schema_version: 1, session_id: 'chat-a', scope: 'retained_current_history', redacted: true, turn_count: count,
+   turns: Array.from({ length: count }, (_, i) => ({ turn: start + i, role: 'user', content: `orchard ${start + i}`, agent_id: null, timestamp: '' })),
+   ...(start ? { earlier_turns: start } : {}), ...more });
+  onTranscript = call => reply(200, call.params.get('from_turn') === '0' ? page(0, 100, { next_turn: 100 })
+   : call.params.get('from_turn') === '30' ? page(30, 100, {}) : page(130, 2, {}));
+  localStorage.clear(); const clicked = []; vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { clicked.push(this.getAttribute('href')); });
+  render(<SessionsPanel />); await open(); await screen.findByText('orchard 131');
+  expect(screen.getByText('130 earlier messages not shown')).toBeTruthy(); expect(screen.queryByLabelText('later messages of chat-a')).toBeNull();
+  fireEvent.click(screen.getByLabelText('earlier messages of chat-a')); await screen.findByText('orchard 30');
+  fireEvent.click(screen.getByLabelText('download retained conversation JSON chat-a')); await screen.findByText('Retained conversation JSON download requested');
+  expect(clicked).toEqual(['/sessions/chat-a/transcript?download=true&from_turn=30']);
+  fireEvent.click(screen.getByLabelText('earlier messages of chat-a')); await screen.findByText('orchard 0');
+  expect(screen.queryByLabelText('earlier messages of chat-a')).toBeNull(); expect(screen.getByLabelText('later messages of chat-a')).toBeTruthy();
+ });
 });

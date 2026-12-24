@@ -167,4 +167,10 @@ describe('Sessions branch and project review', () => {
     await screen.findByText('retry same branch request');
     expect(screen.getByLabelText('Copy through message 0').matches(':disabled')).toBe(true);
   });
+
+  it('says where the list of a long conversation starts (H640)', async () => {
+    onReview = () => reply(200, { ...review, turns: review.turns.map(t => ({ ...t, turn: t.turn + 40 })) });
+    await open();
+    expect(screen.getByText('This list starts at message 40. Nothing before it is copied.')).toBeTruthy();
+  });
 });

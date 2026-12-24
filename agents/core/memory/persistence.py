@@ -371,4 +371,7 @@ def delete_memory(session_id: str):
     if path.exists():
         path.unlink()
         logger.info(f"Memory deleted: {path}")
+    from agents.core.memory import earlier_turns
+
+    earlier_turns.path_for(_memory_dir(), session_id).unlink(missing_ok=True)   # H640
     _reindex(session_id)   # H574: its turns leave the search index with the snapshot

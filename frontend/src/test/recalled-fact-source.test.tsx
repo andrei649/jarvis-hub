@@ -55,7 +55,7 @@ it('reads both curated rings only after the completed reply owner clicks, then v
   expect(open).toHaveLength(2);
   fireEvent.click(open[0]);
   await within(dialog).findByText('I told Jarvis my favorite color is blue.');
-  expect(requests.some(path => path.includes('/sessions/older-chat/transcript?references=true'))).toBe(true);
+  expect(requests.some(path => path.includes('/sessions/older-chat/transcript?references=true&from_turn=2'))).toBe(true);
 });
 
 it('limits a narrowed phrase to the reply, reports no matches, and does not read for basic or demo', async () => {

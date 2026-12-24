@@ -16,6 +16,7 @@ from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
 from ..turn_notices import record_history_save_failure, record_saved_reply
+from . import earlier_turns
 from .local_hold import validated_contributors, validated_exchange
 from .persistence import (
     RewindPersistenceError,
@@ -267,6 +268,9 @@ class ConversationMemory:
         #: many turns each one let go by :meth:`evict` has on disk.
         self.last_used: dict[str, float] = {}
         self.evicted: dict[str, int] = {}
+        #: H640 — messages that left a full chat's window and are not on disk in its record
+        #: of earlier messages yet (a failed write): tried again with the next one.
+        self._leaving: dict[str, list[dict]] = {}
         self._dirty = set()
         #: H443 — the one check every turn written into a session passes first:
         #: ``async (session_id, channel, *, force=False)``. The hub installs it
@@ -524,6 +528,7 @@ class ConversationMemory:
             prior_turns = list(self.sessions[session_id])
             prior_revision = self.revisions.get(session_id, 0)
             was_dirty = session_id in self._dirty
+            prior_leaving = list(self._leaving.get(session_id, ()))
             source_scope = None
             if role == "user" and channel == "web" and session_id not in self.foreign_origins:
                 from ..context_refs import pending_history_source
@@ -542,7 +547,9 @@ class ConversationMemory:
                 raise ValueError("invalid reviewed workshop source")
             self.sessions[session_id].append(turn)
             if len(self.sessions[session_id]) > self.max_turns:
-                self.sessions[session_id].pop(0)
+                left = self.sessions[session_id].pop(0)
+                if self.persist:
+                    self._leaving.setdefault(session_id, []).append(left.to_dict())
             self.revisions[session_id] = self.revisions.get(session_id, 0) + 1
             self._dirty.add(session_id)
             saved = False
@@ -567,6 +574,7 @@ class ConversationMemory:
                 except Exception:
                     self.sessions[session_id] = prior_turns
                     self.revisions[session_id] = prior_revision
+                    self._leaving[session_id] = prior_leaving
                     if not was_dirty:
                         self._dirty.discard(session_id)
                     raise
@@ -600,6 +608,7 @@ class ConversationMemory:
         sourced = "history_source" in turn_dict or "board_sources" in turn_dict or "workshop_source" in turn_dict
         if not sourced:
             self._append_log_dict(session_id, turn_dict)
+        self._keep_leaving(session_id, turns_data, instance_id)
         if not self._write_snapshot(session_id, turns_data, instance_id, revision, require_rewind):
             return False
         if sourced:
@@ -607,6 +616,20 @@ class ConversationMemory:
         if draft is not None:
             draft.after_save(turn_dict)
         return True
+
+    def _keep_leaving(self, session_id: str, window: list[dict], instance_id: str | None) -> None:
+        """H640 — put what left the window on disk before the snapshot without it."""
+        left = self._leaving.get(session_id)
+        if not left:
+            return
+        try:
+            earlier_turns.keep(session_id, instance_id, left, window=window,
+                               checkpoints=self._rewind_checkpoint_mgr)
+        except Exception as exc:
+            record_history_save_failure(exc)
+            logger.warning("the oldest message of a full chat could not be kept: %s", type(exc).__name__)
+        else:
+            self._leaving.pop(session_id, None)
 
     def _write_snapshot(self, session_id, turns_data, instance_id, revision, require_rewind) -> bool:
         try:
@@ -679,6 +702,7 @@ class ConversationMemory:
                 self.instances.pop(session_id, None)
                 self.foreign_origins.pop(session_id, None)
                 self.revisions.pop(session_id, None)
+                self._leaving.pop(session_id, None)
                 self.evicted.pop(session_id, None)
                 self.last_used.pop(session_id, None)
                 self.rewound_sessions.discard(session_id)
@@ -690,6 +714,7 @@ class ConversationMemory:
                 self.instances.clear()
                 self.foreign_origins.clear()
                 self.revisions.clear()
+                self._leaving.clear()
                 self.evicted.clear()
                 self.last_used.clear()
                 self.rewound_sessions.clear()

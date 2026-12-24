@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable
@@ -21,7 +22,7 @@ from typing import Optional
 from ..action_origin import INBOUND_ACTION_ORIGIN, origin_for_channel
 from ..security import taint
 from ..turn_runtime import TurnAbandoned, run_abandoned
-from . import persistence
+from . import earlier_turns, persistence
 from .conversation import ConversationMemory, UnverifiedRewind
 from .graph import KnowledgeGraph, create_graph
 from .seed_graph import seed_graph
@@ -362,7 +363,7 @@ class MemoryManager:
                     raise ContinuationRefused(exc.reason, exc.status) from exc
                 if imported or ContinuationStore(manager).seed(session_id) is not None:
                     async with self.conversation._lock:
-                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id, paged=True)
+                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
                         self.conversation.current_session_id = session_id
                         return True
             try:
@@ -452,7 +453,7 @@ class MemoryManager:
 
                     from ..session_continuation import _load_locked
                     async with self.conversation._lock:
-                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id, paged=True)
+                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
             self._bind_history_instance(session_id)
             self._check_rewind_head_before_append(session_id)
             if tool_activity is not None and (role != "assistant" or imported or _EMBED_UNTRUSTED.get() or _turn_untrusted()
@@ -619,6 +620,11 @@ class MemoryManager:
                     or rows[ticket.cut_index].get("role") != "user"):
                 raise RewindRefused("conversation tail changed")
             prefix = rows[:ticket.cut_index]
+            try:
+                # H640: from here on the append log holds undone messages it does not mark.
+                earlier_turns.settle(sid, ticket.instance_id, cp, window=rows, mark=True)
+            except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+                raise RewindRefused("conversation rewind not persisted") from exc
             previous = None
             new_digest = None
             replaced = False

@@ -127,7 +127,7 @@ Use a branch to try a different answer while keeping the original conversation. 
 
 The branch is an independent Nerva text import, even for a native original. Renaming, continuing or deleting one leaves the other intact. Only the displayed redacted text, roles and timestamps through the cutoff are copied. Check the preview for sensitive text the scanner might miss. Hidden instructions, agent IDs, tool calls, attachments and permissions stay behind. Import restrictions still apply. The branch retains its source ID after deletion of the original.
 
-Review covers the retained history of the selected part, up to 100 turns including hidden messages. The transcript limit is 2 MiB. Each copied message needs nonempty text of at most 32,768 characters and a timestamp with a time zone. The encoded copy must fit within 512 KiB. Try an earlier cutoff if it is too large. Editor conversations keep their separate folder scope.
+Review covers the retained history of the selected part, up to 100 turns including hidden messages. The transcript limit is 2 MiB. Each copied message needs nonempty text of at most 32,768 characters and a timestamp with a time zone. The encoded copy must fit within 512 KiB. Try an earlier cutoff if it is too large. For a longer conversation the list holds its newest messages and says where it starts; nothing before that is copied. Editor conversations keep their separate folder scope.
 
 **Move the original.** Choose the destination under **Original chat project** and check every listed ID before confirming. A move covers the continuation family and other saved parts of the same split Hermes import. Independent copies keep their own placement. Choose **Unfiled** to detach, including when a linked board is missing. Moving preserves titles, archive status, pins and messages. A placement change can prevent offline undo of an import. If a move loses its confirmation, review the current placements before trying again.
 
@@ -161,11 +161,18 @@ From an owner terminal, the same search runs over the same conversations.
 nerva sessions search "orchard planting"
 nerva sessions search "orchard planting" --all --json
 nerva sessions transcript SESSION_ID -o conversation.json
+nerva sessions transcript SESSION_ID --all -o conversation.json
 ```
 
 Each line names the conversation and the message number. Without `--all`, continue with the printed `--cursor` and the same words.
 
-Search also covers a chat that you keep longer than 100 messages (**Max turns per session** in the settings) or that holds more text than a copy may. Opening the chat again from the list, **Review source**, `nerva sessions transcript`, copies and transfers still refuse it. To read around such a match, [ask a local model](#ask-a-local-model-to-search). A chat that has reached its limit drops its oldest message with each new one, so the message numbers move down by one.
+A conversation is complete however long it grows. A model is still sent only its newest messages, 100 unless you change **Max turns per session** in the settings; the older ones stay on the hub, and search, reading and `nerva sessions transcript` cover them. A message keeps its number.
+
+A long conversation comes a page at a time, up to 100 messages. In **Sessions**, a preview shows the newest page and says how many messages come before it: **earlier** and **later** turn the pages, and **download JSON** saves the page on screen. In the terminal, `nerva sessions transcript SESSION_ID --all -o conversation.json` writes every message. Such a file is for reading; it cannot be restored.
+
+Every way back works for a long conversation: the list, **Continue this conversation**, `nerva chat --resume` and `--continue`, Telegram and an editor. **Continue** and an editor's fork start the new conversation from the newest messages that fit in 100 messages and 512 KiB. The original keeps all of them. A portable file for another profile holds at most 100 messages, so a longer conversation is refused there, not cut.
+
+The first search after an update gathers the older messages of conversations that were full before it. It can say that the result is not complete while it does; search again. In one case they cannot be told apart from text you took back: a conversation that was already full and had a rollback in it. Its older messages stay out, and the search says that some history was unavailable.
 
 **API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. The unopened history scan stops at 5,000 matches, 10,000 records or its three-second processing budget. A skipped snapshot can also make coverage incomplete. Native mobile is unchanged.
 
@@ -175,7 +182,7 @@ In desktop Chat, sign in as the owner with admin access, select **Frigga** with 
 
 > Use session_search to find “orchard” in my chat history. Follow next_cursor until you find the planting date. Tell me which conversation it came from.
 
-The model can also list your conversations, read one from the start, or read the messages around a match. Each of these comes in pages. It finds a match again by its number and time together, so a full chat that moved on in the meantime does not show it a neighbouring message.
+The model can also list your conversations, read one from the start, or read the messages around a match. Each of these comes in pages. It finds a match again by its number and time together, so it is never shown another message in its place.
 
 The model decides whether to call the tool and follow another page. It can narrow the search to one session or speaker. If a page is too large, request fewer hits. Restart a changed search from the first page. Use manual search above to check the original.
 

@@ -6,7 +6,8 @@ unreachable, and a search slowed down as history grew. Hermes answers the same q
 an FTS5 index over all of its history (``state.db`` messages FTS, with a ``unicode61`` +
 CJK-bigram tokenizer). This module is Nerva's equivalent:
 
-* ``<data root>/session_index.db`` holds one row per turn — the session file's stem, the
+* ``<data root>/session_index.db`` holds one row per turn, those that left a full chat's
+  window included (``earlier_turns``, H640) — the session file's stem, the
   session id from the payload, the turn index, role, timestamp, agent, an image-derived
   flag and the turn's content (the first :data:`MAX_TURN_CHARS`, as the scan reads) —
   with an FTS5 table over the turn's :func:`cjk_fts.index_text` segmentation (CJK runs as
@@ -61,7 +62,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from agents.core.memory import cjk_fts, local_hold
+from agents.core.memory import cjk_fts, earlier_turns, local_hold
 from agents.core.memory.private_db import PRIVATE_MODE, ensure_private
 from agents.core.session_files import is_session_snapshot_payload, is_session_stem
 from agents.core.validation import is_valid_session_id
@@ -75,12 +76,15 @@ PENDING_NAME = "session_index.forget"
 #: no-FTS5 fallback.
 FTS5_MODULE = "fts5"
 #: Bumped when tables or snapshot classification change; an older index is rebuilt.
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 #: The turn prefix the index stores and matches — the scan reads the same prefix.
-MAX_TURN_CHARS = 20_000
+MAX_TURN_CHARS = 1_000_000
 #: A snapshot larger than this is recorded as skipped, never parsed.
 MAX_INDEX_SNAPSHOT_BYTES = 64_000_000
 NON_SESSION_DIGEST = "non-session"
+#: A longer record of older messages is left to the next search: the save hook would read
+#: all of it again for each new message.
+MAX_HOOK_BYTES = 2_000_000
 #: Busy timeout (seconds) for a search or a removal opening the index.
 OPEN_TIMEOUT = 5.0
 #: Busy timeout (seconds) for the save hook: a busy index is skipped, never waited on.
@@ -145,7 +149,8 @@ _TABLES = (
     "CREATE VIRTUAL TABLE turn_fts USING {module}(seg, tokenize='{tokenize}')",
     "CREATE TABLE sessions (stem TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL,"
     " size INTEGER NOT NULL, indexed INTEGER NOT NULL, session_id TEXT NOT NULL DEFAULT '',"
-    " nturns INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '')",
+    " nturns INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '',"
+    " partial INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE turns (id INTEGER PRIMARY KEY, stem TEXT NOT NULL,"
     " session_id TEXT NOT NULL, turn_idx INTEGER NOT NULL, role TEXT NOT NULL,"
     " content TEXT NOT NULL, ts TEXT, agent_id TEXT, media INTEGER NOT NULL,"
@@ -365,6 +370,24 @@ def read_snapshot(path: Path, limit: int, *, size: int | None = None) -> tuple[d
     return None, "non-session"
 
 
+def read_history(path: Path, limit: int, *, size: int | None = None) -> tuple[dict | None, str]:
+    """:func:`read_snapshot` with every message of the chat in ``turns``, numbered as every
+    reader numbers them, and ``partial`` true when some of its text is known to be missing."""
+    payload, classification = read_snapshot(path, limit, size=size)
+    if payload is None:
+        return payload, classification
+    turns, _first, complete = earlier_turns.joined(path.parent, payload)
+    long = any(isinstance(turn, dict) and isinstance(turn.get("content"), str)
+               and len(turn["content"]) > MAX_TURN_CHARS for turn in turns)
+    return {**payload, "turns": turns, "partial": long or not complete}, classification
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    """What says that a chat changed: its snapshot's time, and the size of both its files."""
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size + earlier_turns.size_of(path.parent, path.stem)
+
+
 def _fields(turn: object) -> tuple[str, str, str | None, str | None, int, int, str | None] | None:
     """What the index stores of one turn, or None for a turn it skips. The last two fields are
     what the turn says by itself about who may see it, and the mark it shares with its answer:
@@ -393,11 +416,11 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
     re-read, ``"skipped"`` when no session is indexed (including unrelated JSON),
     and ``"gone"`` when it vanished."""
     try:
-        st = path.stat()
+        mtime_ns, size = _stamp(path)
+        payload, classification = read_history(path, MAX_INDEX_SNAPSHOT_BYTES, size=path.stat().st_size)
     except OSError:
         _drop(conn, stem)
         return "gone"
-    payload, classification = read_snapshot(path, MAX_INDEX_SNAPSHOT_BYTES, size=st.st_size)
     known = conn.execute(
         "SELECT indexed, session_id, nturns, digest FROM sessions WHERE stem=?", (stem,)
     ).fetchone()
@@ -405,7 +428,7 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
         _drop(conn, stem)
         conn.execute(
             "INSERT INTO sessions (stem, mtime_ns, size, indexed, digest) VALUES (?, ?, ?, 0, ?)",
-            (stem, st.st_mtime_ns, st.st_size,
+            (stem, mtime_ns, size,
              NON_SESSION_DIGEST if classification == "non-session" else ""),
         )
         return "skipped"
@@ -437,11 +460,12 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
         conn.execute("INSERT INTO turn_fts (rowid, seg) VALUES (?, ?)",
                      (cur.lastrowid, cjk_fts.index_text(content)))
     conn.execute(
-        "INSERT INTO sessions (stem, mtime_ns, size, indexed, session_id, nturns, digest)"
-        " VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT(stem) DO UPDATE SET"
+        "INSERT INTO sessions (stem, mtime_ns, size, indexed, session_id, nturns, digest, partial)"
+        " VALUES (?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT(stem) DO UPDATE SET"
         " mtime_ns=excluded.mtime_ns, size=excluded.size, indexed=1,"
-        " session_id=excluded.session_id, nturns=excluded.nturns, digest=excluded.digest",
-        (stem, st.st_mtime_ns, st.st_size, sid, len(turns), digest.hexdigest()),
+        " session_id=excluded.session_id, nturns=excluded.nturns, digest=excluded.digest,"
+        " partial=excluded.partial",
+        (stem, mtime_ns, size, sid, len(turns), digest.hexdigest(), int(payload["partial"])),
     )
     return "append" if start else "full"
 
@@ -453,10 +477,9 @@ def _on_disk(root: Path) -> dict[str, tuple[int, int]]:
             if not is_session_stem(path.stem):
                 continue
             try:
-                st = path.stat()
+                found[path.stem] = _stamp(path)
             except OSError:
                 continue
-            found[path.stem] = (st.st_mtime_ns, st.st_size)
     return found
 
 
@@ -522,6 +545,8 @@ def index_session(root: Path, session_id: str, *, timeout: float | None = None) 
     if not (path.is_file() and is_session_stem(session_id)):
         forget_sessions(root, [session_id])
         return True
+    if earlier_turns.size_of(Path(root), session_id) > MAX_HOOK_BYTES:
+        return False
     try:
         conn = open_index(root, timeout=HOOK_TIMEOUT if timeout is None else timeout)
     except IndexUnavailable as exc:

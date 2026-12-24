@@ -48,6 +48,10 @@ that the model answers is an exchange.
   source. What Nerva sent on its own since the exchange that is taken back, such as a reminder
   or a job's result, stays. Plan mode and the model, effort and personality set here are kept; a `/loop` and a
   `--once` choice follow the conversation but stay with the original of a `/branch`.
+- **A long conversation.** `/undo`, `/retry`, `/branch` and `/compress` work on the messages the
+  chat still loads (**Max turns per session**, 100 unless you change it). When there are older
+  ones, the answer says how many are not in the new session; the original keeps them. `/save`
+  writes the newest 100 and says which message it starts at.
 - **Imported history.** A conversation imported from another tool is not copied from chat, so
   `/undo`, `/retry`, `/branch` and `/compress` refuse there; copy it from Sessions on the desktop,
   where it keeps its mark.

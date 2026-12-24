@@ -448,12 +448,31 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
     users = exchanges(orch, turns)
     if change.kind == "undo":
         notes = getattr(orch, "notes", None)
-        return undone(turns, users, change, notes.context_for(source) if notes is not None else "")
-    if change.kind == "retry":
-        return _prepare_retry(orch, source, turns, users)
-    if change.kind == "branch":
-        return _prepare_branch(orch, source, turns, users, change)
-    return await _prepare_compress(orch, turns, users, change)
+        prepared = undone(turns, users, change, notes.context_for(source) if notes is not None else "")
+    elif change.kind == "retry":
+        prepared = _prepare_retry(orch, source, turns, users)
+    elif change.kind == "branch":
+        prepared = _prepare_branch(orch, source, turns, users, change)
+    else:
+        prepared = await _prepare_compress(orch, turns, users, change)
+    earlier = await asyncio.to_thread(_not_loaded, orch, source, turns)
+    if earlier:
+        prepared.lead += (f" The {_count(earlier, 'oldest message')} of this long conversation "
+                          f"{'is' if earlier == 1 else 'are'} not in the new session; the original ({source}) keeps "
+                          f"{'it' if earlier == 1 else 'them'}.")
+        if prepared.branch_from:
+            prepared.branch_from["through_turn"] += earlier         # numbered as every reader numbers them
+    return prepared
+
+
+def _not_loaded(orch, source: str, turns: list[dict]) -> int:
+    """H640 — how many messages of *source* come before those a session change works on."""
+    from .memory import earlier_turns, persistence
+
+    instance = getattr(orch.memory.conversation, "instances", {}).get(source)
+    _turns, first, _complete = earlier_turns.joined(
+        persistence.memory_dir(), {"session_id": source, "instance_id": instance, "turns": turns})
+    return first
 
 
 async def fill(orch, source: str, target: str, prepared: Prepared) -> None:

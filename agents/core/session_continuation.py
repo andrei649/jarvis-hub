@@ -512,15 +512,25 @@ def _fresh_editor_session(sid) -> bool:
     return acp_sessions.get(sid) is not None
 
 
-def _load_locked(orch, sid, *, saved_only=False, paged=False):
+def _load_locked(orch, sid, *, saved_only=False):
     """Normal callers hold both memory locks. Saved-only reads never touch live memory.
-    *paged* lifts the size limits of a copy; its caller must not seed anything with the result."""
+    A chat is loaded at the owner's own length (``memory.max_turns``): the limits of a copy
+    bound only what a continuation is seeded with (:func:`_carried`)."""
     from .foreign_history import seed as foreign_seed
     from .foreign_history import status_locked, validate_turn_lineage
     from .memory import persistence
     from .memory.conversation import Turn, restored_media
 
     conversation = None if saved_only else orch.memory.conversation
+    if conversation is not None and sid in getattr(conversation, "pending_rewinds", ()):
+        # An undone chat after a restart: only the check of its durable head lifts the hold
+        # its history is under. Loading it past that would leave it unreadable (H640).
+        from .memory.manager import RewindRefused
+
+        try:
+            orch.memory._ensure_rewind_ready(sid, activate=False)
+        except RewindRefused as exc:
+            raise ContinuationRefused("invalid_history") from exc
     with orch.checkpoints._lock:
         instance, legacy = history_identity(orch.checkpoints._conn, sid)
         head = rewind_head(orch.checkpoints._conn, sid)
@@ -583,7 +593,7 @@ def _load_locked(orch, sid, *, saved_only=False, paged=False):
             if head is None or conversation.revisions.get(sid) != head[1]:
                 raise ContinuationRefused("invalid_history")
         else:
-            seed_json(turns, paged=paged)
+            seed_json(turns, paged=True)
         return turns
     path = persistence.memory_dir() / f"{sid}.json"
     if saved_only and (path.is_symlink() or path.is_junction()):
@@ -592,10 +602,9 @@ def _load_locked(orch, sid, *, saved_only=False, paged=False):
     if path.exists():
         # Never silently fall back to an old seed when a newer snapshot is corrupt.
         try:
-            limit = MAX_PAGED_BYTES if paged else MAX_SEED_BYTES + 4096
             with path.open("rb") as stream:
-                raw = stream.read(limit + 1)
-            if len(raw) > limit:
+                raw = stream.read(MAX_PAGED_BYTES + 1)
+            if len(raw) > MAX_PAGED_BYTES:
                 raise ValueError
             document = json.loads(raw)
             if not isinstance(document, dict) or document.get("session_id") != sid:
@@ -624,7 +633,7 @@ def _load_locked(orch, sid, *, saved_only=False, paged=False):
                         or known != instance):
                     raise ContinuationRefused("invalid_history")
             else:
-                seed_json(turns, paged=paged)
+                seed_json(turns, paged=True)
                 if origin.tainted:
                     validate_turn_lineage(orch.checkpoints, sid, turns)
         except (OSError, ValueError, TypeError):
@@ -736,7 +745,7 @@ async def prepare_session(orch, sid):
     _check_addressable(orch, sid)
     async with orch.memory._lock, orch.memory.conversation._lock:
         try:
-            _load_locked(orch, sid, paged=True)
+            _load_locked(orch, sid)
         except ForeignHistoryRefused as exc:
             raise ContinuationRefused(exc.reason, exc.status) from exc
 
@@ -751,17 +760,41 @@ async def load_for_paging(orch, sid):
     try:
         if sid in orch.memory.conversation.sessions:
             async with orch.memory._lock, orch.memory.conversation._lock:
-                return _load_locked(orch, sid, paged=True)
-        return await asyncio.to_thread(_load_locked, orch, sid, saved_only=True, paged=True)
+                return _load_locked(orch, sid)
+        return await asyncio.to_thread(_load_locked, orch, sid, saved_only=True)
     except ForeignHistoryRefused as exc:
         raise ContinuationRefused(exc.reason, exc.status) from exc
+
+
+def _carried(turns):
+    """The newest messages of *turns* that fit a continuation, from a question on. The chat
+    they come from keeps all of them, and the new chat's lineage names it."""
+    try:
+        seed_json(turns)
+        return turns
+    except ContinuationRefused as exc:
+        if exc.reason != "invalid_or_oversized_history":
+            raise
+        oversized = exc
+    kept, size = [], 2
+    for turn in reversed(turns):
+        size += len(json.dumps(turn, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")) + 1
+        if len(kept) == MAX_TURNS or size > MAX_SEED_BYTES:
+            break
+        kept.append(turn)
+    if not kept:
+        raise oversized         # its last message alone is more than a copy may hold
+    kept.reverse()
+    question = next((index for index, turn in enumerate(kept) if turn["role"] == "user"), 0)
+    return kept[question:]
 
 
 async def create_continuation(orch, source, request, *, child_id=None):
     """Continue *source* in a new conversation. H542 review: an editor conversation
     (``acp_…``, bound to a folder) is continued only into another editor conversation
     (*child_id* ``acp_…``, which the editor routes bind and index); a HUD continuation of it
-    would carry the editor's history into the HUD's wider file scope, so it is refused."""
+    would carry the editor's history into the HUD's wider file scope, so it is refused.
+    A chat longer than a copy may be is continued from its newest messages (:func:`_carried`)."""
     from .acp import sessions as acp_sessions
     from .foreign_history import ForeignHistoryRefused
 
@@ -793,11 +826,14 @@ async def create_continuation(orch, source, request, *, child_id=None):
                 raise ContinuationRefused("source_clock_unavailable")
             try:
                 turns = _load_locked(orch, source)
+                carried = _carried(turns)
                 # No await from captured history through the one SQLite activation
                 # commit. Cancellation/response loss after commit resolves by request ID.
-                created = store.create(source, request, turns, clock, child_id=child_id)
+                created = store.create(source, request, carried, clock, child_id=child_id)
             except ForeignHistoryRefused as exc:
                 raise ContinuationRefused(exc.reason, exc.status) from exc
+    if len(carried) < len(turns):
+        created = {**created, "earlier_turns": len(turns) - len(carried)}
     await _inherit_standing(orch, source, created)
     if isinstance(created, dict) and created.get("session_id"):
         from .session_runtime import carry_choices

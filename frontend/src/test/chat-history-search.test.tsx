@@ -47,7 +47,7 @@ it('searches saved message text, verifies the exact source, and resumes only on 
   expect(selected).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Review source' }));
   await screen.findByText('We recorded the exact old decision here.');
-  expect(apiGet).toHaveBeenCalledWith('/sessions/old-session/transcript?references=true', { admin: true });
+  expect(apiGet).toHaveBeenCalledWith('/sessions/old-session/transcript?references=true&from_turn=31', { admin: true });
   expect(screen.getByText(/typed message will stay/)).toBeTruthy();
   expect(apiPost).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));

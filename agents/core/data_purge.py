@@ -548,11 +548,12 @@ def _purge_memory_at_rest(root: Path, live_session_ids: Iterable[str] = ()) -> d
     sessions = {s for s in live_session_ids if is_valid_session_id(s)}
     for jl in root.glob("*.jsonl"):
         stem = jl.stem
+        stem = stem.removesuffix(".earlier")          # H640: a full chat's older messages
         if stem not in _NON_SESSION_JSONL and is_valid_session_id(stem):
             sessions.add(stem)
     for sid in sorted(sessions):
         removed = False
-        for suffix in (".json", ".jsonl"):
+        for suffix in (".json", ".jsonl", ".earlier.jsonl"):
             p = root / f"{sid}{suffix}"
             if p.exists():
                 p.unlink()

@@ -55,7 +55,7 @@ from pydantic import (
 from agents.core import chat_cloud_history, session_prune
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
-from agents.core.memory.session_search import CURSOR_PATTERN
+from agents.core.memory.session_search import CURSOR_PATTERN, MAX_AROUND_TURN
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
@@ -759,8 +759,14 @@ async def mark_session_reply(session_id: str, body: SessionReadRequest):
 
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
-                                 transfer: bool = False, read_state: bool = False):
-    """Preview or download retained user/assistant text with secret redaction."""
+                                 transfer: bool = False, read_state: bool = False,
+                                 from_turn: Annotated[int | None, Query(ge=0, le=MAX_AROUND_TURN)] = None):
+    """Preview or download retained user/assistant text with secret redaction.
+
+    One page of at most 100 messages: the newest, or those from message number ``from_turn``
+    on. ``earlier_turns`` counts the messages before the page (absent at the start of the
+    chat); ``next_turn`` is where the next page starts (absent at its end). A ``transfer`` is
+    never a page: a chat longer than a copy may be is refused."""
     from fastapi.responses import Response
 
     from agents.core.session_continuation import ContinuationRefused
@@ -770,10 +776,11 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        if (transfer and references) or (read_state and (transfer or download or references)):
+        if ((transfer and (references or from_turn is not None))
+                or (read_state and (transfer or download or references))):
             raise ContinuationRefused("invalid_projection", 422)
         raw = await read_transcript(orch, session_id, references=references, transfer=transfer,
-                                    read_state=read_state)
+                                    read_state=read_state, page=not transfer, from_turn=from_turn)
     except ContinuationRefused as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     except Exception:

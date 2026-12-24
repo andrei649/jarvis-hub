@@ -1,5 +1,8 @@
 """Shared, bounded pages over owner-readable retained transcripts: search, list, read.
 
+A conversation is all its messages, those that left a full chat's window included
+(``earlier_turns``, H640); a message keeps its number while the chat grows.
+
 One rule decides what a caller may page through. The owner's own doors (the admin route,
 the terminal, the strictly local desktop chat) reach every retained conversation. Any
 other permitted model turn (*saved_only*) reaches the saved snapshots, never an import or
@@ -19,7 +22,7 @@ import logging
 import secrets
 import time
 
-from agents.core.memory import persistence
+from agents.core.memory import earlier_turns, persistence
 from agents.core.memory.local_hold import held_turns
 from agents.core.security.quarantine import detect_injection_normalized
 from agents.core.security.rag_guard import REDACTION
@@ -33,6 +36,8 @@ _SEARCH_PAGE_BUDGET = 100
 _SEED_SCAN_MAX_ROWS = 10_000
 _SEED_SCAN_SECONDS = 3.0
 _SEED_MAX_MATCHES = 5_000
+#: One search's share of gathering what full chats dropped before those messages were kept.
+_SETTLE_SECONDS = 2.0
 #: How long a page waits for a conversation that is answering before it goes on without it.
 #: A turn that searches holds its own lease, so two searching turns must not wait on each
 #: other for the length of a turn.
@@ -168,6 +173,7 @@ async def search_page(orch, query, *, limit, cursor=None, session_id=None, role=
     from agents.core.memory.session_search import owner_candidates, preflight
 
     clean = preflight({"query": query, "limit": limit, "session_id": session_id, "role": role})
+    settled = await asyncio.to_thread(earlier_turns.settle_all, orch.checkpoints, seconds=_SETTLE_SECONDS)
     candidates = await asyncio.to_thread(owner_candidates, clean["query"],
                                           session_id=session_id, role=role, open_only=not local_reader)
     terms = candidates["terms"]
@@ -214,6 +220,7 @@ async def search_page(orch, query, *, limit, cursor=None, session_id=None, role=
             break
         hits.append({"session_id": sid, **hit})
     stopped_by = candidates["stopped_by"] or (
+        "indexing" if not settled else
         "scan_cap" if seed_capped else
         "history_unavailable" if unavailable else page_stop
     )
@@ -228,10 +235,9 @@ async def read_page(orch, session_id, *, limit, cursor=None, around_turn=None, a
     """Return *limit* messages of one conversation for a model, oldest first.
 
     A cursor stays valid while the messages before it are the same, so a chat that grows can be
-    read on. A chat at ``memory.max_turns`` drops its oldest message with each new one: its
-    cursor then answers SearchChanged, and every later message moves down one number.
-    *around_turn* centres the page on that message; with *around_timestamp* (both come with a
-    hit) it is found again after such a move, and is TurnNotFound once it was dropped.
+    read on, a full one too. *around_turn* centres the page on that message; with
+    *around_timestamp* (both come with a hit) it is found by its time, so also after a chat
+    from an older version got its first messages back, and is TurnNotFound once it is gone.
     """
     if saved_only and not await asyncio.to_thread(_has_snapshot, session_id):
         raise HistoryUnavailable
@@ -300,13 +306,13 @@ def _title_held(row):
     question is shown only when that question was recorded as open: the question itself may have
     dropped out of a full chat. One the owner typed or imported is held while a kept message is,
     or when the messages cannot be read; so is the name a continued chat has from it."""
-    from agents.core.memory.session_index import MAX_INDEX_SNAPSHOT_BYTES, read_snapshot
+    from agents.core.memory.session_index import MAX_INDEX_SNAPSHOT_BYTES, read_history
     from agents.core.session_titles import OPEN_TITLE, TITLE_ORIGIN, TYPED_TITLES
 
     meta = json.loads(row["metadata"])
     if meta.get("title_source") not in TYPED_TITLES and meta.get(TITLE_ORIGIN) not in TYPED_TITLES:
         return meta.get(OPEN_TITLE) is not True
-    payload, _ = read_snapshot(persistence.memory_dir() / f"{row['id']}.json", MAX_INDEX_SNAPSHOT_BYTES)
+    payload, _ = read_history(persistence.memory_dir() / f"{row['id']}.json", MAX_INDEX_SNAPSHOT_BYTES)
     return payload is None or any(held_turns(payload["turns"]))
 
 

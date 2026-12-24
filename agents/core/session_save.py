@@ -11,6 +11,7 @@ moment: the command and its answer have already been added to it by then.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -33,7 +34,7 @@ async def save_command(ctx) -> str:
     if not sid:
         return "There is no conversation here to save."
     try:
-        raw = await read_transcript(orch, str(sid))
+        raw = await read_transcript(orch, str(sid), page=True)
     except ContinuationRefused as exc:
         return f"The conversation was not saved ({exc.reason.replace('_', ' ')})."
     done = await asyncio.to_thread(_exporter(orch).export_transcript, raw)
@@ -41,6 +42,10 @@ async def save_command(ctx) -> str:
         sent = await _attach(orch, ctx.principal, raw, done)
         note = {True: " It is attached here.", None: "",
                 False: " It could not be attached here; the file is on the hub."}[sent]
+        earlier = json.loads(raw).get("earlier_turns", 0)
+        if earlier:
+            note += (f" It starts at message {earlier + 1}; `nerva sessions transcript {sid} --all` "
+                     "writes the earlier ones too.")
         answer = f"Saved {done['bytes']:,} bytes to {done['path']}. Known secrets are redacted.{note}"
     elif done["reason"] == APPROVAL_REQUIRED:
         answer = await _ask(ctx, str(sid))
@@ -168,7 +173,7 @@ async def _write(orch, payload: dict) -> tuple[dict, bytes]:
     if str(exporter.reports_dir.resolve()) != payload["path"]:
         return _refused("folder_changed"), b""
     try:
-        raw = await read_transcript(orch, sid)
+        raw = await read_transcript(orch, sid, page=True)
     except ContinuationRefused as exc:
         return _refused(exc.reason), b""
     done = await asyncio.to_thread(exporter.export_transcript, raw, approved=True)

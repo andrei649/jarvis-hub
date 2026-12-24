@@ -193,7 +193,8 @@ function appendUniqueSessions(current: any[], incoming: any[]): any[] {
 type RetainedTranscript = {
   schema_version: 1; session_id: string; scope: 'retained_current_history'; redacted: true;
   turn_count: number;
-  turns: { role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
+  turns: { turn?: number; role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
+  earlier_turns?: number; next_turn?: number;   // H640: one page of a long conversation
   read_state?: ReadState; read_revision?: string | null;
 };
 
@@ -201,6 +202,7 @@ function validTranscript(value: any, sid: string): value is RetainedTranscript {
   return value?.schema_version === 1 && value.session_id === sid
     && value.scope === 'retained_current_history' && value.redacted === true
     && Array.isArray(value.turns) && value.turns.length <= 100
+    && [value.earlier_turns, value.next_turn].every(at => at === undefined || (Number.isSafeInteger(at) && at > 0))
     && value.turn_count === value.turns.length
     && value.turns.every((turn: any) => turn && (turn.role === 'user' || turn.role === 'assistant')
       && typeof turn.content === 'string' && turn.content.length <= 2 * 1024 * 1024
@@ -217,6 +219,9 @@ function transcriptRefusal(error: any): string {
 }
 
 const transcriptPath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/transcript`;
+/** H640 — where the page before this one starts, or null when it is the first. */
+const earlierPage = (data: RetainedTranscript): number | null =>
+  data.earlier_turns && Number.isSafeInteger(data.turns[0]?.turn) ? Math.max(0, data.turns[0].turn! - 100) : null;
 const readStatePath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/read-state`;
 
 /** H440 third review — what a refused delete did before it stopped: the hub's refusal of a
@@ -269,7 +274,7 @@ export function SessionsPanel() {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());   // H141: chats picked for a delete
   const [pruning, setPruning] = useState(false);
   const [preview, setPreview] = useState<{ sid: string; loading: boolean; data: RetainedTranscript | null;
-    error: string; downloading: boolean; marking: boolean; stale: boolean; note: string } | null>(null);
+    error: string; downloading: boolean; marking: boolean; stale: boolean; note: string; from?: number } | null>(null);
   const previewGeneration = useRef(0);
   const clearPreview = useCallback(() => { ++previewGeneration.current; setPreview(null); }, []);
   const requestGeneration = useRef(0);
@@ -445,22 +450,24 @@ export function SessionsPanel() {
     }
   }, [archived, projectFilter, activityReady, readStatusReady, loading, nextCursor]);
 
-  const openPreview = async (sid: string) => {
+  const openPreview = async (sid: string, from?: number) => {
     const generation = ++previewGeneration.current;
     const current = () => mounted.current && previewGeneration.current === generation;
     setPreview({ sid, loading: true, data: null, error: '', downloading: false, marking: false, stale: false, note: '' });
     try {
-      const result = await apiGet(`${transcriptPath(sid)}${readStatusReady ? '?read_state=true' : ''}`, { admin: true });
+      const withState = readStatusReady && from === undefined;
+      const query = from !== undefined ? `?from_turn=${from}` : withState ? '?read_state=true' : '';
+      const result = await apiGet(`${transcriptPath(sid)}${query}`, { admin: true });
       if (!current()) return;
       if (!validTranscript(result, sid)) throw new Error('Invalid retained conversation response');
       const hasReadState = READ_STATES.includes(result.read_state)
         && (['read', 'unread', 'unmarked'].includes(result.read_state)
           ? readRevision(result.read_revision) : result.read_revision === null);
-      if (readStatusReady && !hasReadState) setReadStatusUnavailable(true);
-      if (readStatusReady && hasReadState) {
+      if (withState && !hasReadState) setReadStatusUnavailable(true);
+      if (withState && hasReadState) {
         setList(previous => previous.map(row => sessionIdentity(row) === sid ? { ...row, read_state: result.read_state } : row));
       }
-      setPreview({ sid, loading: false, data: result, error: '', downloading: false, marking: false, stale: false, note: '' });
+      setPreview({ sid, loading: false, data: result, error: '', downloading: false, marking: false, stale: false, note: '', from });
     } catch (error: any) {
       if (current()) setPreview({ sid, loading: false, data: null, downloading: false, marking: false, stale: false, note: '',
         error: `Could not preview retained conversation · ${transcriptRefusal(error)}` });
@@ -471,7 +478,8 @@ export function SessionsPanel() {
     const current = () => mounted.current && previewGeneration.current === generation;
     setPreview((previous) => previous && ({ ...previous, loading: false, downloading: true, error: '', note: '' }));
     try {
-      const result = await apiDownload(`${transcriptPath(sid)}?download=true${portable ? '&transfer=true' : ''}`,
+      const page = !portable && preview?.sid === sid && preview.from !== undefined ? `&from_turn=${preview.from}` : '';
+      const result = await apiDownload(`${transcriptPath(sid)}?download=true${portable ? '&transfer=true' : page}`,
         `session-${sid.replace(/[^A-Za-z0-9_-]/g, '_')}-${portable ? 'portable' : 'transcript'}.json`, { admin: true });
       if (current()) setPreview((previous) => previous && ({ ...previous, downloading: false,
         note: `${portable ? 'Portable chat' : 'Retained conversation'} JSON ${result === 'streamed' ? 'saved' : 'download requested'}` }));
@@ -923,6 +931,16 @@ export function SessionsPanel() {
           </div>}
         {preview.data && <>
           <div style={{ fontSize: 'var(--n-fs-meta)' }}>{plural(preview.data.turn_count, 'retained text turn')} · redacted</div>
+          {(earlierPage(preview.data) !== null || preview.data.next_turn !== undefined) && <div
+            style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 'var(--n-fs-meta)' }}>
+            {earlierPage(preview.data) !== null && <>
+              <span>{plural(preview.data.earlier_turns!, 'earlier message')} not shown</span>
+              <button className="tool-btn" aria-label={`earlier messages of ${sid}`}
+                onClick={() => void openPreview(sid, earlierPage(preview.data!)!)}>earlier</button></>}
+            {preview.data.next_turn !== undefined && <button className="tool-btn" aria-label={`later messages of ${sid}`}
+              onClick={() => void openPreview(sid, preview.data!.next_turn)}>later</button>}
+            <span>Download JSON saves the messages shown here. For every message, run <code>nerva sessions transcript {sid} --all</code>.</span>
+          </div>}
           {preview.data.turn_count === 0 && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No retained text turns.</div>}
           <div style={{ maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
             {preview.data.turns.map((turn, index) => <div key={index} style={{ paddingTop: 8 }}>

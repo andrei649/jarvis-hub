@@ -1279,6 +1279,8 @@ def build_parser() -> argparse.ArgumentParser:
     transcript.add_argument("session_id")
     transcript.add_argument("-o", "--out", default="-", help="create-only JSON output path ('-' = stdout)")
     transcript.add_argument("--transfer", action="store_true", help="include title, archive and pin placement for another profile")
+    transcript.add_argument("--all", dest="whole", action="store_true",
+                            help="every message, not only the newest 100; such a file is for reading, not for restore")
     transcript.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output (already the default)")
     restored = session_verbs.add_parser("restore", help="preview or restore one retained conversation JSON into this local profile")
     restored.add_argument("file", help="regular UTF-8 transcript file")
@@ -7704,6 +7706,8 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
         else:
             ctx.say(f"Created {reply['session_id']}; continue with nerva chat --session {reply['session_id']} MESSAGE")
+            if type(reply.get("earlier_turns")) is int and reply["earlier_turns"] > 0:
+                ctx.say(f"It starts from the newest messages; {reply['earlier_turns']} earlier ones stay in {ns.source_session_id}.")
         return EXIT_OK
     if getattr(ns, "session_action", None) == "import":
         from .client import is_loopback_url
@@ -7915,15 +7919,31 @@ def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def _export_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
-    from .session_transcript import encode_transcript, valid_session_id, write_transcript_file
+    from .session_transcript import (
+        encode_transcript,
+        valid_session_id,
+        whole_transcript,
+        write_transcript_file,
+    )
 
     if not valid_session_id(ns.session_id):
         ctx.err.write("Invalid session identifier for retained transcript.\n")
         return EXIT_USAGE
+    if ns.whole and ns.transfer:
+        ctx.err.write("--all writes a file for reading; use it without --transfer.\n")
+        return EXIT_USAGE
     try:
-        reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript"
-                                 + ("?transfer=true" if ns.transfer else ""))
-        data = encode_transcript(reply, ns.session_id, transfer=ns.transfer)
+        if ns.whole:
+            data = whole_transcript(ctx.client(), ns.session_id)
+        else:
+            reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript"
+                                     + ("?transfer=true" if ns.transfer else ""))
+            data = encode_transcript(reply, ns.session_id, transfer=ns.transfer)
+            if ns.transfer:     # its format has no place to say it
+                reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript")
+            if type(reply.get("earlier_turns")) is int and reply["earlier_turns"] > 0:
+                ctx.err.write(f"{reply['earlier_turns']} earlier messages are not included; "
+                              f"`nerva sessions transcript {ns.session_id} --all` writes every message.\n")
         if ns.out == "-":
             ctx.out.write(data.decode("utf-8") + "\n")
         else:

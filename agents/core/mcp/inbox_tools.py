@@ -643,11 +643,23 @@ def build_orch_backend(get_orch: Callable[[], Any]) -> InboxBackend:
             from agents.core.memory.persistence import load_memory_snapshot
 
             snapshot = await asyncio.to_thread(load_memory_snapshot, session_id)
-            if (not isinstance(snapshot, dict) or snapshot.get("rewound") is True
+            if isinstance(snapshot, dict) and snapshot.get("rewound") is True:
+                # H640: an undone chat is read once the hub's own record of it agrees.
+                try:
+                    snapshot = await asyncio.to_thread(memory._verified_rewind_document, session_id)
+                except Exception:
+                    raise InboxRefusal("conversation is unavailable") from None
+            if (not isinstance(snapshot, dict)
                     or isinstance(snapshot.get("foreign_history"), dict)):
                 raise InboxRefusal("conversation is unavailable")
             turns = snapshot.get("turns") if snapshot.get("session_id") == session_id else []
             turns = turns if isinstance(turns, list) else []
+        if row is not None and turns:
+            from agents.core.session_continuation import current_instance
+            from agents.core.session_transcript import whole_history
+
+            instance = await asyncio.to_thread(current_instance, checkpoints, session_id)
+            turns, _first = await asyncio.to_thread(whole_history, orch, session_id, instance, turns)
         rows = [r for r in (_turn_row(t) for t in turns) if r is not None]
         return {
             "session_id": session_id,

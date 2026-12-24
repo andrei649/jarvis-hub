@@ -163,7 +163,7 @@ async def test_trimming_an_older_turn_keeps_the_same_reply_read(host, monkeypatc
     http = client(monkeypatch, orch)
     assert mark(http, preview(http)).status_code == 200
     await orch.memory.add_turn("chosen", "user", "next question")
-    assert preview(http)["turns"][0]["role"] == "assistant"
+    assert orch.memory.conversation.sessions["chosen"][0].role == "assistant"
     assert listed(http)["read_state"] == preview(http)["read_state"] == "read"
     await orch.memory.add_turn("chosen", "assistant", "answer", agent_id="jarvis")
     assert listed(http)["read_state"] == "unread"

@@ -247,7 +247,7 @@ async def test_one_conversation_with_a_broken_origin_record_does_not_hide_the_ot
 
 
 @pytest.mark.asyncio
-async def test_a_match_is_found_again_after_a_full_chat_dropped_its_oldest_message(library):
+async def test_a_match_and_a_cursor_stay_valid_after_a_full_chat_moved_on(library):
     server, orch = library
     orch.memory.conversation.max_turns = 10
     await native(orch, "full", 10)
@@ -257,10 +257,15 @@ async def test_a_match_is_found_again_after_a_full_chat_dropped_its_oldest_messa
         cursor = (await call(server, session_id="full", limit=2))["next_cursor"]
         await orch.memory.add_turn("full", "user", "one more")
         window = await call(server, session_id="full", limit=1, **seen["orchard full 7"])
-        assert [(m["turn"], m["text"]) for m in window["messages"]] == [(6, "orchard full 7")]
-        # The dropped message is not swapped for its neighbour, nor a cursor past it.
-        assert (await call(server, session_id="full", **seen["orchard full 0"]))["reason"] == "turn_not_found"
-        assert (await call(server, session_id="full", cursor=cursor))["reason"] == "search_changed"
+        assert [(m["turn"], m["text"]) for m in window["messages"]] == [(7, "orchard full 7")]
+        # H640: the message that left the window is still there, under its own number.
+        window = await call(server, session_id="full", limit=1, **seen["orchard full 0"])
+        assert [(m["turn"], m["text"]) for m in window["messages"]] == [(0, "orchard full 0")]
+        following = await call(server, session_id="full", limit=2, cursor=cursor)
+        assert [m["turn"] for m in following["messages"]] == [2, 3]
+        # A message that is gone is not swapped for the one that has its number.
+        gone = {**seen["orchard full 0"], "around_timestamp": "2020-01-01T00:00:00+00:00"}
+        assert (await call(server, session_id="full", **gone))["reason"] == "turn_not_found"
 
 
 @pytest.mark.asyncio

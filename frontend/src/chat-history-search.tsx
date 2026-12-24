@@ -11,6 +11,9 @@ type Turn = { turn: number; role: 'user' | 'assistant'; timestamp: string; agent
 type Transcript = { schema_version: 1; session_id: string; scope: 'retained_current_history';
   redacted: true; turns: Turn[] };
 export type HistoryReference = { session_id: string; turn: number; revision: string; excerpt: string; allow_cloud: boolean };
+/** H640 — the page of a conversation that starts at message *turn*: a long chat has it on none but that one. */
+export const sourcePagePath = (sid: string, turn: number) =>
+  `/sessions/${encodeURIComponent(sid)}/transcript?references=true&from_turn=${turn}`;
 export const historyOwnerKey = () => JSON.stringify([getToken(), getAdminToken(), csrfToken()]);
 export function historySourceLabel(source: unknown): string | null {
   const row = source as { session_id?: unknown; turn?: unknown; role?: unknown; revision?: unknown } | null;
@@ -178,7 +181,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
     busy.current = true; setState(action); setError('');
     if (action === 'review') setReview(null);
     try {
-      const data = await apiGet(`/sessions/${encodeURIComponent(hit.session_id)}/transcript?references=true`, { admin: true });
+      const data = await apiGet(sourcePagePath(hit.session_id, hit.turn), { admin: true });
       if (current !== generation.current || owner !== historyOwnerKey()) return;
       const turn = sourceTurn(data, hit);
       if (!turn) { setReview(null); setPages([]); setPage(0); setError(k.changed); return; }

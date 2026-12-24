@@ -229,6 +229,7 @@ def _reproduces(record: dict, name: str, raw: bytes) -> bool:
 
 
 def _files(session_id: str, archive_root: Path | None) -> dict[str, Path]:
+    from agents.core.memory import earlier_turns
     from agents.core.memory.persistence import memory_dir
     from agents.core.memory.precompress import TranscriptArchive
     from agents.core.trajectory import path_for as trajectory_path_for
@@ -237,6 +238,8 @@ def _files(session_id: str, archive_root: Path | None) -> dict[str, Path]:
     return {
         "snapshot": base / f"{session_id}.json",
         "log": base / f"{session_id}.jsonl",
+        # H640: the messages that left a full chat's window.
+        "earlier": earlier_turns.path_for(base, session_id),
         "compaction_archive": TranscriptArchive(archive_root).path_for(session_id),
         # H652: the session's saved full turns (opt-in training capture), backed up and
         # deleted with the rest of it.
@@ -288,6 +291,8 @@ def record_digest(record: dict, *, ignore_undo: bool = False) -> str:
     :func:`collect`'s record and for that record read back from its backup.
     ``ignore_undo`` leaves out the two marks an undo writes, to compare a chat with a copy."""
     content = {key: value for key, value in record.items() if key not in _NOT_CONTENT}
+    if not content.get("earlier"):
+        content.pop("earlier", None)                       # H640: a copy made before it was kept has no such part
     session = dict(content.get("session") or {})
     session.pop("title_key", None)                         # an index on the title in the metadata
     if ignore_undo:
@@ -656,7 +661,8 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
         removed["embeddings"] = embeddings
         conversation = getattr(memory, "conversation", memory)
         for live in (getattr(conversation, "sessions", None), getattr(conversation, "instances", None),
-                     getattr(conversation, "foreign_origins", None), getattr(conversation, "evicted", None)):
+                     getattr(conversation, "foreign_origins", None), getattr(conversation, "evicted", None),
+                     getattr(conversation, "_leaving", None)):
             if isinstance(live, dict):
                 live.pop(session_id, None)
         removed["todo"] = bool(todos.forget(session_id)) if todos is not None else False

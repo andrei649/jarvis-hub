@@ -92,9 +92,17 @@ class HubBackend:
         return reply if isinstance(reply, dict) else {}
 
     async def transcript(self, session_id: str) -> list[dict[str, Any]]:
-        reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript")
-        turns = reply.get("turns") if isinstance(reply, dict) else None
-        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+        """Every message of the conversation, a page at a time (``session/load`` replays it all)."""
+        rows: list[dict[str, Any]] = []
+        start = 0
+        while True:
+            reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript?from_turn={start}")
+            turns = reply.get("turns") if isinstance(reply, dict) else None
+            rows += [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+            following = reply.get("next_turn") if isinstance(reply, dict) else None
+            if type(following) is not int or following <= start:
+                return rows
+            start = following
 
     async def close_session(self, session_id: str) -> None:
         try:

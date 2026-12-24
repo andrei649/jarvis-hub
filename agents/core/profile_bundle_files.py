@@ -345,7 +345,7 @@ def _transcript(path: Path) -> bool:
     conversation may have any name."""
     from agents.core.session_files import is_session_stem, looks_like_session_snapshot
 
-    stem = path.name.removesuffix(".lock").removesuffix(".jsonl").removesuffix(".json")
+    stem = path.name.removesuffix(".lock").removesuffix(".jsonl").removesuffix(".json").removesuffix(".earlier")
     if stem == path.name or not is_session_stem(stem):
         return False
     return bool(_SESSION_STEM.match(stem)) or looks_like_session_snapshot(path.with_name(stem + ".json"))

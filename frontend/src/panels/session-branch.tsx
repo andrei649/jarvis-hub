@@ -158,6 +158,7 @@ export function SessionBranch({ sid, instance, onBranch, onMove }: { sid: string
       {review.turns.length === 0 && !pending ? <p>No reviewed text messages to branch.</p> : <>
         <fieldset disabled={busy || !!pending} style={{ maxHeight: 300, overflow: 'auto', minWidth: 0 }}>
           <legend>Copy through message</legend>
+          {review.turns[0]?.turn > 0 && <p>This list starts at message {review.turns[0].turn}. Nothing before it is copied.</p>}
           {review.turns.map(t => <div key={t.turn} style={{ overflowWrap: 'anywhere', padding: '4px 0' }}>
             <label><input type="radio" name={`branch-turn-${sid}`} checked={turn === t.turn} onChange={() => setTurn(t.turn)}
               aria-label={`Copy through message ${t.turn}`} /> Message {t.turn} · {t.role}{t.agent_id ? ` · ${t.agent_id}` : ''}{t.timestamp ? ` · ${t.timestamp}` : ''}</label>

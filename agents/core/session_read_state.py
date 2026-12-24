@@ -70,7 +70,7 @@ def read_state_locked(db, sid, instance, turns, change=None):
 async def mark_reply(orch, sid, change):
     from .session_transcript import reviewed_transcript
 
-    async with reviewed_transcript(orch, sid) as (_, expected, history):
+    async with reviewed_transcript(orch, sid, page=True) as (_, expected, history):
         cp = orch.checkpoints
         # A stale in-memory view must not acknowledge a different reply saved by another writer.
         if _latest(_load_locked(orch, sid, saved_only=True)) != _latest(history):

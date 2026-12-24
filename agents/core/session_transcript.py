@@ -9,6 +9,7 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 
+from .memory import earlier_turns, persistence
 from .memory.manager import RewindRefused
 from .security.scanner import SecretScanner
 from .session_continuation import (
@@ -38,9 +39,11 @@ def _revision(identity_value, session_id, row):
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-async def read_transcript(orch, session_id, *, references=False, transfer=False, read_state=False):
+async def read_transcript(orch, session_id, *, references=False, transfer=False, read_state=False,
+                          page=False, from_turn=None):
     """Return bounded UTF-8 JSON while holding the addressed session's turn lease."""
-    async with reviewed_transcript(orch, session_id, references=references, transfer=transfer) as (raw, expected, history):
+    async with reviewed_transcript(orch, session_id, references=references, transfer=transfer,
+                                   page=page, from_turn=from_turn) as (raw, expected, history):
         if read_state:
             from .session_read_state import read_state_locked
 
@@ -67,6 +70,23 @@ async def _leased(orch, session_id, **lease):
             if expected is None:
                 raise ContinuationRefused("session_not_found", 404)
         yield expected
+
+
+def whole_history(orch, session_id, instance, window):
+    """``(turns, first)``: the whole chat and the number of the first message of *window*, the
+    messages it still loads (H640). The others come from its record of earlier messages."""
+    earlier_turns.settle_one(orch.checkpoints, session_id, instance)
+    turns, first, _complete = earlier_turns.joined(
+        persistence.memory_dir(), {"session_id": session_id, "instance_id": instance, "turns": window})
+    return turns, first
+
+
+def _lineage(orch, session_id, foreign, history):
+    """An imported chat's older messages pass the same check as those it still loads."""
+    from .foreign_history import validate_turn_lineage
+
+    if foreign:
+        validate_turn_lineage(orch.checkpoints, session_id, history)
 
 
 def _rows(history, ineligible, *, references):
@@ -101,8 +121,34 @@ def redact_row(scanner, row):
     return row
 
 
+def _page(turns, from_turn):
+    """``(positions, next)``: the rows of *turns* on one page and the number the next page
+    starts at. Without *from_turn* it is the last page."""
+    room = MAX_TRANSCRIPT_BYTES - 4096      # the document around the rows
+
+    def cost(row):
+        return len(json.dumps(row, ensure_ascii=False).encode("utf-8", "replace")) + 80
+
+    if from_turn is None:
+        start = len(turns)
+        while start and len(turns) - start < MAX_TRANSCRIPT_TURNS:
+            room -= cost(turns[start - 1])
+            if room < 0 and start < len(turns):
+                break
+            start -= 1
+        return range(start, len(turns)), None
+    start = next((index for index, row in enumerate(turns) if row["turn"] >= from_turn), len(turns))
+    end = start
+    while end < len(turns) and end - start < MAX_TRANSCRIPT_TURNS:
+        room -= cost(turns[end])
+        if room < 0 and end > start:
+            break
+        end += 1
+    return range(start, end), turns[end]["turn"] if end < len(turns) else None
+
+
 async def read_page_rows(orch, session_id, *, max_wait):
-    """The current turns for a reader that shows a page of them at a time.
+    """All turns of a chat for a reader that shows a page of them at a time.
 
     The same identity, import and rewind fences as a transcript, but without a transcript's
     size limits: a chat the owner keeps longer than a copy may be is still searched and read.
@@ -124,6 +170,8 @@ async def read_page_rows(orch, session_id, *, max_wait):
                 if identity(cp._conn, session_id) != expected:
                     raise ContinuationRefused("history_identity_changed")
                 foreign = status_locked(cp._conn, session_id).tainted
+            history, _first = await asyncio.to_thread(whole_history, orch, session_id, expected[1], history)
+            await asyncio.to_thread(_lineage, orch, session_id, foreign, history)
         except (RewindRefused, ForeignHistoryRefused) as exc:
             raise ContinuationRefused("invalid_history") from exc
     turns, eligible = _rows(history, foreign, references=True)
@@ -133,8 +181,13 @@ async def read_page_rows(orch, session_id, *, max_wait):
 
 
 @asynccontextmanager
-async def reviewed_transcript(orch, session_id, *, references=False, transfer=False):
-    """Keep the same turn lease through a caller's checked copy or move."""
+async def reviewed_transcript(orch, session_id, *, references=False, transfer=False, page=False, from_turn=None):
+    """Keep the same turn lease through a caller's checked copy or move.
+
+    The text is that of the messages the chat still loads, and is refused when they are more
+    than a copy may hold. With *page* it is never too many: the newest messages that fit, or
+    those from number *from_turn* on. The document then says in ``earlier_turns`` how many
+    messages come before it, and in ``next_turn`` where the next page starts."""
     async with _leased(orch, session_id) as expected:
         cp = orch.checkpoints
         try:
@@ -152,17 +205,32 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
                 raise ContinuationRefused("history_identity_changed")
         if not isinstance(history, list):
             raise ContinuationRefused("invalid_history")
-        if len(history) > MAX_TRANSCRIPT_TURNS:
+        if len(history) > MAX_TRANSCRIPT_TURNS and not page:
             raise ContinuationRefused("transcript_too_large", 413)
-        ineligible = False
-        if references:
-            from .foreign_history import status_locked
+        from .foreign_history import ForeignHistoryRefused, status_locked
+        try:
             with cp._lock:
-                ineligible = status_locked(cp._conn, session_id).tainted
-        turns, eligible = _rows(history, ineligible, references=references)
+                foreign = status_locked(cp._conn, session_id).tainted
+            whole, first = await asyncio.to_thread(whole_history, orch, session_id, expected[1], history)
+            await asyncio.to_thread(_lineage, orch, session_id, foreign, whole)
+        except ForeignHistoryRefused as exc:
+            raise ContinuationRefused("invalid_history") from exc
+        turns, eligible = _rows(whole, references and foreign, references=references)
+        after = None
+        if page:
+            shown, after = _page(turns, from_turn)
+        else:
+            shown = [index for index, row in enumerate(turns) if row["turn"] >= first]
+        turns, eligible = [turns[index] for index in shown], [eligible[index] for index in shown]
         document = {"schema_version": 1, "session_id": session_id,
                     "scope": "retained_current_history", "redacted": True,
                     "turn_count": len(turns), "turns": turns}
+        if shown and shown[0] and not transfer:
+            document["earlier_turns"] = shown[0]
+        if from_turn is not None:
+            document["from_turn"] = from_turn
+        if after is not None:
+            document["next_turn"] = after
         # Refuse a large projection before running the scanner, and again after it.
         _encode(document)
         scanner = SecretScanner()
@@ -186,7 +254,7 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
                 del row["turn"]
         raw = _encode(document)
         if transfer:
-            from .session_import import ForeignHistoryRefused, prepare_transfer
+            from .session_import import prepare_transfer
             try:
                 prepare_transfer(raw.decode("utf-8"))
             except ForeignHistoryRefused as exc:
@@ -198,7 +266,8 @@ async def resolve_history_reference(orch, reference):
     """Verify a reviewed, native source and return data for the fenced chat attachment."""
     from .security.quarantine import detect_injection_normalized
 
-    document = json.loads(await read_transcript(orch, reference.session_id, references=True))
+    document = json.loads(await read_transcript(orch, reference.session_id, references=True,
+                                                page=True, from_turn=reference.turn))
     row = next((row for row in document["turns"] if row["turn"] == reference.turn), None)
     if row is None or row.get("reference_revision") != reference.revision:
         raise ContinuationRefused("history_source_changed", 409)

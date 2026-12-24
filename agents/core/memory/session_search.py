@@ -293,11 +293,12 @@ def _scan(root: Path, terms: list[str], role: str | None, session_id: str | None
         if scanned >= MAX_SESSIONS:
             stopped_by = "max_sessions"
             break
-        payload, classification = session_index.read_snapshot(path, MAX_SNAPSHOT_BYTES)
+        payload, classification = session_index.read_history(path, MAX_SNAPSHOT_BYTES)
         if payload is None:
             skipped += classification == "skipped"
             continue
         scanned += 1
+        skipped += payload["partial"]
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
@@ -368,7 +369,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
             (match, session_id, session_id, role, role, MAX_INDEX_CANDIDATES + 1),
         ).fetchall()
         recorded = conn.execute(
-            "SELECT stem, indexed, digest FROM sessions WHERE ? IS NULL OR stem = ?",
+            "SELECT stem, indexed, digest, partial FROM sessions WHERE ? IS NULL OR stem = ?",
             (session_id, session_id),
         ).fetchall()
     except sqlite3.Error as exc:
@@ -379,7 +380,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     pending = [stem for stem in synced["pending"] if session_id is None or stem == session_id]
     unsynced = set(pending)
     scanned = sum(1 for row in recorded if row["indexed"] and row["stem"] not in unsynced)
-    skipped = sum(1 for row in recorded if not row["indexed"]
+    skipped = sum(1 for row in recorded if (row["partial"] or not row["indexed"])
                   and row["digest"] != session_index.NON_SESSION_DIGEST
                   and row["stem"] not in unsynced)
     stopped_by = None

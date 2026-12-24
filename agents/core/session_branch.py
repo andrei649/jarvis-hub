@@ -137,7 +137,7 @@ async def session_branch(orch, sid, body=None, *, expected_session_instance=None
         saved = _saved_copy(cp, sid, body, external_id)
         if saved is not None:
             return saved
-    async with reviewed_transcript(orch, sid) as (raw, expected, _):
+    async with reviewed_transcript(orch, sid, page=True) as (raw, expected, _):
         if expected_session_instance is not None and expected_session_instance != expected[1]:
             raise ContinuationRefused("session_replaced")
         turns = json.loads(raw)["turns"]

@@ -139,8 +139,11 @@ with `?download=true`. Responses use `Cache-Control: no-store`. The scope is
 compacted archives and deleted or rewound turns. The endpoint uses the exact
 addressed session without changing the active/default session. Missing, busy,
 unverifiable or oversized history refuses the request rather than reconstructing
-a transcript. The projection accepts at most 100 retained turns and 2 MiB of
-compact UTF-8 JSON before and after secret redaction. Redaction uses the existing
+a transcript. One answer holds at most 100 turns and 2 MiB of compact UTF-8 JSON
+before and after secret redaction: the newest ones, or with `?from_turn=N` those
+from message number `N` on. `earlier_turns` counts the messages before the page and
+`next_turn` is where the next one starts; each is absent when there is none. A
+`?transfer=true` file is never a page: a longer conversation is refused with HTTP 413. Redaction uses the existing
 secret scanner; it does not promise removal of arbitrary personal information.
 
 Owners can request `?references=true` to quote retained native text. Imported
@@ -155,7 +158,9 @@ role and revision. Sourced chat responses and stream end events include
 `history_source_used` so the composer can keep the draft when the destination
 is busy. The original conversation stays available at its existing location.
 
-`nerva sessions transcript SESSION_ID` prints one validated JSON document.
+`nerva sessions transcript SESSION_ID` prints one validated JSON document. With
+`--all` it reads every page and writes one document of the scope `whole_history`,
+which is for reading and cannot be restored.
 `nerva sessions transcript SESSION_ID --out FILE` creates a private file only if
 the destination does not exist; files, directories and symlinks are never
 replaced. File publication requires secure private-file and hard-link APIs and
