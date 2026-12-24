@@ -318,8 +318,9 @@ readers in the hub and a new `nerva` command settle on one value within 30 s:
 - When an edit makes a pin invalid, or the managed file cannot be read, a running hub keeps the
   last valid pin. The hub records the pins it applies in the profile's settings store
   (encrypted when they hold a secret or came from a variable), so the command gives the same value
-  and says that it comes from that record. A pin that was never valid is not applied. The hub
-  refuses to start until the administrator fixes the file.
+  and says that it comes from that record. The same holds for an agent's pinned fields
+  (`nerva config get agents.vision.llm_policy --explain`). A pin that was never valid is not
+  applied. The hub refuses to start until the administrator fixes the file.
 - While the managed configuration has any problem, the hub uses no model fallback and
   `nerva config fallbacks` says so, whatever `llm.local_fallbacks` shows.
 - The command shows a `${env:NAME}` reference as written, never what it stands for.

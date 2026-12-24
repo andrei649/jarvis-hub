@@ -233,7 +233,7 @@ def _plain(name: str, width: int = 128) -> str:
 def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
     """An agent's field as the registry (agents.yaml under the owner's roster) declares it, the
     administrator's pin over it (H498), and H260's own model and switch (``llm.agent_overrides``)."""
-    from agents.core import agent_overrides, settings_db
+    from agents.core import agent_overrides, managed_agents, settings_db
     from agents.core.config import JarvisConfig
 
     if field not in (*AGENT_FIELDS, "enabled"):
@@ -249,7 +249,12 @@ def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
     pin = config.pinned.get(agent_id) or {}
     if field in pin.get("before", {}):
         layers[0]["value"] = pin["before"][field]
-        layers.append({"plane": "managed", "source": pin["source"], "value": value})
+        kept = managed_agents.kept(agent_id)
+        record = kept.get(field)
+        if record is not None and record.referenced:       # the administrator's variable: not shown
+            answer["value"] = value = MASK
+        layers.append({"plane": "managed", "source": pin["source"], "value": value,
+                       **({"note": RECORDED_PIN if record is not None else KEPT_PIN} if field in kept else {})})
         answer["supplied_by"] = "managed"
     if field not in ("enabled", "model"):
         return answer

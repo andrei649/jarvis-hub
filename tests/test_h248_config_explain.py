@@ -379,6 +379,56 @@ def test_a_managed_file_that_no_longer_parses_reads_the_same_inside_and_outside_
     assert config_resolve.RECORDED_PIN in [layer.get("note") for layer in view["layers"]]
 
 
+def test_an_agents_pinned_field_reads_the_same_outside_the_hub_after_the_pin_becomes_invalid(managed, monkeypatch):
+    """An agent's policy is pinned in the same file (H498). The hub's router keeps the last valid one
+    after a typo or a file that no longer parses, and `nerva` gives that one, not agents.yaml's."""
+    from agents.core import managed_agents
+    from agents.core.llm.hybrid_router import registry_policy
+
+    monkeypatch.setattr(managed_agents, "_LAST_VALID", {})
+    monkeypatch.setattr(settings_db, "DB_PATH", managed.parent / "data" / "settings.db")
+    monkeypatch.setenv("H248_POLICY", "local")
+    hub, name = _hub(), "agents.vision.llm_policy"
+    declared = config_resolve.explain(name)["value"]
+    assert declared != "local"
+    good, half = "agents: {vision: {llm_policy: local}}\n", "agents: {vision: {llm_policy: Local, tools: [file_read]}}\n"
+
+    def hub_then_outside(text: str | None) -> tuple[str, dict]:
+        _edit_pins(managed, text)
+        hub.load_runtime_settings()
+        inside = registry_policy("vision")
+        _forget(monkeypatch)
+        monkeypatch.setattr(managed_agents, "_LAST_VALID", {})
+        return inside, config_resolve.explain(name)
+
+    for broken in (half, "agents: [\n"):
+        _edit_pins(managed, good)
+        hub.load_runtime_settings()
+        inside, view = hub_then_outside(broken)
+        assert inside == view["value"] == registry_policy("vision") == "local", broken
+        assert view["supplied_by"] == "managed" and view["layers"][0]["value"] == declared
+        assert view["layers"][-1]["note"] == config_resolve.RECORDED_PIN
+    _edit_pins(managed, good)
+    hub.load_runtime_settings()
+    _edit_pins(managed, half)
+    hub.load_runtime_settings()
+    assert config_resolve.explain(name)["layers"][-1]["note"] == config_resolve.KEPT_PIN       # the hub's own view
+    text = "\n".join(_separate_process(managed.parent, ["config", "get", name, "--explain"]))
+    assert f'{name} = "local"  (supplied by: managed)' in text and config_resolve.RECORDED_PIN in text, text
+
+    _edit_pins(managed, "agents: {vision: {tools: [file_read]}}\n")           # the field's pin is removed
+    hub.load_runtime_settings()
+    inside, view = hub_then_outside(half)                                      # a new one, never valid
+    assert inside == view["value"] == declared and view["supplied_by"] == "agents.yaml"
+
+    _edit_pins(managed, "agents: {vision: {llm_policy: '${H248_POLICY}'}}\n")   # the administrator's variable
+    hub.load_runtime_settings()
+    inside, view = hub_then_outside(half)
+    assert inside == registry_policy("vision") == "local"
+    assert view["value"] == view["layers"][-1]["value"] == config_resolve.MASK
+    assert "sealed" in settings_db._pin_record()["agents.vision"]
+
+
 def test_the_task_models_follow_the_pin_every_other_reader_gets(managed, monkeypatch):
     """The model of a background task is read by a reader of its own (``nerva config task-models``
     and the hub's side calls), as is a background route: both keep the last valid pin too."""

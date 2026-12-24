@@ -1193,6 +1193,8 @@ def record_pins_in_force() -> None:
     administrator took away, and record the ones in force for the other processes of the
     profile. Writes only when the record changes; never raises."""
     global _pin_record_written
+    from . import managed_agents
+
     current = _managed_scope_now()
     if current is None:
         return
@@ -1214,6 +1216,7 @@ def record_pins_in_force() -> None:
                 pins[name] = _Pin(_LAST_VALID_PIN[(category, key)], pin.source, _REFERENCED_PINS.get((category, key), False), True)
             elif name in recorded and recorded[name].source == pin.source:
                 pins[name] = recorded[name]
+        pins.update(managed_agents.in_force(current))       # an agent's pinned fields (H498)
         # Compared as a digest: this process writes a given record once into a given file, so
         # two hubs that kept different pins do not write over each other on every load. A
         # store put back from a copy is another file, and one without a record gets it again.

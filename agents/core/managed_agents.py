@@ -99,25 +99,69 @@ def judge(agent: str, pins: Mapping[str, Any], source: str) -> tuple[list[str], 
     return problems, details, warnings
 
 
+def _held(agent: str, current: managed_scope.Scope | None = None) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+    """``({field: value}, the pin, {field: the pin it is kept from})`` for *agent*. A field the file
+    gives no valid value for keeps the last valid one: the one this process read (kept from None),
+    else the one the profile's hub recorded (H248, ``settings_db.record_pins_in_force``)."""
+    from . import settings_db
+
+    pin = settings_db._pin_for(CATEGORY, agent, current)
+    if pin is None or not is_agent_pin(CATEGORY, agent, pin.value):
+        return {}, None, {}
+    out, kept, record = {}, {}, pin if pin.recorded else None
+    for field, value in pin.value.items():
+        if field not in FIELDS:
+            continue
+        if problem(agent, field, value) is None:
+            out[field] = value
+            if pin.recorded:
+                kept[field] = pin
+            else:
+                _LAST_VALID[(agent, field)] = value
+        elif (agent, field) in _LAST_VALID:
+            out[field], kept[field] = _LAST_VALID[(agent, field)], None
+        else:
+            record = record or settings_db._recorded_pins().get(f"{CATEGORY}.{agent}")
+            last = record.value.get(field) if record and isinstance(record.value, Mapping) else None
+            if last is not None and record.source == pin.source and problem(agent, field, last) is None:
+                out[field], kept[field] = last, record
+    return out, pin, kept
+
+
 def pins(agent: str, current: managed_scope.Scope | None = None) -> tuple[dict[str, Any], str]:
     """``({field: value}, the file)``: what is pinned for *agent* now. Never raises: a reader must
     not fail on the managed layer."""
     try:
-        pin = managed_scope.setting_pin(CATEGORY, agent, current)
-        if pin is None or not is_agent_pin(CATEGORY, agent, pin[0]):
-            return {}, ""
-        out = {}
-        for field, value in pin[0].items():
-            if field not in FIELDS:
-                continue
-            if problem(agent, field, value) is None:
-                out[field] = _LAST_VALID[(agent, field)] = value
-            elif (agent, field) in _LAST_VALID:
-                out[field] = _LAST_VALID[(agent, field)]
-        return out, pin[1]
+        out, pin, _kept = _held(agent, current)
+        return (out, pin.source) if pin is not None else ({}, "")
     except Exception:  # noqa: BLE001
         logger.warning("managed agents: the pins could not be read", exc_info=True)
         return {}, ""
+
+
+def kept(agent: str) -> dict[str, Any]:
+    """The fields whose last valid pin stands in for what the file says now, and the hub's record
+    it comes from (None: this process read it)."""
+    return _held(agent)[2]
+
+
+def in_force(current: managed_scope.Scope) -> dict[str, Any]:
+    """``{"agents.<id>": pin}`` for the hub's record; forgets each field that is no longer pinned."""
+    from . import settings_db
+
+    rows = {agent: row for agent, row in (current.settings.get(CATEGORY) or {}).items()
+            if is_agent_pin(CATEGORY, agent, row)}
+    if not settings_db._unread_pin_files(current):
+        for agent, field in [name for name in list(_LAST_VALID) if name[1] not in rows.get(name[0], {})]:
+            _LAST_VALID.pop((agent, field), None)
+    out = {}
+    for agent in rows:
+        values, pin, stood_in = _held(agent, current)
+        if values:
+            before = settings_db._recorded_pins().get(f"{CATEGORY}.{agent}") if stood_in else None
+            out[f"{CATEGORY}.{agent}"] = settings_db._Pin(
+                values, pin.source, pin.referenced or bool(before and before.referenced), True)
+    return out
 
 
 def pinned(agent: str, field: str) -> Any:
@@ -152,4 +196,5 @@ def check_write(agent: str, field: str, value: Any) -> None:
                                            names=[f"{CATEGORY}.{agent}.{field}"], source=source)
 
 
-__all__ = ["CATEGORY", "FIELDS", "check_write", "is_agent_pin", "judge", "over", "pinned", "pins", "problem"]
+__all__ = ["CATEGORY", "FIELDS", "check_write", "in_force", "is_agent_pin", "judge", "kept", "over", "pinned", "pins",
+           "problem"]
