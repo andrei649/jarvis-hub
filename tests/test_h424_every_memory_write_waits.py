@@ -866,7 +866,7 @@ AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unli
 ERASES = {"clear", "delete", "forget", "remove_where"}
 #: Reads the ring's own file again; strength and tier of what is already there.
 UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_without_lock",
-          "access", "maintain", "consolidate", "reproject_stale"}
+          "access", "maintain", "consolidate", "reproject_stale", "close"}
 #: Looked at, and not a memory store: ``file: receiver``. Explicit, so a new use is decided.
 NOT_MEMORY = {
     "agents/core/acquisition/research.py: self.store",
@@ -878,6 +878,9 @@ NOT_MEMORY = {
     "agents/core/_blender_export_child.py: bpy.data.objects",
     "agents/core/acquisition/runtime.py: bindings",
     "agents/core/acquisition/runtime.py: self.activation_hints",
+    "agents/core/orchestrator.py: leases.LEASES",                          # the secrets a turn borrowed
+    "agents/core/plugins/bank_csv.py: self.columns",                       # the columns of a bank's file
+    "agents/core/plugins/bank_csv.py: self",
     "agents/core/agent.py: PROMPT_MEMO",
     "agents/core/agent_runtime.py: active",
     "agents/core/artifact_store.py: rows",

@@ -32,7 +32,7 @@ from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, ZipMemberRe
 FORMAT = "nerva-profile/1"
 SUFFIX = ".nerva-profile.zip"
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
-_LIMITS = ArchiveLimits(max_members=2000, max_bytes=48 * 1024 * 1024)
+LIMITS = ArchiveLimits(max_members=2000, max_bytes=48 * 1024 * 1024)
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 #: The most rows one list of ``profile.json`` holds.
 MAX_ROWS = 500
@@ -533,7 +533,7 @@ def unpack(data: bytes) -> tuple[str, Contents, list[dict[str, Any]]]:
     if len(data) > MAX_BUNDLE_BYTES:
         raise BundleError("too_large", f"a bundle is at most {MAX_BUNDLE_BYTES // 1024 // 1024} MB", status=413)
     try:
-        with ZipMemberReader(io.BytesIO(data), limits=_LIMITS) as reader:
+        with ZipMemberReader(io.BytesIO(data), limits=LIMITS) as reader:
             return _unpack(reader)
     except ArchiveRejected as exc:
         raise BundleError("invalid_bundle", str(exc)) from exc

@@ -5,14 +5,14 @@ archive of the whole profile (``agents.core.profile_lifecycle``)."""
 from __future__ import annotations
 
 import argparse
-import zipfile
 from pathlib import Path
 from typing import Any
 
+from agents.core.archive_safe import ArchiveRejected, ZipMemberReader
 from agents.core.env_config import other_spelling
 from agents.core.local_profiles import ProfileError
 from agents.core.paths import PROFILE_ENV, profile_retired
-from agents.core.profile_bundle import MAX_BUNDLE_BYTES, SUFFIX, BundleError, digest_mark
+from agents.core.profile_bundle import LIMITS, MAX_BUNDLE_BYTES, SUFFIX, BundleError, digest_mark
 from agents.core.profile_lifecycle import ProfileFailed
 
 
@@ -23,9 +23,9 @@ def wanted(ns: argparse.Namespace) -> bool:
     if ns.digest is not None or ns.archive.name.endswith(SUFFIX):
         return True
     try:
-        with zipfile.ZipFile(ns.archive) as archive:
-            return {"manifest.json", "profile.json"} <= set(archive.namelist())
-    except (OSError, ValueError, zipfile.BadZipFile):
+        with ZipMemberReader(ns.archive, limits=LIMITS) as archive:
+            return archive.has("manifest.json") and archive.has("profile.json")
+    except (OSError, ArchiveRejected):
         return False
 
 

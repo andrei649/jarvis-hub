@@ -460,8 +460,9 @@ def test_the_router_hands_the_backend_the_two_admin_settings(monkeypatch):
     from agents.core.llm import hybrid_router
 
     source = inspect.getsource(hybrid_router.HybridRouter.detect)
-    assert 'reasoning_effort=self._admin_setting("reasoning_effort"' in source
-    assert 'effort_overrides=self._admin_setting("reasoning_effort_overrides"' in source
+    assert "self._admin_setting(" in source
+    assert 'reasoning_effort=setting("reasoning_effort"' in source
+    assert 'effort_overrides=setting("reasoning_effort_overrides"' in source
 
 
 def test_the_settings_row_offers_the_ladder_and_nothing_else():

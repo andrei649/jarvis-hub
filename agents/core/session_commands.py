@@ -265,7 +265,7 @@ def _echo(content: str, notes: str = "") -> str:
 def imported(orch, sid: str) -> bool:
     """Whether *sid* carries another tool's history. A plain copy would drop the mark that
     keeps such text fenced, so those go through the reviewed desktop copy. Unknown is yes."""
-    if sid in (getattr(getattr(orch.memory, "conversation", None), "foreign_origins", None) or {}):
+    if sid in (getattr(getattr(getattr(orch, "memory", None), "conversation", None), "foreign_origins", None) or {}):
         return True
     checkpoints = getattr(orch, "checkpoints", None)
     if checkpoints is None:

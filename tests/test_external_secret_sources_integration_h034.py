@@ -85,7 +85,7 @@ def test_real_hub_registration_attaches_sources_without_eager_vault_fetch(tmp_pa
     monkeypatch.setattr(component_registry, "ComponentRegistry", Registry)
     monkeypatch.setattr(orchestrator, "IntentRouter", lambda _config: None)
     monkeypatch.setattr(orchestrator, "HybridRouter", lambda **_kwargs: None)
-    monkeypatch.setattr(orchestrator, "MemoryManager", lambda: None)
+    monkeypatch.setattr(orchestrator, "MemoryManager", SimpleNamespace)
     monkeypatch.setattr("agents.core.settings_db.ensure_initialized", lambda: None)
     monkeypatch.setattr("agents.core.kernel.binding.make_budget_ledger", lambda: None)
     monkeypatch.setattr(secrets, "SecretStore", lambda: store)

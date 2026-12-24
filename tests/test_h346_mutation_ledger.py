@@ -1459,12 +1459,19 @@ _RECORDED = {
     ("mutation_ledger.py", "SkillMutationLedger._swap"), ("mutation_ledger.py", "SkillMutationLedger._write_tree"),
     ("pinned_update.py", "UpdatePlan._publish"), ("pinned_update.py", "recover_interrupted"),
     ("proposals.py", "SkillProposalStore._apply"), ("proposals.py", "_write_via"), ("signing.py", "sign_skill"),
+    ("umbrella.py", "_apply_undo"), ("umbrella.py", "_apply_undo.stage"), ("umbrella.py", "_apply_undo.take_out"),
+    ("umbrella.py", "_apply_undo.put_aside_back"),
 }
 _NOT_A_SKILL = {
     ("approval.py", "_process_registry_lock"): "the approval registry's own folder",
     ("batch.py", "_apply_op"): "a staging copy", ("batch.py", "_write"): "a staging copy",
     ("batch.py", "_stage"): "a staging copy", ("batch.py", "_cleanup"): "a staging copy",
     ("batch.py", "run_batch"): "the batch archive outside the skills folders",
+    ("batch.py", "_keep_originals"): "the batch archive outside the skills folders",
+    ("umbrella.py", "undo"): "a staging copy that an earlier try left",
+    **{("profile_bundle_import.py", name): "the folder of a profile that is being made, not this hub's" for name in (
+        "_build", "_build_boards", "_build_in", "_build_skills", "_clear_stale", "_publish", "_write_json", "apply",
+        "preview", "trial")},
     ("bundles.py", "_place_new"): "bundle files", ("bundles.py", "delete"): "bundle files",
     ("bundles.py", "restore_file"): "bundle files", ("bundles.py", "save"): "bundle files",
     ("curator_operations.py", "CuratorOperations._capture"): "the curator's backups",

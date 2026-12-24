@@ -196,6 +196,8 @@ _NUMBERS_NOT_FORCED = {
     # sizes, routing thresholds and timeouts of a model call
     "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.hybrid_local_max",
     "llm.hybrid_flash_max", "agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds",
+    # how long a reply goes on after its page is gone: the page's own Stop still ends it
+    "channels.web_detached_seconds",
     # the conversation's own history, its compression and the owner's backups
     "memory.max_turns", "memory.auto_archive_days", "memory.context_window",
     "memory.compression_max_tokens", "memory.compression_keep_first",
@@ -270,8 +272,13 @@ def test_every_seeded_number_is_forced_or_reviewed():
 
 
 #: Raw reads of a forced key that are reviewed: what the selected product posture
-#: forces, listed beside a settings reset, reads the stored choice on purpose.
-_REVIEWED_RAW_READS = {("agents/core/settings_db.py", "product.posture")}
+#: forces, listed beside a settings reset, reads the stored choice on purpose. So does a
+#: shared profile, which is what the owner chose and not what safe mode runs today, and the
+#: words that tell whether the owner or safe mode holds the cloud off.
+_REVIEWED_RAW_READS = {
+    ("agents/core/settings_db.py", "product.posture"), ("agents/core/llm/selection_proof.py", "llm.cloud_fallback"),
+    *(("agents/core/profile_bundle.py", key) for key in (
+        "product.posture", "ambient.enabled", "acquisition.enabled", "learning.review_daily_budget"))}
 
 
 _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)

@@ -262,8 +262,10 @@ def _record(redact: _Redactor, header: re.Match | None, head: str, tail: list[st
     first = redact(head)
     budget = MAX_RECORD_CHARS - len(first)
     kept: list[str] = []
-    for line in reversed(tail):
-        clean = redact(line)
+    lines = [redact(line) for line in reversed(tail)]
+    if sum(len(line) + 1 for line in lines) > budget:
+        budget -= len(f"[… {len(tail)} lines not shown]") + 1      # the marker below takes room as well
+    for clean in lines:
         if kept and budget - len(clean) - 1 < 0:
             break
         kept.append(clean)

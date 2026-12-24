@@ -334,6 +334,7 @@ def work_folder(base: Path) -> Path:
     work = base / "work"
     for name, text in {
         "x": "{}", **dict.fromkeys(_PROGRAMS, "#!/bin/sh\n"), "out/.keep": "", "old/.hermes/config.yaml": _OLD, "skin.yaml": _SKIN,
+        "old/.hermes/.env": "TELEGRAM_BOT_TOKEN=synthetic\n",
         "skill/SKILL.md": "# Minutes\n> Writes minutes.\n", "snapshot.json": json.dumps(_SNAPSHOT), "transcript.json": "{}",
         "chat.jsonl": _CHAT, "extension.json": json.dumps(_EXTENSION),
         "adapter.json": json.dumps(_ADAPTER),
