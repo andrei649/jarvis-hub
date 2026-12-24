@@ -10840,6 +10840,8 @@ export interface paths {
          *     record). Owner-authenticated because denial reasons may contain private scopes.
          *     Empty until `JARVIS_ACTION_KERNEL` is on and
          *     actions are actually mediated — no orchestrator dependency (a module-level meter).
+         *     `evidence` is what outlives a restart: the days in a row that count towards making the
+         *     kernel the default, or null before both of its switches were on once.
          */
         get: operations["metrics_kernel_api_metrics_kernel_get"];
         put?: never;

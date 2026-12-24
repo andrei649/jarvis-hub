@@ -195,8 +195,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     # through its own route; `diff` reads files offline.
     # H024: search/inspect read; install/update/reset use the owner install routes.
     assert tree["skills"] == ["bundles", "catalog", "check", "config", "diff", "inspect", "install", "lint",
-                              "list", "list-modified", "off", "on", "pin", "reset", "search", "snapshot",
-                              "tap", "unpin", "update", "verify"]
+                              "list", "list-modified", "off", "on", "opt-in", "opt-out", "pin", "reset",
+                              "search", "snapshot", "tap", "unpin", "update", "verify"]
     # H464: read the runs, and let a parked one go. Nothing here starts a run.
     assert tree["company"] == ["clear-wait", "list"]
     # H462: propose only sends a card to the decision inbox; subgoal only narrows.
