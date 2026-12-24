@@ -59,7 +59,7 @@ import shlex
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -84,6 +84,7 @@ from agents.core.mcp.host_requests import (
 )
 from agents.core.mcp.http_transport import (
     CLIENT_INFO,
+    CLIENT_PROTOCOL_VERSION,
     HTTP_CLIENT_FLAG,
     MAX_CONTENT_REPLY_BYTES,
     SUPPORTED_TRANSPORTS,
@@ -101,8 +102,10 @@ from agents.core.mcp.http_transport import (
     whole_words,
 )
 from agents.core.mcp.resilience import (
+    DORMANT,
     STATE_CONNECTED,
-    STATE_RECYCLED,
+    STATE_IDLE,
+    UP,
     ReconnectPolicy,
     ServerHealth,
     halted,
@@ -119,6 +122,7 @@ from agents.core.mcp.resources import (
 )
 from agents.core.mcp.saved_reload import SavedReloadPlan, SavedReloadRefused, config_digest
 from agents.core.mcp.saved_reload import candidates as _saved_candidates
+from agents.core.mcp.schema_cache import DEFAULT_TTL, FORMAT, Listing, SchemaCache, digest, page_ttl
 from agents.core.mcp.schema_normalize import (
     PROVIDER_NAME_PREFIX,
     mcp_provider_name,
@@ -187,7 +191,7 @@ NUMERIC_OPTIONS: dict[str, tuple[float, float]] = {
 }
 OPTION_KEYS = frozenset(NUMERIC_OPTIONS) | {
     "supports_parallel_tool_calls", "ssl_verify", "client_cert", "client_key",
-    "max_chat_spend_usd", "tool_costs", "require_tool_consent", "protocol",
+    "max_chat_spend_usd", "tool_costs", "require_tool_consent", "protocol", "lazy_connect",
 }
 _MAX_PATH_CHARS = 4096
 _USD_SCALE = 1_000_000
@@ -255,6 +259,12 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
             out["supports_parallel_tool_calls"] = parallel
         else:
             problems.append("supports_parallel_tool_calls")
+    lazy = cfg.get("lazy_connect")
+    if lazy is not None:
+        if isinstance(lazy, bool):
+            out["lazy_connect"] = lazy
+        else:
+            problems.append("lazy_connect")
     consent = cfg.get("require_tool_consent")
     if consent is not None:
         if isinstance(consent, bool):
@@ -630,6 +640,27 @@ MAX_CONTINUATIONS = 4
 CONNECT_CONCURRENCY = 4
 SUPERVISOR_INTERVAL = 5.0
 KEEPALIVE_INTERVAL = 60.0
+#: How long a connect counts against the limit of connects at once. One that takes longer
+#: goes on up to its own deadline without holding a place the other servers wait for.
+CONNECT_SLOT_SECONDS = 10.0
+#: How long a keepalive ping waits for its answer, however long the server's calls may take.
+PING_SECONDS = 10.0
+#: Seconds a server gets to stop by itself when the hub closes, before it is killed. The
+#: hub's close step has 3 seconds for all of them together (``lifecycle_budget``).
+SHUTDOWN_GRACE = 1.0
+#: A dormant server is started to refresh its tool list at most this often, however short
+#: a life the server gave the list; its tools are not offered in between.
+REFRESH_FLOOR = 900.0
+#: How long before its list runs out a dormant server is started to read a new one, so its
+#: tools do not go away in between.
+REFRESH_AHEAD = 2 * SUPERVISOR_INTERVAL
+#: A call its caller gave up on after this long without a word from the server counts as a
+#: request without an answer. One given up sooner says nothing about the server.
+GIVEN_UP_SECONDS = 10.0
+#: What an HTTP request that got no answer ended with (``StreamableHttpTransport.last_failure``).
+#: Every other word means that the endpoint answered, whatever it said, or that nothing
+#: reached it (:meth:`MCPServer._note_http_failure` handles that).
+_HTTP_SILENCE = frozenset({"timeout", "connection_lost", "tls_failed"})
 
 
 class MCPTool:
@@ -709,6 +740,9 @@ class _Delivery:
         self.undone = False
         #: A read without an answer is not charged either.
         self.waived = False
+        #: When the request under way left, or the server last said something (H556); None
+        #: while none is under way, and while the owner or the model answers the server.
+        self.silent_since: float | None = None
 
 
 #: The call under way in this task. The transports report to it.
@@ -720,6 +754,15 @@ def _delivered(reached: bool) -> None:
     delivery = _DELIVERY.get()
     if delivery is not None:
         delivery.undone = not reached
+        delivery.silent_since = time.monotonic() if reached else None
+
+
+def _heard(since: bool = True) -> None:
+    """The server said something during the current call. *since* False: it asked for
+    something, and what follows until the next word is our time, not its own."""
+    delivery = _DELIVERY.get()
+    if delivery is not None:
+        delivery.silent_since = time.monotonic() if since else None
 
 
 class MCPServer:
@@ -849,6 +892,7 @@ class MCPServer:
         self.idle_timeout: float | None = self.options.get("idle_timeout_seconds")
         self.max_lifetime: float | None = self.options.get("max_lifetime_seconds")
         self.protocol_mode: str = self.options.get("protocol", protocol.MODE_AUTO)
+        self.lazy_connect = self.options.get("lazy_connect") is not False
         self.supports_parallel_tool_calls = self.options.get("supports_parallel_tool_calls") is True
         self.require_tool_consent: bool = self.options.get("require_tool_consent") is True
         self.max_chat_spend_usd: float | None = self.options.get("max_chat_spend_usd")
@@ -869,6 +913,18 @@ class MCPServer:
         self._stderr_task: asyncio.Task | None = None
         #: H553 — the reply to send when a call is cancelled after the owner answered.
         self._cancel_reply: dict | None = None
+        #: H556 — the last list the server gave, as it sent it (:mod:`.schema_cache`).
+        self.listing: Listing | None = None
+        #: True while a dormant server is being started: its tools stay offered meanwhile.
+        self._waking = False
+        #: Requests in a row that got no answer; at the breaker's limit the server is dropped.
+        self._unanswered = 0
+        #: The stop in progress of a server that no longer answers (:meth:`_start_drop`).
+        self._dropping: asyncio.Task | None = None
+        #: When the supervisor last started this one only to read its tool list again.
+        self.refreshed_at: float | None = None
+        #: Seconds a stop waits for the process or the remote before it is forced.
+        self.close_grace = process_guard.GRACE_SECONDS
         #: Bumped by every owner disconnect: a connect that started before it is undone.
         self._epoch = 0
         #: One connect at a time per server, so a check made under it holds for the spawn.
@@ -945,16 +1001,22 @@ class MCPServer:
             if require_wanted and not self.wanted:
                 return False
             epoch = self._epoch
-            ok = await self._connect_guarded()
+            # A dormant server keeps offering its tools while it starts, and a second call
+            # made meanwhile finds them (MCPManager.call_tool waits for the start).
+            self._waking = self.health.state in DORMANT
+            try:
+                ok = await self._connect_guarded()
+            finally:
+                self._waking = False
             stop = self._halted()
             if stop and (ok or self.is_connected()):
                 # A stop engaged during the handshake must not leave a new transport
-                # live. Keep wanted: lifting the stop may allow the supervisor to retry.
+                # live. Keep wanted: once the stop is lifted the supervisor tries again.
                 await self._teardown()
-                self.health.refused(stop)
+                self.health.failed(stop)
                 self.last_error = stop
                 return False
-            if ok and (self._epoch != epoch or (require_wanted and not self.wanted)):
+            if self._epoch != epoch or (ok and require_wanted and not self.wanted):
                 # The owner disconnected or removed the server while it was connecting.
                 await self._teardown()
                 self.health.stopped()
@@ -975,6 +1037,9 @@ class MCPServer:
             await self._teardown()
             ok = False
         except asyncio.CancelledError:
+            # Counted like any failure: left "connecting", it would never be tried again.
+            self.last_error = "connect_cancelled"
+            self.health.failed(self.last_error)
             await self._teardown()
             raise
         except Exception as exc:
@@ -988,6 +1053,7 @@ class MCPServer:
             await self._teardown()
         self.health.detail = None if ok else self.failure_detail
         if ok:
+            self._unanswered = 0
             self.health.succeeded(connect_ms=(time.monotonic() - started) * 1000.0)
         elif _permanent_refusal(self.last_error):
             self.health.refused(self.last_error or "refused")
@@ -1046,11 +1112,10 @@ class MCPServer:
                 logger.warning("MCP server %s refused at spawn: %s", self.name, ", ".join(refused))
                 self.last_error = f"config_refused:{refused[0]}"
                 return False
-            # A reconnect re-lists from scratch (the HTTP path does the same): the old
-            # list would otherwise be duplicated, and every duplicated pair is withheld
-            # from the model as ambiguous (H557).
-            self._replace_tools([])
-            self.utility_tools = []
+            # A reconnect re-lists from scratch (the HTTP path does the same); a dormant
+            # server's list stays until the live one replaces it.
+            self._clear_tools_for_connect()
+            epoch = self._epoch
             env, refusal = await self._brokered_env(self._merged_env())
             if refusal:
                 logger.warning("MCP server %s refused at spawn: %s", self.name, refusal)
@@ -1078,7 +1143,15 @@ class MCPServer:
             # the group running into the next start (process_guard.reap_orphans).
             self._proc._mcp_group = bool(group)
             if group and isinstance(getattr(self._proc, "pid", None), int):
-                self._proc._mcp_start = process_guard.record(self._proc.pid, self.name)
+                pid = self._proc.pid
+                self._proc._mcp_start = start = process_guard._start_time(pid)
+                self._proc._mcp_watch = process_guard.arm_watchdog(pid, start)
+                # On a worker thread: another hub may hold the record for a while.
+                await asyncio.to_thread(process_guard.record, pid, self.name)
+            if self._epoch != epoch:
+                # The owner's disconnect came while the process was being created.
+                self.last_error = "closed_by_owner"
+                return False
             self._spawned_at = self._last_io = time.time()
             self._start_stderr_drain()
             if not await self._initialize():
@@ -1117,8 +1190,7 @@ class MCPServer:
             logger.warning("MCP server %s refused at connect: %s", self.name, ", ".join(refused))
             self.last_error = f"config_refused:{refused[0]}"
             return False
-        self._replace_tools([])
-        self.utility_tools = []
+        self._clear_tools_for_connect()
         from agents.core.mcp.catalog import secret_refs
         from agents.core.mcp.oauth_client import connect_headers
 
@@ -1153,6 +1225,8 @@ class MCPServer:
                 self._http.on_server_request = self._http_server_request
             else:
                 caps = {}
+            if hasattr(self._http, "on_heard"):
+                self._http.on_heard = _heard
             if hasattr(self._http, "negotiate"):
                 agreed = await self._http.negotiate(self.protocol_mode, caps)
             else:
@@ -1185,7 +1259,11 @@ class MCPServer:
         return True
 
     def is_connected(self) -> bool:
-        """Transport-aware liveness (the admin list used to read ``_proc`` directly)."""
+        """Transport-aware liveness (the admin list used to read ``_proc`` directly). A local
+        server that is still starting, or being stopped, has a process and is not connected
+        (H556): what is offered of it then is not what it listed now."""
+        if self.health.state not in UP:
+            return False
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
             return self._http is not None and self._http.initialized and not self._connect_lock.locked()
         return self._proc is not None and self._proc.returncode is None
@@ -1197,6 +1275,51 @@ class MCPServer:
             self.health.ended()
         else:
             self.health.lost("transport_lost", now=now)
+
+    def dormant(self, now: float | None = None) -> bool:
+        """Not running, on purpose, with a tool list that still stands: its tools are
+        offered, and the first use starts it or waits for that start (H556)."""
+        return self._waking or (
+            self.wanted and self.health.state in DORMANT and self.listing is not None
+            and self.listing.fresh(now) and transport_allowed(self.transport))
+
+    def offered(self) -> bool:
+        """May this server's tools be offered now? One the owner does not want up keeps
+        whatever it listed (nothing, after a disconnect)."""
+        return not self.wanted or self.is_connected() or self.dormant()
+
+    def listing_status(self) -> dict | None:
+        return self.listing.status() if self.listing is not None else None
+
+    def connection_fingerprint(self) -> str:
+        """What a saved tool list of this server belongs to; "" when it cannot be told, or
+        when the list is never kept (a server handed over for one conversation).
+
+        Everything the owner configured, and what the next connect would send that is not in
+        that row: in-memory headers and variables, stored secrets, the signed-in account (not
+        its token, which is renewed all the time), the environment policy. Reads the secret
+        store: call it on a worker thread. The value is only ever stored sealed."""
+        if self.session_scope is not None:
+            return ""
+        from agents.core.mcp import oauth_client
+        from agents.core.mcp.catalog import render_secret_headers, secret_env_values
+
+        try:
+            account = None
+            if self.transport == TRANSPORT_STREAMABLE_HTTP:
+                known = oauth_client.status(self.name)
+                meta = oauth_client._read_json(self.name, "meta") if known["signed_in"] else {}
+                account = [known["signed_in"], *(meta.get(k) for k in (
+                    "issuer", "client_id", "scope", "resource", "obtained_at"))]
+            return digest([
+                FORMAT, CLIENT_PROTOCOL_VERSION, protocol.STATELESS_VERSIONS, _effective_saved_row(self), self.env,
+                secret_env_values(self.name, self.secret_env),
+                render_secret_headers(self.name, self.secret_headers) if self.secret_headers else {},
+                account, stdio_env_baseline_enabled(), sorted(stdio_env_extra_allowed()),
+            ])
+        except Exception:
+            logger.warning("MCP server %s: its tool list is not saved", self.name, exc_info=True)
+            return ""
 
     def config_findings(self) -> list[str]:
         """H555 — the launch shapes that refuse this server (empty = clean): checked when it
@@ -1525,6 +1648,95 @@ class MCPServer:
         """One JSON-RPC operation on whichever transport this server speaks."""
         return await self._complete(method, params or {})
 
+    def _unanswered_request(self) -> bool:
+        """H556 — one more request in a row that the server left without a word. As many as the
+        breaker allows drop it: the calls behind them answer at once instead of each waiting
+        out its own deadline, and the supervisor starts it again after the backoff. True when
+        this one was the last: the caller starts the drop."""
+        self._unanswered += 1
+        if self._unanswered < self.health.policy.breaker_failures or self.health.state != STATE_CONNECTED:
+            return False
+        logger.warning("MCP server %s left %d requests unanswered; disconnecting", self.name, self._unanswered)
+        self.last_error = "not_answering"
+        self.health.lost("not_answering")
+        return True
+
+    async def _no_answer(self) -> dict:
+        if self._unanswered_request():
+            await asyncio.shield(self._start_drop())
+        return {}
+
+    def _given_up(self, delivery: _Delivery) -> None:
+        """The caller stopped waiting. After GIVEN_UP_SECONDS without a word that counts as a
+        request without an answer: the tool loop's own limit can be shorter than this server's
+        ``timeout``, and then no request would ever reach its deadline."""
+        since, delivery.silent_since = delivery.silent_since, None
+        if since is None or time.monotonic() - since < GIVEN_UP_SECONDS or not self._unanswered_request():
+            return
+        self._start_drop()                      # not waited for: the caller was cancelled
+
+    def _start_drop(self) -> asyncio.Task:
+        """Stop the transport in a task of its own, which :meth:`close` waits for."""
+        self._dropping = asyncio.get_running_loop().create_task(self._drop())
+        return self._dropping
+
+    async def _drop(self) -> None:
+        # Under the connect lock, so the next start comes after this stop.
+        async with self._connect_lock:
+            if self.health.state != STATE_CONNECTED:
+                await self._teardown()
+
+    def _clear_tools_for_connect(self) -> None:
+        if not self._waking:
+            self._replace_tools([])
+            self.utility_tools = []
+
+    def _tools_from(self, rows: list[dict], *, mirrored: bool) -> tuple[list[MCPTool], int, int]:
+        """``(tools, hidden, unusable)`` from the rows of ``tools/list``, live or saved.
+        *mirrored*: a call repeats some of its arguments as headers (stateless HTTP)."""
+        hidden: set[str] = set()
+        unusable: set[str] = set()
+        listed: list[MCPTool] = []
+        seen_names: set[str] = set()
+        for t in rows:
+            if not isinstance(t.get("name"), str) or not t["name"].strip():
+                raise ResourceError("bad_tool_name")
+            if not self.tool_visible(t["name"]):
+                hidden.add(t["name"])
+                continue
+            if mirrored:
+                try:
+                    protocol.parameter_headers(t.get("inputSchema"))
+                except ValueError:
+                    # The spec has a client leave such a tool out: a call could not carry
+                    # the headers the server would check.
+                    logger.warning("MCP server %s: a tool with an invalid header "
+                                   "annotation is left out", self.name)
+                    unusable.add(t["name"])
+                    continue
+            tool = MCPTool(
+                name=t["name"],
+                description=t.get("description", ""),
+                input_schema=t.get("inputSchema", {}),
+                server=self.name,
+                annotations=t.get("annotations"),
+            )
+            if tool.name in seen_names:
+                # A server listing one name twice: the first entry answers to it.
+                continue
+            seen_names.add(tool.name)
+            listed.append(tool)
+        return listed, len(hidden), len(unusable)
+
+    def adopt_saved(self, listing: Listing, listed: list[MCPTool], hidden: int, unusable: int) -> None:
+        """Offer a saved list without starting anything (H556)."""
+        self.wanted = True
+        self.listing = listing
+        self.server_capabilities = dict(listing.capabilities)
+        self._replace_tools(listed, hidden=hidden, unusable=unusable)
+        self._refresh_utilities()
+        self.health.lazy()
+
     async def _complete(self, method: str, params: dict, headers: dict | None = None) -> dict:
         """Send one request and return its final answer.
 
@@ -1642,9 +1854,14 @@ class MCPServer:
         def moved() -> bool:
             return link is not None and (self._proc, self._http) != link
 
+        ttls: list[float] = []
+
         # Some older peers offer tools without advertising the capability.
         async def page(method, params):
             reply = await self.request(method, params)
+            ttl = page_ttl(reply.get("result")) if isinstance(reply, dict) else None
+            if ttl is not None:
+                ttls.append(ttl)
             error = reply.get("error") if isinstance(reply, dict) else None
             if (not params and "tools" not in self.server_capabilities
                     and isinstance(error, dict) and error.get("code") == -32601):
@@ -1655,47 +1872,18 @@ class MCPServer:
             tools, cut = await list_all(page, "tools/list", "tools", strict=True)
             if cut:
                 raise ResourceError("incomplete_catalog")
-            hidden: set[str] = set()
-            unusable: set[str] = set()
-            listed: list[MCPTool] = []
-            seen_names: set[str] = set()
             mirrored = self._request_meta is not None and self.transport == TRANSPORT_STREAMABLE_HTTP
-            for t in tools:
-                if not isinstance(t.get("name"), str) or not t["name"].strip():
-                    raise ResourceError("bad_tool_name")
-                if not self.tool_visible(t["name"]):
-                    hidden.add(t["name"])
-                    continue
-                if mirrored:
-                    try:
-                        protocol.parameter_headers(t.get("inputSchema"))
-                    except ValueError:
-                        # The spec has a client leave such a tool out: a call could not carry
-                        # the headers the server would check.
-                        logger.warning("MCP server %s: a tool with an invalid header "
-                                       "annotation is left out", self.name)
-                        unusable.add(t["name"])
-                        continue
-                tool = MCPTool(
-                    name=t["name"],
-                    description=t.get("description", ""),
-                    input_schema=t.get("inputSchema", {}),
-                    server=self.name,
-                    annotations=t.get("annotations"),
-                )
-                if tool.name in seen_names:
-                    # A server listing one name twice: the first entry answers to it.
-                    continue
-                seen_names.add(tool.name)
-                listed.append(tool)
+            listed, hidden, unusable = self._tools_from(tools, mirrored=mirrored)
             if moved():
                 return False
+            self.listing = Listing(rows=tools, capabilities=dict(self.server_capabilities), mirrored=mirrored,
+                                   ttl=min(ttls, default=DEFAULT_TTL), listed_at=time.time())
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
-            self._replace_tools(listed, hidden=len(hidden), unusable=len(unusable))
+            self._replace_tools(listed, hidden=hidden, unusable=unusable)
             self._refresh_utilities()
             if hidden:
-                logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, len(hidden))
+                logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)
             return True
         except ResourceError as exc:
             if moved():
@@ -1704,6 +1892,7 @@ class MCPServer:
                 self.failure_detail = getattr(self._http, "last_failure", None) or f"listing:{exc.reason}"
             self._replace_tools([])
             self.utility_tools = []
+            self.listing = None
             self.last_error = "tool_discovery_failed"
             return False
 
@@ -1907,6 +2096,11 @@ class MCPServer:
             return {"error": "bad_args", "tool": name, "server": self.name}
         if not self.tool_visible(name):
             return {"error": "tool_filtered", "tool": name, "server": self.name, **DO_NOT_RETRY}
+        if self._waking:
+            # H556 — the list below is still the one from before this start. The manager waits
+            # for the live one (:meth:`MCPManager.call_tool`); nothing is judged by the old.
+            return {"error": "server_not_connected", "tool": name, "server": self.name,
+                    "reason": self.health.state}
         listed = next((t for t in self.tools if t.name == name), None) or self.utility(name)
         if listed is None:
             # Only a tool the server listed (and the definition scan saw) may be called:
@@ -1938,6 +2132,9 @@ class MCPServer:
             if self.utility(name) is not None and not any(t.name == name for t in self.tools):
                 return await self._call_utility(name, arguments, delivery)
             return await self._call_listed(listed, arguments, delivery, reserved_units)
+        except asyncio.CancelledError:
+            self._given_up(delivery)
+            raise
         finally:
             # However the call ended, a cancellation included.
             _DELIVERY.reset(token)
@@ -2082,10 +2279,8 @@ class MCPServer:
                          **({"on_send": lambda: _delivered(True)} if _DELIVERY.get() else {}),
                          **({"headers": headers} if headers else {})}
                 try:
-                    reply = await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
-                    if not reply:
-                        self._note_http_failure(http, "no_answer")
-                    return reply
+                    return await self._http_reply(http, await http.request(
+                        method, msg.get("params") or {}, max_bytes=cap, **extra))
                 except MCPUnauthorized as exc:
                     # G9: the token expired mid-session. A 401 means the server did not act,
                     # so the one retry with the refreshed token cannot run anything twice.
@@ -2097,16 +2292,35 @@ class MCPServer:
                         guard()
                     if not renewed:
                         raise
-                    return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
+                    return await self._http_reply(http, await http.request(
+                        method, msg.get("params") or {}, max_bytes=cap, **extra))
             except MCPTransportError as exc:
                 logger.warning("MCP HTTP call refused (%s): %s", self.name, exc.reason)
+                _heard(False)
                 self._note_http_failure(http, exc.reason)
                 return {"error": {"code": -32000, "message": exc.reason}}
         if not self._proc or self._proc.stdin.is_closing():
             logger.warning(f"MCP server {self.name} not connected")
             return {}
         limit = STDIO_LINE_LIMIT if msg.get("method") in _CONTENT_METHODS else STDIO_CALL_LINE_LIMIT
-        return await self._send_stdio(msg, limit, guard)
+        reply = await self._send_stdio(msg, limit, guard)
+        _heard(False)
+        return reply
+
+    async def _http_reply(self, http: Any, reply: dict) -> dict:
+        _heard(False)
+        failure = getattr(http, "last_failure", None)
+        if not reply:
+            self._note_http_failure(http, "no_answer")
+        if self._http is not http:
+            return reply
+        if reply or failure not in _HTTP_SILENCE:
+            # A status such as 429 or 500 is an answer. An open breaker is none, but then
+            # nothing was sent.
+            if failure != "circuit_open":
+                self._unanswered = 0
+            return reply
+        return await self._no_answer()
 
     def _note_http_failure(self, http: Any, reason: str) -> None:
         """A live HTTP session that stopped answering: written to the owner's log. One whose
@@ -2180,7 +2394,7 @@ class MCPServer:
                 for _ in range(32):
                     remaining = deadline - loop.time()
                     if remaining <= 0:
-                        return {}
+                        return await self._no_answer()
                     try:
                         raw = await asyncio.wait_for(
                             self._proc.stdout.readline(), timeout=remaining
@@ -2196,7 +2410,8 @@ class MCPServer:
                         await self._teardown()
                         return {"error": {"code": -32000, "message": "message_too_large"}}
                     if not raw:
-                        return {}
+                        return await self._no_answer()
+                    _heard()
                     try:
                         if len(raw) > _THREAD_PARSE_BYTES:
                             resp = await asyncio.to_thread(json.loads, raw)
@@ -2214,17 +2429,20 @@ class MCPServer:
                         # time the owner or the model took does not count against our call.
                         host_requests += 1
                         started = loop.time()
+                        _heard(False)
                         await self._answer_server_request(
                             resp, refuse=host_requests > MAX_HOST_REQUESTS_PER_CALL)
+                        _heard()
                         # Bounded: at most MAX_HOST_REQUESTS_PER_CALL waits extend it.
                         deadline += loop.time() - started
                         continue
                     if resp.get("id") == req_id:
+                        self._unanswered = 0
                         return resp
                 return {}
             except Exception as e:
                 logger.warning(f"MCP error ({self.name}): {e}")
-                return {}
+                return await self._no_answer() if isinstance(e, (TimeoutError, OSError)) else {}
             finally:
                 self._last_io = time.time()
                 # Back to the idle limit: an idle server can park at most ~2 MiB here.
@@ -2240,8 +2458,11 @@ class MCPServer:
         if self.host is None:
             return {"error": {"code": -32601, "message": "method not supported by this client"}}
         self._cancel_reply = None
+        _heard(False)
         try:
-            return await self.host.handle(self, method, req.get("params"))
+            out = await self.host.handle(self, method, req.get("params"))
+            _heard()
+            return out
         except asyncio.CancelledError:
             # Review m6 — as on stdio: the call that was waiting ended; the server is told,
             # with the owner's answer if it had already been accepted, else a withdrawal.
@@ -2295,11 +2516,15 @@ class MCPServer:
             logger.warning("MCP %s: reply not written", self.name)
 
     async def ping(self) -> bool:
-        """Keepalive (H556): False when the server did not answer within the deadline."""
+        """Keepalive (H556): False when the server did not answer within PING_SECONDS."""
         last_io = self._last_io
         # The stateless protocol has no ping; discovery is its read without an effect (H547).
         method = "ping" if self._request_meta is None else "server/discover"
-        resp = await self._send({"jsonrpc": "2.0", "method": method, "params": {}, "id": 0})
+        try:
+            resp = await asyncio.wait_for(
+                self._send({"jsonrpc": "2.0", "method": method, "params": {}, "id": 0}), PING_SECONDS)
+        except TimeoutError:
+            resp = {}
         # A keepalive is not use: it must not hold off the idle recycling (H556).
         self._last_io = last_io
         return bool(resp) and "result" in resp
@@ -2320,8 +2545,9 @@ class MCPServer:
             self._spawned_at = None
             try:
                 with suppress(TimeoutError, ProcessLookupError, AttributeError):
-                    await process_guard.terminate_group(proc)
+                    await process_guard.terminate_group(proc, grace=self.close_grace)
             finally:
+                process_guard.disarm_watchdog(getattr(proc, "_mcp_watch", None))
                 # Even a cancelled shutdown must release pipes paused on a full buffer.
                 transport = getattr(proc, "_transport", None)
                 if transport is not None:
@@ -2330,7 +2556,9 @@ class MCPServer:
             logger.info(f"MCP server closed: {self.name}")
         if self._http is not None:
             http, self._http = self._http, None
-            await http.close()
+            # The goodbye to a remote that hangs is not waited for longer than a process.
+            with suppress(TimeoutError):
+                await asyncio.wait_for(http.close(), self.close_grace)
             logger.info(f"MCP server closed: {self.name}")
 
     async def close(self):
@@ -2341,8 +2569,13 @@ class MCPServer:
         self.revoke_consent()
         self.health.stopped()
         await self._teardown()
+        if self._dropping is not None and not self._dropping.done():
+            await asyncio.wait({self._dropping}, timeout=self.close_grace)
+            self._dropping.cancel()             # still stopping: its processes are killed now
+            await asyncio.wait({self._dropping}, timeout=self.close_grace)
         self._replace_tools([])
         self.utility_tools = []
+        self.listing = None
         self.server_capabilities = {}
 
 
@@ -2403,6 +2636,18 @@ class MCPManager:
         self.connect_concurrency = CONNECT_CONCURRENCY
         self.keepalive_interval = KEEPALIVE_INTERVAL
         self._supervisor: asyncio.Task | None = None
+        #: H556 — tool lists kept between runs, for servers started at their first use.
+        self.schema_cache = SchemaCache()
+        #: The connect in flight per server: everyone who needs it waits for this one, and
+        #: one caller giving up does not stop it.
+        self._wakes: dict[MCPServer, asyncio.Task] = {}
+        #: The supervisor's pass in flight per server: a hung one holds only itself.
+        self._tending: dict[MCPServer, asyncio.Task] = {}
+        self._boot: asyncio.Task | None = None
+        #: The boot's sweep of server groups that a killed hub left, and the servers whose
+        #: group it is stopping (None until it has looked).
+        self._reaping: asyncio.Task | None = None
+        self._orphans: frozenset[str] | None = None
         self._last_ping: dict[str, float] = {}
         self._reload_lock = threading.Lock()
         # A saved-config close that outlives its caller remains owned here. A
@@ -2481,7 +2726,7 @@ class MCPManager:
         reserved = self.reserved_names | frozenset(str(n) for n in (reserved_names or ()))
         rows: list[dict[str, Any]] = []
         for name, (srv, tool) in self._provider_index().items():
-            if srv.wanted and not srv.is_connected():
+            if not srv.offered():
                 # Keep the last catalog for reconnect routing, but do not offer it.
                 continue
             if name in reserved:
@@ -2518,10 +2763,35 @@ class MCPManager:
 
     # ── H556: parallel bounded connects, reconnect with backoff, keepalive ──
 
+    @staticmethod
+    @asynccontextmanager
+    async def _slot(gate: asyncio.Semaphore):
+        """A place in *gate*, given back after CONNECT_SLOT_SECONDS at the latest."""
+        await gate.acquire()
+        held = True
+
+        def release() -> None:
+            nonlocal held
+            if held:
+                held = False
+                gate.release()
+
+        timer = asyncio.get_running_loop().call_later(CONNECT_SLOT_SECONDS, release)
+        try:
+            yield
+        finally:
+            timer.cancel()
+            release()
+
     async def _connect_one(self, srv: MCPServer, gate: asyncio.Semaphore, *,
                            supervised: bool = False,
                            pre_connect: Callable[[], Awaitable[bool]] | None = None) -> bool:
-        async with gate:
+        # A copy of this server that a killed hub left is stopped first: two would race for
+        # the same files or account.
+        while (self._reaping is not None and not self._reaping.done()
+               and (self._orphans is None or srv.name in self._orphans)):
+            await asyncio.wait({self._reaping}, timeout=0.05)
+        async with self._slot(gate):
             if srv.name in self._saved_closing:
                 return False
             self._adopt(srv)
@@ -2545,7 +2815,100 @@ class MCPManager:
                 # Removed while connecting: never leave a child running outside `servers`.
                 await srv.close()
                 return False
+            if ok:
+                await self._save_listing(srv)
             return ok
+
+    async def _save_listing(self, srv: MCPServer) -> None:
+        """Keep what *srv* just listed for the next start (never a reason to fail a connect)."""
+        listing = srv.listing
+        if listing is None or srv.session_scope is not None:
+            return
+        try:
+            await asyncio.to_thread(lambda: self.schema_cache.save(
+                srv.name, srv.connection_fingerprint(), listing))
+        except Exception as exc:
+            logger.warning("MCP server %s: its tool list was not saved (%s)", srv.name, type(exc).__name__)
+
+    async def register_saved(self, *, now: float | None = None) -> list[str]:
+        """Offer the servers whose saved tool list still stands, without starting them; each
+        starts at its first use. Returns their names; the others must be connected."""
+        chosen = [srv for srv in self.servers.values()
+                  if srv.lazy_connect and srv.session_scope is None and srv.health.state == STATE_IDLE
+                  and transport_allowed(srv.transport)]
+
+        def read() -> dict[str, tuple[Listing, list[MCPTool], int, int]]:
+            wanted = {srv.name: srv.connection_fingerprint() for srv in chosen if not srv.config_findings()}
+            by_name = {srv.name: srv for srv in chosen}
+            out = {}
+            for name, listing in self.schema_cache.load(wanted, now=now).items():
+                with suppress(ResourceError, TypeError, AttributeError):
+                    out[name] = (listing, *by_name[name]._tools_from(listing.rows, mirrored=listing.mirrored))
+            return out
+
+        if not chosen:
+            return []
+        try:
+            found = await asyncio.to_thread(read)
+        except Exception:
+            logger.warning("saved MCP tool lists not read; servers are connected instead", exc_info=True)
+            return []
+        done = []
+        for srv in chosen:
+            # The owner may have connected, disconnected or removed it meanwhile.
+            if srv.name in found and self.servers.get(srv.name) is srv and srv._epoch == 0 \
+                    and srv.health.state == STATE_IDLE and not srv.wanted:
+                self._adopt(srv)
+                srv.adopt_saved(*found[srv.name])
+                done.append(srv.name)
+        if done:
+            logger.info("MCP: %d server(s) offered from their saved tool list; each starts at its "
+                        "first use", len(done))
+        return done
+
+    def _start(self, srv: MCPServer, gate: asyncio.Semaphore | None = None, *, supervised: bool = True,
+               pre_connect: Callable[[], Awaitable[bool]] | None = None) -> asyncio.Task:
+        """Connect *srv* in a task of its own, kept in :attr:`_wakes` until it ends. Every connect
+        the manager makes goes through here, so that whoever needs the server finds it."""
+        task = asyncio.get_running_loop().create_task(self._connect_one(
+            srv, gate or asyncio.Semaphore(1), supervised=supervised, pre_connect=pre_connect))
+        self._wakes[srv] = task
+        task.add_done_callback(
+            lambda done: self._wakes.pop(srv, None) if self._wakes.get(srv) is done else None)
+        return task
+
+    def _starting(self, srv: MCPServer) -> bool:
+        return srv in self._wakes or srv._connect_lock.locked()
+
+    @staticmethod
+    def _connected_by(task: asyncio.Task) -> bool:
+        return not task.cancelled() and task.exception() is None and bool(task.result())
+
+    async def _wake(self, srv: MCPServer, gate: asyncio.Semaphore | None = None, *,
+                    supervised: bool = True) -> bool:
+        """Connect *srv*, or wait for the connect already running. A caller that is cancelled
+        leaves the connect to the others."""
+        task = self._wakes.get(srv)
+        if task is None or task.done():
+            task = self._start(srv, gate, supervised=supervised)
+        await asyncio.wait({task})
+        return self._connected_by(task)
+
+    async def _reconnect(self, srv: MCPServer, gate: asyncio.Semaphore,
+                         pre_connect: Callable[[], Awaitable[bool]] | None = None) -> bool:
+        """A reload's own connect of a server that is not starting already (:meth:`_starting`).
+        Calls made meanwhile wait for it; cancelling the reload cancels it, and the reload ends
+        after its teardown."""
+        task = self._start(srv, gate, pre_connect=pre_connect)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()
+            while not task.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait({task})
+            raise
+        return self._connected_by(task)
 
     async def remove_server(self, name: str) -> bool:
         """The owner removes a server: closed in every state (connected, connecting,
@@ -2554,6 +2917,8 @@ class MCPManager:
         if srv is None:
             return False
         await srv.close()
+        with suppress(Exception):       # an entry that stays is not used and runs out
+            await asyncio.to_thread(self.schema_cache.forget, name)
         return True
 
     async def replace_server(self, old: MCPServer, new: MCPServer) -> bool:
@@ -2583,6 +2948,8 @@ class MCPManager:
             return {"status": "not_connected"}
         before = _reload_tool_snapshot(srv)
         ok = await srv.refresh_tools()
+        if ok:
+            await self._save_listing(srv)
         after = _reload_tool_snapshot(srv)
         old, now = set(before), set(after)
         return {"status": "refreshed" if ok else "failed",
@@ -2602,7 +2969,7 @@ class MCPManager:
         for srv in chosen:
             srv.wanted = True                            # the owner's (or autoconnect's) ask
         gate = asyncio.Semaphore(max(1, int(self.connect_concurrency)))
-        results = await asyncio.gather(*(self._connect_one(srv, gate) for srv in chosen))
+        results = await asyncio.gather(*(self._wake(srv, gate, supervised=False) for srv in chosen))
         return {srv.name: bool(ok) for srv, ok in zip(chosen, results, strict=True)}
 
     async def connect_server(self, name: str) -> bool:
@@ -2614,7 +2981,12 @@ class MCPManager:
             # The owner asks now: a breaker left open by earlier failures must not answer
             # in the endpoint's place.
             get_circuit_breaker(f"http_client:mcp:{name}").record_success()
-        return await self._connect_one(srv, asyncio.Semaphore(1))
+        joined = srv in self._wakes
+        ok = await self._wake(srv, supervised=False)
+        if not ok and joined and srv.wanted and srv.last_error == "closed_by_owner":
+            # It joined a connect the owner's last disconnect had already undone.
+            ok = await self._wake(srv, supervised=False)
+        return ok
 
     async def reload_wanted(self) -> dict:
         """Refresh wanted configured servers, preserving owner disconnect intent.
@@ -2643,11 +3015,11 @@ class MCPManager:
                     status = "skipped_unwanted"
                 elif self._halted(name) or srv._halted():
                     status = "skipped_halted"
-                elif srv._connect_lock.locked():
+                elif self._starting(srv):
                     status = "skipped_busy"
                 else:
                     epoch = srv._epoch
-                    ok = await self._connect_one(srv, gate, supervised=True)
+                    ok = await self._reconnect(srv, gate)
                     if self.servers.get(name) is not srv:
                         status = "removed"
                     elif not srv.wanted or srv._epoch != epoch:
@@ -2875,8 +3247,7 @@ class MCPManager:
                                                 and not stopped(server_name))
 
                                 try:
-                                    ok = await self._connect_one(candidate, gate, supervised=True,
-                                                                 pre_connect=replacement_current)
+                                    ok = await self._reconnect(candidate, gate, replacement_current)
                                     authorized = await current()
                                     if (self.servers.get(name) is not candidate
                                             or candidate._epoch != epoch or not candidate.wanted):
@@ -2894,7 +3265,7 @@ class MCPManager:
                                     raise
                 else:
                     status = "skipped_unwanted" if old is not None and not old.wanted else "unchanged"
-                    if old is not None and old.wanted and not old._connect_lock.locked():
+                    if old is not None and old.wanted and not self._starting(old):
                         epoch = old._epoch
 
                         async def unchanged_current(server_name=name, server=old,
@@ -2905,8 +3276,7 @@ class MCPManager:
                                         and not stopped(server_name))
 
                         try:
-                            ok = await self._connect_one(old, gate, supervised=True,
-                                                         pre_connect=unchanged_current)
+                            ok = await self._reconnect(old, gate, unchanged_current)
                             authorized = await current()
                             if self.servers.get(name) is not old or old._epoch != epoch or not old.wanted:
                                 overall = "partial"
@@ -2932,64 +3302,90 @@ class MCPManager:
             self._reload_lock.release()
 
     async def tick(self, now: float | None = None) -> dict[str, str]:
-        """One supervisor pass: reconnect what is due, ping what is idle. Returns what it did.
+        """One supervisor pass over every server at once: reconnect what is due, ping what is
+        idle. Returns what it did.
 
         Nothing is spawned or pinged while the e-stop or kill switch is engaged."""
         if self._halted():
             return {}
+        gate = asyncio.Semaphore(max(1, int(self.connect_concurrency)))
+        servers = list(self.servers.values())
+        done = await asyncio.gather(*(self._tend(srv, gate, now) for srv in servers))
+        return {srv.name: what for srv, what in zip(servers, done, strict=True) if what}
+
+    async def _tend(self, srv: MCPServer, gate: asyncio.Semaphore, now: float | None = None) -> str | None:
+        """The supervisor's pass over one server; what it did, or None. Each reconnect
+        re-checks, under its server's lock and right before spawning, that the owner still
+        wants it and nothing is halted."""
         now = time.time() if now is None else now
-        done: dict[str, str] = {}
-        due: list[MCPServer] = []
-        for srv in list(self.servers.values()):
-            if not srv.wanted or self._halted(srv.name):
-                continue
-            if srv.is_connected():
-                if srv.transport == TRANSPORT_STDIO and not srv.in_use():
-                    if await self._restart_held(srv):
-                        due.append(srv)
-                        done[srv.name] = "recycled_network"
-                        continue
-                    # H547 / H556 — stdio recycling: a server past its lifetime is restarted
-                    # now; one unused for its idle timeout is stopped and comes back on its
-                    # next call. Never mid-request, the owner's answer included.
-                    if srv.max_lifetime and srv._spawned_at is not None \
-                            and now - srv._spawned_at >= srv.max_lifetime:
-                        await srv._teardown()
-                        srv.health.recycled("lifetime")
-                        due.append(srv)
-                        done[srv.name] = "recycled_lifetime"
-                        continue
-                    if srv.idle_timeout and srv._last_io and now - srv._last_io >= srv.idle_timeout:
-                        await srv._teardown()
-                        srv.health.recycled("idle")
-                        done[srv.name] = "recycled_idle"
-                        continue
-                interval = srv.keepalive_interval or self.keepalive_interval
-                if (srv.transport == TRANSPORT_STDIO and not srv.in_use()
-                        and now - self._last_ping.get(srv.name, 0.0) >= interval):
-                    self._last_ping[srv.name] = now
-                    if await srv.ping():
-                        done[srv.name] = "ping_ok"
-                    else:
-                        srv.health.lost("keepalive_failed", now=now)
-                        await srv._teardown()
-                        done[srv.name] = "ping_failed"
-                continue
-            if srv.health.state == STATE_RECYCLED:
-                continue            # idle-stopped: its next call reconnects it
+        if not srv.wanted or self._halted(srv.name):
+            return None
+        if srv.is_connected():
+            if not srv.in_use() and await self._restart_held(srv):
+                return "reconnected" if await self._wake(srv, gate) else "retry_failed"
+            if (srv.transport != TRANSPORT_STDIO or srv.in_use() or srv._connect_lock.locked()
+                    or not srv.is_connected()):
+                return None
+            # H547 / H556 — stdio recycling: a server past its lifetime is restarted now;
+            # one unused for its idle timeout is stopped and comes back on its next call.
+            # Never mid-request, the owner's answer included.
+            if srv.max_lifetime and srv._spawned_at is not None and now - srv._spawned_at >= srv.max_lifetime:
+                await self._recycle(srv, "lifetime")
+                return "reconnected" if await self._wake(srv, gate) else "retry_failed"
+            if srv.idle_timeout and srv._last_io and now - srv._last_io >= srv.idle_timeout:
+                await self._recycle(srv, "idle")
+                return "recycled_idle"
+            if now - self._last_ping.get(srv.name, 0.0) < (srv.keepalive_interval or self.keepalive_interval):
+                return None
+            self._last_ping[srv.name] = now
+            if await srv.ping():
+                return "ping_ok"
+            srv.health.lost("keepalive_failed", now=now)
+            await srv._teardown()
+            return "ping_failed"
+        if srv in self._wakes:
+            return None
+        if srv.health.state in DORMANT:
+            # Left down until its next use. When its tool list runs out it is started to read
+            # a new one: at once the first time in this run, then at most every REFRESH_FLOOR.
+            # With no list it could never be offered again.
+            if srv.listing is not None:
+                if srv.listing.fresh(now + REFRESH_AHEAD) or (
+                        srv.refreshed_at is not None and now - srv.refreshed_at < REFRESH_FLOOR):
+                    return None
+                srv.refreshed_at = now
+        else:
             srv.gone(now)
-            if srv.health.retry_due(now):
-                due.append(srv)
-        if due:
-            gate = asyncio.Semaphore(max(1, int(self.connect_concurrency)))
-            # Each connect re-checks, under its server's lock and right before spawning,
-            # that the owner still wants it and nothing is halted: a disconnect made while
-            # this pass was pinging another server is not undone.
-            results = await asyncio.gather(*(self._connect_one(srv, gate, supervised=True)
-                                             for srv in due))
-            for srv, ok in zip(due, results, strict=True):
-                done[srv.name] = "reconnected" if ok else "retry_failed"
-        return done
+        if not srv.health.retry_due(now):
+            return None
+        return "reconnected" if await self._wake(srv, gate) else "retry_failed"
+
+    @staticmethod
+    async def _recycle(srv: MCPServer, reason: str) -> None:
+        # Marked first, so a call that arrives meanwhile finds a dormant server rather than
+        # a lost one; under the connect lock, so it starts the new process after the old one.
+        srv.health.recycled(reason)
+        async with srv._connect_lock:
+            await srv._teardown()
+
+    def _sweep(self, gate: asyncio.Semaphore) -> None:
+        """Start a pass for every server that has none running. Not waited for: a server that
+        hangs through its whole deadline holds its own pass and nobody else's."""
+        if self._halted():
+            return
+
+        async def tend(srv: MCPServer) -> None:
+            try:
+                await self._tend(srv, gate)
+            except Exception:
+                logger.warning("MCP supervisor pass failed (%s)", srv.name, exc_info=True)
+
+        for srv in list(self.servers.values()):
+            if srv in self._tending or not srv.wanted:
+                continue
+            task = asyncio.get_running_loop().create_task(tend(srv))
+            self._tending[srv] = task
+            task.add_done_callback(lambda _done, server=srv: self._tending.pop(server, None))
 
     @staticmethod
     async def _restart_held(srv: MCPServer) -> bool:
@@ -2997,45 +3393,66 @@ class MCPManager:
         began to restrict it. The caller starts it again, now held (or refused with the reason)."""
         if srv.transport != TRANSPORT_STDIO or not await asyncio.to_thread(srv.network_outdated):
             return False
-        async with srv._connect_lock, srv._io_lock:  # never in the middle of a request
-            if srv._proc is None or srv._network is not None:
-                return False
-            await srv._teardown()
-            srv.health.recycled("network")
-        return True
+        while True:
+            async with srv._connect_lock:
+                if srv._proc is None or srv._network is not None:
+                    return False
+                if not srv._io_lock.locked():
+                    srv.health.recycled("network")      # first, as in :meth:`_recycle`
+                    await srv._teardown()
+                    return True
+            # Never in the middle of a request, and never waited for under the connect lock: a
+            # request that gets no answer takes that lock to drop the server.
+            async with srv._io_lock:
+                pass
 
     async def _supervise(self, interval: float) -> None:
+        gate = asyncio.Semaphore(max(1, int(self.connect_concurrency)))
         while True:
             await asyncio.sleep(interval)
             try:
-                await self.tick()
-            except asyncio.CancelledError:
-                raise
+                self._sweep(gate)
             except Exception:
                 logger.warning("MCP supervisor pass failed", exc_info=True)
 
     def start(self, *, autoconnect: bool = False, interval: float = SUPERVISOR_INTERVAL) -> None:
-        """Start the reconnect/keepalive supervisor; with *autoconnect*, connect every saved
-        server in the background first (boot never waits on an MCP server)."""
+        """Start the reconnect/keepalive supervisor. With *autoconnect*, every saved server is
+        made available in the background first (boot never waits on an MCP server): one whose
+        saved tool list still stands is offered at once and starts at its first use
+        (:meth:`register_saved`), the others are connected."""
         for srv in self.servers.values():
             self._adopt(srv)
         if self._supervisor is not None and not self._supervisor.done():
             return
         loop = asyncio.get_running_loop()
 
-        async def run() -> None:
+        async def connect_rest(names: set[str]) -> None:
             try:
-                # H556 — server groups a previous run left behind when it died hard.
-                await asyncio.to_thread(process_guard.reap_orphans)
+                # One process connects the saved servers at a time (shared data dir).
+                async with process_guard.discovery_lock():
+                    await self.connect_all(names)
+            except Exception:
+                logger.warning("MCP background connect failed", exc_info=True)
+
+        def note_orphans(names: set[str]) -> None:
+            self._orphans = frozenset(names)
+
+        async def run() -> None:
+            rest: set[str] = set()
+            # H556 — server groups a previous run left behind when it died hard.
+            self._reaping = loop.create_task(
+                asyncio.to_thread(process_guard.reap_orphans, stopping=note_orphans))
+            if autoconnect:
+                await warm_cleaner()
+                rest = set(self.servers) - set(await self.register_saved())
+            try:
+                await self._reaping
             except Exception:
                 logger.warning("MCP orphan sweep failed", exc_info=True)
-            if autoconnect:
-                try:
-                    # One process connects the saved servers at a time (shared data dir).
-                    async with process_guard.discovery_lock():
-                        await self.connect_all()
-                except Exception:
-                    logger.warning("MCP background connect failed", exc_info=True)
+            if rest:
+                # Beside the supervisor, not before it: one that hangs while connecting
+                # must not leave the others without anyone to bring them back.
+                self._boot = loop.create_task(connect_rest(rest))
             await self._supervise(interval)
 
         self._supervisor = loop.create_task(run())
@@ -3118,14 +3535,18 @@ class MCPManager:
             return {"error": "kill_switch_engaged", "tool": bare, "server": srv.name}
         if srv.is_connected():
             await self._restart_held(srv)
-        if srv.wanted and not srv.is_connected() and not self._halted(srv.name):
-            # H556 — a server that dropped is reconnected on its next use, when its
-            # backoff allows; otherwise the call answers at once instead of waiting.
-            srv.gone()
-            if srv.health.retry_due():
-                await self._connect_one(srv, asyncio.Semaphore(1), supervised=True)
+        stop = None
         if srv.wanted and not srv.is_connected():
-            return {"error": "server_not_connected", "tool": bare, "server": srv.name}
+            stop = self._halted(srv.name)
+            if srv not in self._wakes and not stop:
+                # H556 — a server that dropped, or was never started, is connected on its
+                # next use, when its backoff allows; otherwise the call answers at once.
+                srv.gone()
+            if srv in self._wakes or (not stop and srv.health.retry_due()):
+                await self._wake(srv)
+        if srv.wanted and not srv.is_connected():
+            return {"error": "server_not_connected", "tool": bare, "server": srv.name,
+                    "reason": stop or srv.health.last_error or srv.last_error or srv.health.state}
         extra_kwargs: dict[str, Any] = {}
         if expected_definition_digest is not None:
             extra_kwargs["expected_definition_digest"] = expected_definition_digest
@@ -3136,15 +3557,20 @@ class MCPManager:
         return await srv.call_tool(bare, arguments, **extra_kwargs)
 
     async def close_all(self):
-        task, self._supervisor = self._supervisor, None
-        if task is not None:
+        """Stop everything within a few seconds (H556): connects in flight are cancelled,
+        and each server gets SHUTDOWN_GRACE to stop before its processes are killed."""
+        servers = list(self.servers.values())
+        for srv in servers:
+            srv.wanted = False
+            srv.close_grace = min(getattr(srv, "close_grace", SHUTDOWN_GRACE), SHUTDOWN_GRACE)
+        running = [t for t in (self._supervisor, self._boot, self._reaping, *self._tending.values(),
+                               *self._wakes.values()) if t is not None and not t.done()]
+        self._supervisor = self._boot = None
+        for task in running:
             task.cancel()
         # The hub has one shutdown deadline for all peers. Start every close now.
-        servers = list(self.servers.values())
-        pending = [srv.close() for srv in servers]
-        if task is not None:
-            pending.append(task)
-        results = await asyncio.gather(*pending, return_exceptions=True)
+        results = await asyncio.gather(*(srv.close() for srv in servers), *running,
+                                       return_exceptions=True)
         for srv, result in zip(servers, results[:len(servers)], strict=True):
             if isinstance(result, Exception):
                 logger.warning("MCP close failed (%s): %s", srv.name, type(result).__name__)

@@ -605,7 +605,7 @@ once (at most 4 in flight), each with its own 30 s deadline, so a server that ha
 only its own slot. A supervisor started at boot reconnects a server that dropped, with
 jittered exponential backoff (5 retries, 60 s ceiling, ±20 %), a circuit breaker (3
 failures within 60 s pause it for 60 s) and a parked state probed every 300 s; it pings an
-idle stdio server every 60 s and reads each child's stderr into the log so a chatty server
+idle stdio server every 60 s, waits at most 10 s for the answer, and reads each child's stderr into the log so a chatty server
 cannot block on a full pipe (read in chunks, so an over-long line cannot stop the drain).
 Only the owner (connect, `connect_all`, autoconnect) marks a server as wanted; the
 supervisor re-checks that, the e-stop and both kill-switch scopes under the server's lock
@@ -620,9 +620,55 @@ the next retry, circuit state, connect time, sampling/elicitation counters),
 `resource_tools`, `sampling` and `elicitation`, plus the day's `sampling_budget` and the
 open `pending_elicitations`.
 
+Each server is watched by itself, so one that hangs through a long deadline does not delay
+another's reconnect or ping. At most 4 connect at once, and one that takes longer than
+10 s goes on without holding its place. A server that leaves three requests in a row without an
+answer is dropped and connected again after the backoff; meanwhile its calls answer at once with
+`server_not_connected` and the reason. No answer means that the server's `timeout` passed, that
+its output or connection closed, or that the caller gave up after 10 s or more without a word from
+it (the model's tool loop gives a call 30 s, which can be less than `timeout`). A word is a message or,
+over HTTP, the start of a reply or a line of its event stream, a keepalive comment included. Any
+finished HTTP reply is an answer, a 429 or 500 included. An action is never sent a second time: one without
+an answer is reported as `mcp_write_outcome_unknown`. Callers that need a server while it is
+starting for its next use wait for the same start, a `/reload-mcp` start included, and one caller
+giving up does not stop it. A server that was running loses its tools while it is connected again,
+and a call to one meanwhile can answer that the tool is not found.
+
 - **`JARVIS_MCP_AUTOCONNECT`** — default **off**: saved servers are registered at boot and
-  connected when the owner presses connect. On: every saved server is connected in the
-  background at boot (boot does not wait for any of them).
+  connected when the owner presses connect. On: every saved server is made available in the
+  background at boot (boot does not wait for any of them). One whose tool list was saved in an
+  earlier run is offered from that list and **starts at its first use** (`state: "lazy"`); the
+  others are connected. Per server, `lazy_connect: false` starts it at boot regardless.
+
+**Saved tool lists.** Every connect of a configured server (not one an editor handed over)
+writes what the server listed to `<data>/mcp_schema_cache.enc`: mode 0600, sealed with the
+hub's own key, at most 2 MiB per server and 128 servers. An entry is used only
+
+- for the exact configuration it was read from: the whole saved row (command, `cwd`, `env`,
+  trust tier, filters, options), the headers and stored secrets the connect would send, the
+  signed-in account and the environment policy. After any difference the server is connected
+  at boot instead;
+- until it runs out: after the `ttlMs` the server sent with its list, after 24 hours when it
+  sent none, after 7 days at the latest. When a list is about to run out while its server is not
+  running, the supervisor starts the server to read a new one: right away the first time in a
+  run, then at most every 15 minutes per server. In between the tools of an expired list are
+  not offered.
+
+The saved list only fills the offer. The call connects first and is then checked against the
+list the server gives now, also when a reload is what starts the server, so a tool whose definition, read-only mark or visibility changed is
+refused before anything is sent. A server stopped by `idle_timeout_seconds` keeps offering its
+tools in the same way, until its list runs out. Removing a server deletes its entry.
+
+While the emergency stop is on, no server is started. A server that waits for its next use is then
+still offered, but its calls, the owner's own chat included, answer `server_not_connected` with
+`estop_engaged`. A server that was already running keeps answering the owner's chat; give a server
+`lazy_connect: false` if it has to be up before a stop.
+
+**Stopping.** When the hub closes, starts in flight are cancelled, each server gets 1 second to
+stop and then its whole process group is killed; a remote server's goodbye is not waited for
+longer than that. On Linux a small `/bin/sh` watchdog runs beside each stdio server: if the hub
+is killed outright, it stops the server's process group (SIGTERM, 5 seconds, SIGKILL).
+At the next start the hub stops any group that is left; only the server it belonged to waits for that.
 
 **Sampling** (a server asks Nerva for a model completion). Per server, `sampling` is
 `off` (default), `ask` (an approval card per request) or `auto`. A request is refused under
@@ -659,12 +705,10 @@ accepts only a request with no required fields. URL-mode requests are declined. 
 no HUD form for the answer yet: the card shows in the approval inbox, the typed answer
 goes through the route.
 
-**Not done (H556 stays partial):** a schema cache with lazy connect (Hermes's
-`mcp_schema_cache.py` was not adopted: its fingerprint leaves out `cwd`, `env`, headers and
-the trust tier, and it needs two new compat shims), stdio idle/lifetime recycling, a
-parent-death watchdog for the child's process group, an orphan reaper and a cross-process
-discovery lock. Sampling and elicitation work on stdio servers only; a Streamable HTTP
-server is not offered either, because the client does not read server requests there.
+**Not done (H556):** a connect cooldown besides the backoff, breaker and parked state;
+Hermes's `mcp_schema_cache.py` was not adopted (its fingerprint leaves out `cwd`, `env`,
+headers and the trust tier). While a server is connected its list is not read again when its
+`ttlMs` passes, only at the next connect.
 
 ### `JARVIS_ACP_PERMISSION_TIMEOUT` · `JARVIS_ACP_MCP_TRUST` (G11, `nerva acp`)
 
@@ -1999,7 +2043,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | `JARVIS_MCP_HTTP_CLIENT` | off (`mcp/http_transport.py:61`) | `MCPServer.connect()` speaks Streamable HTTP for `transport: streamable-http`; the tool-call contract widens via `active_tool_call_contract()` | Outbound HTTP to configured MCP endpoints through the SSRF-pinned `PluginHTTPClient`; bearer headers in memory only | Unset (no restart): `connect()` refuses `transport_disabled:JARVIS_MCP_HTTP_CLIENT`, contract reverts to stdio-only at the next call |
 | `JARVIS_MCP_STDIO_ENV_BASELINE` | **on** (`mcp/client.py` `STDIO_ENV_BASELINE_FLAG`) | stdio MCP subprocesses are handed only `STDIO_ENV_ALLOWLIST` + `JARVIS_MCP_STDIO_ALLOWED_ENV` + the per-server `env` — they are not handed the hub's API keys, tokens or proxies; one INFO line per connect reports the withheld **count** of host values (never names or values) and `GET /api/admin/mcp` reports `env_baseline` per spawning row (`null` for rows that spawn nothing) | **Defence in depth, not a boundary:** the child is same-UID, so a hostile server still reads the hub env from `/proc/<ppid>/environ`; the boundary needs the unshipped command screener + process isolation. A server that relied on inheriting a hub credential stops seeing it — the remedy is `JARVIS_MCP_STDIO_ALLOWED_ENV`, **not** the per-server `env` (in-process only, no config surface) | `JARVIS_MCP_STDIO_ENV_BASELINE=0` + reconnect: full parent env inherited again, for every stdio server at once |
 | `JARVIS_MCP_STDIO_ALLOWED_ENV` | empty (`mcp/client.py` `STDIO_ENV_ALLOW_FLAG`) | Comma-separated host variable **names** stdio MCP servers may keep inheriting on top of the allow-list; a listed name passes through even if it looks like a credential | Host-wide, not per-server: every stdio MCP server sees every listed name — list the minimum. Still narrower than `=0`, which surrenders the whole environment | Remove the name + reconnect: that variable is withheld again |
-| `JARVIS_MCP_AUTOCONNECT` | off (`web.py` lifespan → `MCPManager.start`) | Every saved MCP server is connected in the background at boot, in parallel (4 at a time, 30 s each); the reconnect supervisor runs either way | One more child process per saved stdio server from boot onwards | Unset: servers connect when the owner presses connect |
+| `JARVIS_MCP_AUTOCONNECT` | off (`web.py` lifespan → `MCPManager.start`) | Every saved MCP server is available from boot: one with a saved tool list starts at its first use, the others are connected in the background, in parallel (4 at a time, 30 s each); the reconnect supervisor runs either way | One more child process per saved stdio server, from boot or from its first use onwards | Unset: servers connect when the owner presses connect |
 | `JARVIS_LSP` (+ `JARVIS_LSP_DISABLED`, `JARVIS_LSP_TOOLS_DIR`, `JARVIS_LSP_IDLE_SECONDS`, `JARVIS_LSP_TIMEOUT_SECONDS`, `JARVIS_LSP_MEMORY_MB`, `JARVIS_LSP_REQUIRE_SANDBOX`) | **on** · none · `<data root>/tools/lsp` · 600 · 10 · 2048 · **on** (`codeintel/lsp/`) | In a git workspace the owner trusted, a `file_write` of a served file type starts (lazily) the language server found in the tools dir or on PATH and returns the diagnostics the edit introduced | A third-party server process per language and workspace, in an allowlist bwrap sandbox (no network, read-only workspace, home and data root absent); without bwrap nothing starts unless `JARVIS_LSP_REQUIRE_SANDBOX=0`; installs only through an `lsp.install` card | `JARVIS_LSP=0` or `nerva lsp untrust <root>`: no server starts, write results are unchanged; `nerva lsp stop` kills running ones |
 | `JARVIS_MCP_SAMPLING_DAILY_TOKENS` | 20000 (`mcp/host_requests.py` `DAILY_TOKENS_ENV`) | The daily allowance for completions MCP servers request (only servers whose `sampling` is `ask` or `auto`) | Local model time spent on a third party's prompts | `0`: every sampling request is refused |
 | `JARVIS_ACP_PERMISSION_TIMEOUT` | 300 s (`cli/nerva.py` `cmd_acp`) | Seconds an editor has to answer one ACP permission request | Longer: a card waits longer in the editor (never runs without an accept) | Shorter: unanswered cards are rejected sooner |
@@ -2741,7 +2785,7 @@ unreadable value whichever way it points.
 | `JARVIS_BROWSER_ALLOW_PRIVATE_URLS` | On lets governed browsing reach LAN and loopback addresses | off | off | stays off |
 | `JARVIS_VOICE_COMMANDS` | On runs owner-approved voice command programs | off | off | stays off |
 | `JARVIS_MEDIA_DIRECTOR` | On gives the model gated tools that play media or speak on house devices | off | off | stays off |
-| `JARVIS_MCP_AUTOCONNECT` | On starts every saved MCP server at boot | off | off | stays off |
+| `JARVIS_MCP_AUTOCONNECT` | On starts every saved MCP server, at boot or at its first use | off | off | stays off |
 | `JARVIS_MCP_HTTP_CLIENT` | On connects to remote MCP endpoints over HTTP | off | off | stays off |
 | `JARVIS_MCP_ROUTE_TOOLS` | On lets MCP clients read hub state through its read-only routes | off | off | stays off |
 | `JARVIS_MCP_MUTATING_TOOLS` | On, with the route tools, lets MCP clients call hub routes that change things (`JARVIS_HARDENED` keeps them off) | off | off | stays off |

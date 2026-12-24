@@ -166,7 +166,7 @@ POSTURE_FLAGS: tuple[PostureFlag, ...] = (
     PostureFlag("JARVIS_VOICE_COMMANDS", False, False, "on runs owner-approved voice command programs"),
     PostureFlag("JARVIS_MEDIA_DIRECTOR", False, False,
                 "on gives the model gated tools that play media or speak on house devices"),
-    PostureFlag("JARVIS_MCP_AUTOCONNECT", False, False, "on starts every saved MCP server at boot"),
+    PostureFlag("JARVIS_MCP_AUTOCONNECT", False, False, "on starts every saved MCP server, at boot or at its first use"),
     PostureFlag("JARVIS_MCP_HTTP_CLIENT", False, False, "on connects to remote MCP endpoints over HTTP"),
     PostureFlag("JARVIS_MCP_ROUTE_TOOLS", False, False,
                 "on lets MCP clients read hub state through its read-only routes"),

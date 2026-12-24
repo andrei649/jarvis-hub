@@ -28,7 +28,8 @@ NOT_HELD = {
     "a fixed question to this machine, or a worker of the hub's own code": """
         code_context.py environment_probe.py file_tools.py hardware.py host_probe.py
         kanban/upstream/kanban_db_dispatch.py kanban/upstream/sqlite_runtime.py macos_tcc_anchor.py
-        power.py profile_bundle_import.py service_status.py workspace/extract.py workspace/extract_process.py""",
+        mcp/process_guard.py power.py profile_bundle_import.py service_status.py workspace/extract.py
+        workspace/extract_process.py""",
     "a media tool on a local file, which may be no playlist or manifest (local_media)": """
         blender_preview.py channels/audio_container.py channels/inbound_video.py creative/video_renderer.py
         desktop_drivers/capture.py video_analysis.py""",

@@ -455,6 +455,8 @@ class StreamableHttpTransport:
         #: elicitation, ping): ``async (message) -> {"result": …} | {"error": …}``. Set by
         #: ``MCPServer``; None → such a request is refused as unsupported.
         self.on_server_request: Callable | None = None
+        #: H556 — told when a reply begins and of every line of a response stream.
+        self.on_heard: Callable[[], None] | None = None
         self._client = http_client or _MCPHTTPClient(
             f"mcp:{name}",
             timeouts=PluginTimeouts(connect=5.0, read=self.timeout, total=self.timeout + 5.0),
@@ -645,6 +647,7 @@ class StreamableHttpTransport:
         async with self._client.stream(
             "POST", self.url, headers={**sent, "Content-Length": str(len(payload))}, content=content(),
         ) as response:
+            self._heard()
             status = int(response.status_code)
             session = response.headers.get(_SESSION_HEADER.lower())
             if session and body.get("method") == "initialize":
@@ -680,6 +683,10 @@ class StreamableHttpTransport:
                 self.last_failure = "not_json"
                 return {}
             return _match_response(messages, req_id) or {}
+
+    def _heard(self) -> None:
+        if self.on_heard is not None:
+            self.on_heard()
 
     async def _refusal(self, response, status: int, req_id: int | None) -> dict:
         """The JSON-RPC error in a 4xx answer, so the caller learns why; ``{}`` without one.
@@ -768,6 +775,7 @@ class StreamableHttpTransport:
             size += len(raw_line)
             if size > cap:
                 raise MCPTransportError("reply_too_large", f">{cap} bytes")
+            self._heard()                       # a keepalive comment too (H556)
             line = raw_line.rstrip("\r\n")
             if line:
                 if line.startswith(":"):

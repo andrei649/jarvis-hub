@@ -170,6 +170,9 @@ async def admin_mcp_list():
             "failure": _safe_call(lambda s=srv: _failure_row(s)),
             "revision": _safe_call(lambda s=srv: _revision(s)),
             "key_header": _safe_call(lambda s=srv: _key_header(s)),
+            # H556 — where the tool list above came from (``live`` or ``saved``) and how
+            # long it still stands; None before the first listing.
+            "tool_list": _safe_call(getattr(srv, "listing_status", None)),
             "sampling": _config_of(srv, "sampling"),
             "elicitation": _config_of(srv, "elicitation"),
             # G9 — how it signs in, where it came from, and which of its secrets are set
@@ -296,6 +299,9 @@ class MCPServerConfig(BaseModel):
     keepalive_interval: Optional[float] = None
     idle_timeout_seconds: Optional[float] = None
     max_lifetime_seconds: Optional[float] = None
+    #: H556 — ``false``: with servers connected at boot, start this one at boot instead of
+    #: at its first use.
+    lazy_connect: Optional[bool] = None
     supports_parallel_tool_calls: Optional[bool] = None
     #: H547 — which MCP protocol is tried first: ``auto`` (default, the handshake),
     #: ``stateless`` (2026-07-28 discovery) or ``legacy`` (the handshake alone).

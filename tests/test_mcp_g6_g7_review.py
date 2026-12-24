@@ -99,6 +99,7 @@ async def test_disconnect_during_a_supervisor_pass_is_not_undone():
             return await original()
 
         a.ping = slow_ping
+        b.command = _cmd("hang")                         # still coming back when it is disconnected
         tick = asyncio.create_task(manager.tick())
         await asyncio.sleep(0.1)
         await b.close()                                  # the owner disconnects b mid-pass

@@ -118,7 +118,7 @@ class MCPModelBridge:
     def _current_digest(self, server: str, tool: str) -> str | None:
         manager = self._manager()
         srv = getattr(manager, "servers", {}).get(server)
-        if srv is None or (srv.wanted and not srv.is_connected()):
+        if srv is None or not srv.offered():
             return None
         listed = manager.find_tool(tool, server=server)
         if (listed is None or not srv.tool_visible(tool) or srv.quarantined(listed)
@@ -177,6 +177,8 @@ class MCPModelBridge:
                 # a tool result; the model reads one bounded reason, not the payload.
                 error = result["error"]
                 reason = error if isinstance(error, str) else "mcp_error"
+                if reason == "server_not_connected" and isinstance(result.get("reason"), str):
+                    reason += f" ({result['reason'][:80]})"
                 if reason == "mcp_write_outcome_unknown":
                     reason += ": the action may have run. Do not retry. Ask the owner to check the destination."
                 elif result.get("retry") is False:

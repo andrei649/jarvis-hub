@@ -942,3 +942,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-24 SW-01/SW-06 daily trial: `nerva trial record|return-path|remove|list|report` keeps the owner's trial results in the selected profile's folder and applies the roadmap's rule to them. Command line only, no route and no screen. mobile: frozen, 2026-11-25
 2026-12-24 H260 an agent's own model and on/off switch, for every surface or one: `PUT /api/admin/agents/{id}` keeps it across restarts and `GET /api/admin/agents/{id}/config` shows each surface's value and what it inherits, in the desktop's agent dossier and `nerva agents config`. mobile: frozen, 2026-11-25.
+2026-12-24 MCP servers started at their first use (H556): Console, MCP Servers says that a server starts at its next use, or why a failing one is down and when it is tried again. mobile: frozen, 2026-11-25

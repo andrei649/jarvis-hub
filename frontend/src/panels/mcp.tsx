@@ -45,6 +45,21 @@ type Request = { name: string; link_config?: string };
 
 const fail = (err: any) => refusalReason(err, String(err?.status || 'error'));
 
+/* H556 — a server that is down on purpose starts at its next use, unless its tool list ran
+   out; one that is failing (FailureNote says why) is tried again by itself. Null when there
+   is nothing to add. */
+export function connectionNote(s: any): string | null {
+  const h = s?.health;
+  if (!h || s.connected || h.connected) return null;
+  if (h.state === 'connecting') return 'starting…';
+  if ((h.state === 'lazy' || h.state === 'recycled') && s.tool_list?.expires_in_s <= 0) {
+    return 'not running · its tool list ran out, so its tools are not offered until Nerva starts it to read them again';
+  }
+  if (h.state === 'lazy') return 'not started · its tools are from the last run; the first use starts it';
+  if (h.state === 'recycled') return 'stopped while unused · the next use starts it';
+  return h.last_error && typeof h.next_retry_in_s === 'number' ? `next try in ${Math.ceil(h.next_retry_in_s)} s` : null;
+}
+
 /** The deep link's request, read once from the address: `?install=` or `?link=&config=`. */
 export function deepLinkRequest(search: string): Request | null {
   const q = new URLSearchParams(search);
@@ -396,6 +411,7 @@ export function McpPanel() {
               </span>
             </div>
             <FailureNote failure={s.failure} />
+            {connectionNote(s) && <div style={{ ...noteS, marginTop: 4 }}>{connectionNote(s)}</div>}
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
               {(s.connected || s.health?.connected) && <button className="tool-btn" aria-label={`refresh tools of ${s.name}`}
                 onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/refresh`, {}, { admin: true, timeoutMs: 660_000 }).then(refreshed), 'tools read again')}>refresh tools</button>}

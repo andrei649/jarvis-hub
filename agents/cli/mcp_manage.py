@@ -288,7 +288,11 @@ def _show_list(ns, ctx, reply) -> int:
     for row in rows:
         health = row.get("health") or {}
         failure = row.get("failure") or {}
+        # H556 — down on purpose, with its tools offered: the next use starts it.
+        waits = (health.get("state") in ("lazy", "recycled")
+                 and ((row.get("tool_list") or {}).get("expires_in_s") or 0) > 0)
         state = ("connected" if row.get("connected") or health.get("connected")
+                 else "starts at its next use" if waits
                  else f"failed: {_clean(failure.get('class'), 20)}" if failure else "not connected")
         ctx.say(f"{_clean(row.get('name'), 40):<20} {state:<24} {_clean(row.get('trust'), 10):<10} "
                 f"{_clean(row.get('url') or row.get('command'), 90)}")

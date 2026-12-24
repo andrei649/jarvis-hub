@@ -14,10 +14,10 @@ were read as reference only):
   ping, a sampling answer and an elicitation card are all refused while either is engaged.
 
 Stdio idle / lifetime recycling is driven by the manager's supervisor pass
-(:meth:`MCPManager.tick`, state ``recycled``); process groups, the orphan reaper and the
-cross-process discovery lock are in ``process_guard.py``. What is *not* here (H556 stays
-partial): a schema cache with lazy connect, a resident parent-death watchdog, and a
-separate per-server connect cooldown.
+(:meth:`MCPManager.tick`, state ``recycled``); the saved tool lists behind the ``lazy``
+state are in ``schema_cache.py``; process groups, the watchdog, the orphan reaper and the
+cross-process discovery lock are in ``process_guard.py``. There is no connect cooldown
+besides the backoff, the breaker and the parked state.
 """
 
 from __future__ import annotations
@@ -41,6 +41,13 @@ STATE_DISCONNECTED = "disconnected"
 STATE_REFUSED = "refused"
 #: H556 - stopped on purpose (idle or lifetime recycling); reconnected on its next use.
 STATE_RECYCLED = "recycled"
+#: H556 - registered from its saved tool list, never started in this run; starts on first use.
+STATE_LAZY = "lazy"
+#: Down on purpose, with nothing wrong: the next use starts it.
+DORMANT = frozenset({STATE_LAZY, STATE_RECYCLED})
+#: The states in which a live transport counts as connected. ``idle``: no connect was recorded,
+#: so only the transport speaks.
+UP = frozenset({STATE_CONNECTED, STATE_IDLE})
 
 
 #: How many connection events one server's record keeps, in memory.
@@ -186,6 +193,12 @@ class ServerHealth:
         if self.state not in (STATE_IDLE, STATE_DISCONNECTED):
             self.note("disconnected")
         self.state = STATE_DISCONNECTED
+        self.next_retry_at = None
+        self.breaker_open_until = None
+
+    def lazy(self) -> None:
+        """Wanted, but not started: its saved tool list is offered (``schema_cache.py``)."""
+        self.state = STATE_LAZY
         self.next_retry_at = None
         self.breaker_open_until = None
 

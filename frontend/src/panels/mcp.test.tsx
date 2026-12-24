@@ -65,6 +65,28 @@ describe('MCP panel', () => {
     expect(screen.queryByText('connected')).toBeNull();
   });
 
+  it('says a server starts at its first use, and why a failing one is down and when it is tried again (H556)', async () => {
+    const row = (name, health) => ({ name, transport: 'stdio', command: name, connected: false, tools: [], health });
+    hub((url, method) => url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [
+      row('saved', { state: 'lazy', last_error: null }),
+      row('idle', { state: 'recycled', last_error: null }),
+      { ...row('hung', { state: 'circuit_open', last_error: 'connect_timeout', next_retry_in_s: 41.2 }),
+        failure: { class: 'outage', reason: 'connect_timeout', message: 'The server did not answer in time.', fix: 'Try again later.' } },
+      { ...row('old', { state: 'lazy', last_error: null }), tool_list: { source: 'saved', age_s: 90, expires_in_s: 0 } },
+      row('off', { state: 'disconnected', last_error: null }),
+      { ...row('up', { state: 'connected', connected: true, last_error: null }), connected: true },
+    ] } } : base(url, method));
+    render(<McpPanel />);
+    const line = async (name) => (await screen.findByText(name, { selector: 'b' })).closest('li').textContent;
+    expect(await line('saved')).toContain('the first use starts it');
+    expect(await line('idle')).toContain('the next use starts it');
+    expect(await line('hung')).toMatch(/did not answer in time.*next try in 42 s/);
+    expect(await line('old')).toContain('its tool list ran out');
+    expect(await line('old')).not.toContain('use starts it');
+    expect(await line('off')).not.toMatch(/use starts it|next try/);
+    expect(await line('up')).not.toMatch(/use starts it|next try/);
+  });
+
   it('shows the server policy and unknown price, then drops removed tools on reload', async () => {
     const server = { name: 'demo', connected: true, trust: 'read-only', conversation_only: true, tools: [
       { name: 'lookup', read_only: true, description: 'Read one row' },

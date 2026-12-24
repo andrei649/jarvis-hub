@@ -335,6 +335,8 @@ def _named_server(pattern: str) -> str:
 
 
 def _down_note(srv: Any, name: str) -> str:
+    if getattr(getattr(srv, "health", None), "state", None) == "connecting":
+        return "not connected yet: it is starting"
     error = str(getattr(srv, "last_error", None) or "")
     code = _code(error, "connect_failed") if error else ""
     if code in {"oauth_required", "reauth_required", "token_origin_mismatch", "refresh_failed",
@@ -408,12 +410,15 @@ def server_notes(orch: Any, layers: Sequence[Sequence[str] | None], registry: It
         prefix = prefixes[name] = _prefix(name)
         if not all(_reaches(layer, prefix) for layer in layers):
             continue
-        if srv.is_connected() is not True:
+        # Started at its first use (H556): its tools are offered, so nothing is missing.
+        dormant = getattr(srv, "dormant", None)
+        asleep = callable(dormant) and dormant() is True
+        if srv.is_connected() is not True and not asleep:
             notes[name] = _down_note(srv, name)
         elif not any(tool.startswith(prefix) and all(
                 layer is None or any(fnmatch.fnmatchcase(tool, item) for item in layer)
                 for layer in layers) for tool in names):
-            notes[name] = ("connected, but no tool of it can be offered here: the name may be wrong, its "
+            notes[name] = (("not started yet" if asleep else "connected") + ", but no tool of it can be offered here: the name may be wrong, its "
                            f"trust tier ({_code(str(srv.trust).replace('-', '_')).replace('_', '-')}) may "
                            f"refuse them, or their definitions are held for review; see {MCP_SCREEN}")
     unloaded = [name for name in _saved_servers(orch) if name not in servers]
