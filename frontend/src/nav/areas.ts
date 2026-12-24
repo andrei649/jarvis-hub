@@ -363,6 +363,7 @@ const SPEC: readonly AreaSpec[] = [
       { id: 'models', en: 'Models', ro: 'Modele', pages: [
         panel('model-setup', 'Model setup', 'Configurarea modelului'),
         panel('lm-studio', 'Local models', 'Modele locale'),
+        panel('model-panel', 'Model panel', 'Panoul modelelor'),
         panel('llm-routing', 'Model routing', 'Rutarea modelelor'),
         panel('custom-endpoints', 'Custom endpoints', 'Puncte de acces personalizate', MORE),
         panel('provider-packages', 'Provider packages', 'Pachete de furnizori', MORE),

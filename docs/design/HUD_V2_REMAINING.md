@@ -73,6 +73,8 @@ The terminal model menu (`nerva model --pick`) [chooses built-in cloud models](.
 
 The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in desktop Model Setup and the CLI. The admin editor changes one reviewed task at a time through GET and PUT `/api/admin/task-models`. Network Monitor identifies recorded attempts by task when available. The chat model stays separate. Native mobile remains frozen.
 
+December 23 · H144, H379 · Console → Admin → **Model Panel** (`ModelPanel`) edits the main model, each background task and the ensembles in one place, through GET and PUT `/api/model/auxiliary` for background routes. A card per model shows its tokens and cost with a **Use as** menu that fills the matching editor for review. Rows whose text leaves the machine carry an EGRESS mark. The panel reads again when the window gets the focus back. Native mobile remains frozen.
+
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
 
 An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.

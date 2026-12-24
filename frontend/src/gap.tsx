@@ -61,6 +61,7 @@ import { LlmRoutingPanel } from './panels/llm-routing';
 import { CustomEndpointsPanel } from './panels/custom-endpoints';
 import { ProviderPackagesPanel } from './panels/provider-packages';
 import { MoaPresetsPanel } from './panels/moa-presets';
+import { ModelPanel } from './panels/model-panel';
 import { IntegrationsPanel } from './panels/integrations';
 import { FilesPanel } from './panels/files';
 import { RoomPeersPanel } from './panels/room-peers';
@@ -6195,6 +6196,7 @@ const PANEL_COMPONENTS = {
   CustomEndpointsPanel,
   ProviderPackagesPanel,
   MoaPresetsPanel,
+  ModelPanel,
   BrowserBrokerPanel,
   CodeReviewPanel,
   DeviceSyncPanel,

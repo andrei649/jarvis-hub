@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
-import { Card } from '../panel-kit';
+import { Card, Tag } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
 type MoAPreset = {
@@ -55,13 +55,18 @@ type MoARunResult = {
   telemetry?: MoATelemetry | null;
 };
 
+/** A member the model panel asks to put in the editor (H144): the owner reviews and saves. */
+export type MoaSeed = { nonce: number; field: 'proposer' | 'aggregator'; spec: string };
+
+const splitMembers = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
+
 function formatError(err: unknown): string {
   const e = err as { status?: number; body?: { detail?: string; error?: string } };
   const detail = e?.body?.detail || e?.body?.error || 'request failed';
   return `refused · HTTP ${e?.status || 'error'} · ${detail}`;
 }
 
-export function MoaPresetsPanel() {
+export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {}) {
   const [catalog, setCatalog] = useState<MoACatalog | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -71,6 +76,8 @@ export function MoaPresetsPanel() {
   const [description, setDescription] = useState('');
   const [minQuorum, setMinQuorum] = useState('2');
   const [timeoutS, setTimeoutS] = useState('45');
+  const [temperature, setTemperature] = useState('0.6');
+  const editor = useRef<HTMLDivElement>(null);
   const [runPreset, setRunPreset] = useState('');
   const [runPrompt, setRunPrompt] = useState('');
   const [runResult, setRunResult] = useState<MoARunResult | null>(null);
@@ -84,15 +91,43 @@ export function MoaPresetsPanel() {
   };
 
   useEffect(() => {
-    void reload().catch((err) => setNote(formatError(err)));
+    const read = () => { void reload().catch((err) => setNote(formatError(err))); };
+    read();
+    window.addEventListener('focus', read);       // `nerva moa` can change them too
+    return () => window.removeEventListener('focus', read);
   }, []);
+
+  useEffect(() => {
+    if (!seed) return;
+    if (seed.field === 'aggregator') setAggregator(seed.spec);
+    else setProposers((now) => [...new Set([...splitMembers(now), seed.spec])].join(','));
+    setNote(`${seed.spec} is in the editor below; review it and save the preset`);
+    editor.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [seed]);
+
+  const editPreset = (p: MoAPreset) => {
+    setName(p.name);
+    setDescription(p.description);
+    setProposers(p.proposers.join(','));
+    setAggregator(p.aggregator);
+    setMinQuorum(String(p.min_quorum));
+    setTimeoutS(String(p.timeout_s));
+    setTemperature(String(p.temperature));
+    setNote(`editing moa:${p.name}`);
+    editor.current?.scrollIntoView?.({ block: 'nearest' });
+  };
 
   const savePreset = async () => {
     const cleanName = name.trim();
-    const cleanProps = proposers.split(',').map((s) => s.trim()).filter(Boolean);
+    const cleanProps = splitMembers(proposers);
     const cleanAgg = aggregator.trim();
     if (!cleanName || cleanProps.length < 2 || !cleanAgg) {
       setNote('provide preset name, 2..6 comma-separated proposers, and an aggregator');
+      return;
+    }
+    const heat = Number(temperature);
+    if (!temperature.trim() || !Number.isFinite(heat) || heat < 0 || heat > 1.5) {
+      setNote('temperature is a number from 0 to 1.5');
       return;
     }
     setBusy(true);
@@ -106,7 +141,7 @@ export function MoaPresetsPanel() {
           description: description.trim(),
           min_quorum: Math.max(1, Number(minQuorum) || 2),
           timeout_s: Math.max(2, Number(timeoutS) || 45),
-          temperature: 0.6,
+          temperature: heat,
         },
         { admin: true },
       );
@@ -222,10 +257,14 @@ export function MoaPresetsPanel() {
             <span style={{ fontSize: 'var(--n-fs-meta)', color: p.pure_local ? 'var(--green)' : 'var(--amber)' }}>
               {p.pure_local ? 'local-only' : 'hybrid'}
             </span>
+            {!p.pure_local && <span title="The prompt leaves this machine"><Tag c="var(--amber)">EGRESS</Tag></span>}
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
               [{p.proposers.join(', ')}] → {p.aggregator} · quorum {p.min_quorum}/{p.proposers.length}
             </span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+              <button type="button" className="tool-btn" disabled={busy} onClick={() => editPreset(p)}>
+                edit {p.name}
+              </button>
               {active !== p.name && (
                 <button type="button" className="tool-btn" disabled={busy} onClick={() => { void setActive(p.name); }}>
                   activate {p.name}
@@ -239,7 +278,7 @@ export function MoaPresetsPanel() {
         ))}
       </div>
 
-      <div style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 10, marginBottom: 12 }}>
+      <div ref={editor} style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 10, marginBottom: 12 }}>
         <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
           SAVE COMMITTEE PRESET
         </div>
@@ -249,6 +288,7 @@ export function MoaPresetsPanel() {
           <input aria-label="aggregator spec" placeholder="aggregator (local-deep)" value={aggregator} onChange={(e) => setAggregator(e.target.value)} />
           <input aria-label="minimum quorum" placeholder="min quorum" value={minQuorum} onChange={(e) => setMinQuorum(e.target.value)} />
           <input aria-label="member timeout seconds" placeholder="timeout (s)" value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} />
+          <input aria-label="temperature" placeholder="temperature (0-1.5)" value={temperature} onChange={(e) => setTemperature(e.target.value)} />
           <input aria-label="preset description" placeholder="description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </div>
         <button type="button" className="tool-btn" disabled={busy} onClick={() => { void savePreset(); }}>

@@ -11257,6 +11257,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model/auxiliary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Auxiliary
+         * @description H379 - every background task with its provider, model and address (or auto), why it
+         *     may stay local, and what it has used. No model is contacted and no key is returned.
+         */
+        get: operations["model_auxiliary_api_model_auxiliary_get"];
+        /**
+         * Model Auxiliary Edit
+         * @description H379 - give one background task a cloud provider, or bring it back to this machine.
+         *     409 names what the owner has not yet acknowledged; nothing is stored until then.
+         */
+        put: operations["model_auxiliary_edit_api_model_auxiliary_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/local-fallbacks": {
         parameters: {
             query?: never;
@@ -42360,6 +42386,77 @@ export interface operations {
                     task: string;
                     /** Model */
                     model: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    model_auxiliary_api_model_auxiliary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    model_auxiliary_edit_api_model_auxiliary_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Task */
+                    task: string;
+                    /** Provider */
+                    provider: string | null;
+                    /**
+                     * Model
+                     * @default
+                     */
+                    model?: string;
+                    /**
+                     * Acknowledge Egress
+                     * @default false
+                     */
+                    acknowledge_egress?: boolean;
+                    /**
+                     * Confirm Expensive
+                     * @default false
+                     */
+                    confirm_expensive?: boolean;
+                    /**
+                     * Acknowledge Training
+                     * @default false
+                     */
+                    acknowledge_training?: boolean;
                 };
             };
         };

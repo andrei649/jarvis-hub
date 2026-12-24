@@ -116,6 +116,7 @@ export const CONSOLE_PANELS = [
   {"id": "gateways", "label": "Gateways", "group": "Admin", "component": "GatewaysPanel"},
   {"id": "custom-endpoints", "label": "Custom Endpoints", "group": "Admin", "component": "CustomEndpointsPanel"},
   {"id": "provider-packages", "label": "Provider Packages", "group": "Admin", "component": "ProviderPackagesPanel"},
+  {"id": "model-panel", "label": "Model Panel", "group": "Admin", "component": "ModelPanel"},
   {"id": "moa-presets", "label": "MoA Committees", "group": "Admin", "component": "MoaPresetsPanel"},
   {"id": "support-voice", "label": "Support Voice", "group": "Admin", "component": "SupportVoicePanel"},
   {"id": "backup", "label": "Backup", "group": "Admin", "component": "BackupPanel"},
