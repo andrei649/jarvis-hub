@@ -38,6 +38,7 @@ number of starts beside it. A start written in a way the search does not know is
 | `no-bare-address` | While you refuse any website by name, a held program cannot ask for an internet address by number. | `agents/core/security/child_network.py` | `tests/test_h645_child_network.py::test_while_names_are_refused_an_internet_address_is_not_asked_for_by_number` |
 | `tunnel-name` | A held program cannot ask an allowed address for a refused site by the server name of the TLS connection, or the host of the HTTP request, that its tunnel begins with. An opening that hides that name is refused: another TLS record ahead of it, an SSL 2 hello, a proxy header, HTTP/2 without TLS. | `agents/core/security/child_network.py` | `tests/test_h645_child_network.py::test_a_tunnel_is_checked_for_the_name_it_carries` |
 | `diff-runs-nothing` | Attaching your project's changes (`@diff`) starts no program that a command set up in the repository: with such a setting in its config, or one Nerva does not know, the diff is not attached, and the reason names the setting. See [below](#when-diff-is-not-attached). | `agents/core/verify/workspace.py` | `tests/test_h645_child_network.py::test_attaching_the_projects_diff_runs_nothing_a_command_planted` |
+| `outside-agent-own-hosts` | A coding agent that is not Nerva's ([OUTSIDE_AGENTS.md](OUTSIDE_AGENTS.md)) reaches only the hosts you wrote down for it, whether you restrict anything else or not, and `security.child_network_open` does not lift that. | `agents/core/security/child_network.py` | `tests/test_h421_outside_agents.py::test_it_reaches_the_hosts_of_its_own_list_only` |
 | `git-held` | The hub's own `git` in a project (`@diff`, `/diff`, reviews, worktrees) is held too while you restrict, on a machine that can hold a program. | `agents/core/worktrees.py` | `tests/test_h645_child_network.py::test_a_config_that_changes_after_the_check_reaches_nothing_either` |
 | `media-no-manifest` | `ffmpeg` reads no playlist or manifest for the hub, whatever the file is called, so a clip cannot make it fetch an address. | `agents/core/local_media.py` | `tests/test_h645_child_network.py::test_a_clip_that_is_really_a_manifest_fetches_nothing` |
 | `key-not-held` | A script uses a bound key through a token and never receives the key. | `agents/core/security/credential_boundary.py` | `tests/test_h035_sandbox_tokens.py::test_a_script_uses_a_key_it_never_holds` |
@@ -98,6 +99,8 @@ that; neither list applies to it from its next start.
 | Your Second Brain's memory script (`NERVA_SECOND_BRAIN_MCP_SCRIPT`) | `second-brain` |
 | The Google Drive import (`rclone`) | `drive-sync` |
 | The Hermes worker: never held, only not started | `hermes` |
+
+An [outside agent](OUTSIDE_AGENTS.md) is not on this list. It is always held, to its own hosts.
 
 **Where it works.** Linux that lets an ordinary user create user namespaces. On macOS, on Windows,
 in most containers and on Ubuntu 23.10 and later with its default setting, a program cannot be held.

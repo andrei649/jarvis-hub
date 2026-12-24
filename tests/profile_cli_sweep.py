@@ -257,6 +257,11 @@ h jobs create --name n --when daily --action {} --options {} --toolsets none --r
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
 h rooms invite r m --url http://hub.example --allow stand-in
 h peers ask p/a hello --context c --wait 0
+h outside add x --host a.example --show /srv -- python3
+h outside login x -- python3
+h outside run x hello --wait 0
+h outside show x --events
+h outside remove x --forget
 h peers connect p --url http://192.168.1.2:8090 --known-as me --lan
 h peers callback p http://192.168.1.2:8090/x --lan
 h rooms invite r m --url http://hub.example --tools a --status-only --calls-per-hour 5

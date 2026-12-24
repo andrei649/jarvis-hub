@@ -77,6 +77,7 @@ import { ModelPanel } from './panels/model-panel';
 import { IntegrationsPanel } from './panels/integrations';
 import { FilesPanel } from './panels/files';
 import { PeerSteps, PeerTasks, SentTasks } from './panels/a2a-tasks';
+import { OutsideAgentsPanel } from './panels/outside-agents';
 import { RoomPeersPanel } from './panels/room-peers';
 import { HooksPanel } from './panels/hooks';
 import { ChannelsConfigPanel } from './panels/channels-config';
@@ -5047,7 +5048,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.skill_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>
@@ -6671,6 +6672,7 @@ const PANEL_COMPONENTS = {
   ModelPanel,
   BrowserBrokerPanel,
   CodeReviewPanel,
+  OutsideAgentsPanel,
   DeviceSyncPanel,
   GatewaysPanel,
   PetsPanel,

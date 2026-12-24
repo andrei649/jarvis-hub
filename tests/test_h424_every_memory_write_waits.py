@@ -982,6 +982,7 @@ NOT_MEMORY = {
     "agents/core/learning/evolution.py: store",
     "agents/core/skills/isolated_run.py: audit",                           # the intent log's line for a script's run
     "agents/core/routers/migration.py: log",                               # the audit log
+    "agents/core/routers/outside_agents.py: held",                         # the programs of others that take tasks (H421)
     "agents/core/workflows/engine.py: store",
     "agents/cli/client.py: had",                                          # the pieces of an answer that arrived
     "agents/cli/pets.py: store",

@@ -303,20 +303,35 @@ async def _tell_delegations(orch):
 
 
 async def _tell_group(orch, queue, group):
+    from .action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+    from .outside_agents import message
+    from .subagents import RUNTIME_KIND
+
     route = {key: value for key, value in group["origin"].items() if key != "session"}
+    rows = await asyncio.to_thread(lambda: [queue.delegation_get(key) for key, _ in group["results"]])
+    outside = {row["delegation_id"]: row for row in rows if row and row.get("kind") == RUNTIME_KIND}      # H421
 
     def take():
         # Some may have been collected, or announced by another hub, since they were listed.
         taken = set(queue.delegation_announce([key for key, _ in group["results"]]))
         if not taken:
             return None
-        states = Counter(status for key, status in group["results"] if key in taken)
-        total = len(taken)
-        return (f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
-                + ", ".join(f"{count} {status}" for status, count in states.items())
-                + ". /delegations collect shows each result once.", "reply" if set(states) == {"done"} else "review")
+        states = Counter(status for key, status in group["results"] if key in taken and key not in outside)
+        total, said = sum(states.values()), [message(row) for key, row in outside.items() if key in taken]
+        if total:
+            said.append(f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
+                        + ", ".join(f"{count} {status}" for status, count in states.items())
+                        + ". /delegations collect shows each result once.")
+        done = all(status == "done" for key, status in group["results"] if key in taken)
+        return "\n\n".join(said), "reply" if done else "review"
 
-    await _tell_origin(orch, group["origin"]["session"], route, take)
+    # The answer of another agent is its text, and so is the turn it stands in.
+    token = bind_action_origin(INBOUND_ACTION_ORIGIN) if outside else None
+    try:
+        await _tell_origin(orch, group["origin"]["session"], route, take)
+    finally:
+        if token is not None:
+            reset_action_origin(token)
 
 
 async def _tell_origin(orch, sid, route, take):

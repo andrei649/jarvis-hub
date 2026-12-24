@@ -123,13 +123,14 @@ def test_the_command_tree_is_discoverable_and_complete():
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "channels", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "peers", "sync", "processes", "usage", "browser", "pets", "skin", "import", "update", "service", "trial",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "browser", "pets", "skin", "import", "update", "service", "trial",
     }
     assert tree["channels"] == ["activate", "setup", "status", "test", "trial"]      # H017, H018
     assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
     assert tree["processes"] == ["list", "restart", "show", "stop"]      # H302
     assert tree["peers"] == ["add", "answer", "approve", "ask", "callback", "cancel", "connect", "inbox", "list", "refuse", "remove",
                              "sent", "stop", "take"]      # H478
+    assert tree["outside"] == ["add", "list", "login", "remove", "run", "show", "stop"]      # H421
     assert tree["browser"] == ["attach", "detach", "hand-back", "list", "stop", "take-over"]      # H246
     # H040: cross-device E2E config & skills sync.
     # H345: the offers other hubs make, and an organisation's skill mirror.

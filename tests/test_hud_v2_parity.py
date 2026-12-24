@@ -224,6 +224,7 @@ RULES = [
     ("/api/admin/logs", "observe"),         # Observe → Logs (LogsPanel)
     # interop (a2a / mcp client mgmt / webhooks / external write-back + social)
     ("/api/a2a/", "interop"),
+    ("/api/outside-agents", "build"),  # H421: Console → Build → Outside Agents
     ("/api/admin/mcp", "interop"),
     ("/api/admin/widgets", "interop"),
     ("/api/mcp", "interop"),

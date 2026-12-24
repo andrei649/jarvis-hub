@@ -44,6 +44,7 @@ from .client import (
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
 from .model_picker import run as cmd_model
+from .outside import run as cmd_outside
 from .peers import run as cmd_peers
 from .rooms import run as cmd_rooms
 
@@ -343,6 +344,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_rooms(verbs)
     from .peers import register_parser as configure_peers
     configure_peers(verbs)
+    from .outside import register_parser as configure_outside
+    configure_outside(verbs)
     from .moa import register_parser as configure_moa
     configure_moa(verbs)
     from .sync_cmd import register_parser as configure_sync
@@ -4859,6 +4862,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("no pending approvals")
             return EXIT_OK
         from .chat_prompts import (
+            agent_lines,
             card_safe,
             hook_lines,
             message_lines,
@@ -4875,7 +4879,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in (*risk_lines(task), *message_lines(task), *script_lines(task), *hook_lines(task),
+            for line in (*risk_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *hook_lines(task),
                          *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
@@ -11314,6 +11318,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "import": cmd_import,
     "rooms": cmd_rooms,
     "peers": cmd_peers,
+    "outside": cmd_outside,
     "mcp": cmd_mcp,
     "webhook": cmd_webhook,
     "jobs": cmd_jobs,

@@ -91,6 +91,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `inspect` | shows what an agent can do right now |
 | `jobs` | manages scheduled jobs |
 | `kernel` | explains what the Action Kernel would decide |
+| `outside` | gives a task to a coding agent that is not Nerva's, on a copy of the project |
 | `peers` | asks other agents, and decides what they ask of this hub |
 | `processes` | reads, stops and restarts the programs that an approved command left running |
 | `provider` | manages the owner's own compatible endpoint |

@@ -98,6 +98,7 @@ export const CONSOLE_PANELS = [
   {"id": "operator", "label": "Operator", "group": "Build", "component": "OperatorPanel"},
   {"id": "browser-broker", "label": "Browser Broker", "group": "Build", "component": "BrowserBrokerPanel"},
   {"id": "code-review", "label": "Code Review", "group": "Build", "component": "CodeReviewPanel"},
+  {"id": "outside-agents", "label": "Outside Agents", "group": "Build", "component": "OutsideAgentsPanel"},
   {"id": "screen-reflex", "label": "Screen Reflex", "group": "Build", "component": "ScreenReflexPanel"},
   {"id": "company-room", "label": "Company Room", "group": "Autonomy & Agents", "component": "CompanyRoomPanel"},
   {"id": "quickbar", "label": "Quickbar", "group": "Autonomy & Agents", "component": "QuickbarPanel"},

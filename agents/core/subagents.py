@@ -114,7 +114,7 @@ DELEGATE_BLOCKED_CAPABILITIES = frozenset({
 # that outlives it. The board tools are withheld by prefix (Hermes strips ``kanban``
 # from every child; ``kanban.runtime.delegate_scope`` withholds them as well).
 BLOCKED_CAPABILITY_TOOLS: dict[str, tuple[str, ...]] = {
-    "delegate": ("delegate_task", "cronjob"),
+    "delegate": ("delegate_task", "cronjob", "outside_agent"),
     "memory_write": ("memory",),
     "channel_send": ("speak", "channel_send"),
     "skill_manage": ("skill_propose",),
@@ -233,6 +233,9 @@ CHILD_TIMEOUT_MAX_SECONDS = 3600.0
 # has not ended by then keeps its slot until it does (`stopping`, never a freed slot).
 UNWIND_GRACE_SECONDS = 5.0
 
+#: H421: the kind of a run that another program does in its own agent loop.
+RUNTIME_KIND = "runtime"
+
 # H400 — the spawn pause: a sentinel file, so a pause outlives a restart. Its body is
 # optional JSON; a file that cannot be read still pauses.
 PAUSE_SENTINEL = SPAWN_PAUSE_SENTINEL
@@ -299,6 +302,9 @@ _MODEL_MISSING_PHRASE = re.compile(r"model.*(not found|does not exist|unknown)",
 class SubAgentProviderError(RuntimeError):
     """The child's model call failed: *detail* is what the turn answered (or why it never
     ran); *failures* are what the backends noted (``ProviderFailure`` or dicts)."""
+
+    #: The word for it in the child's result.
+    error = "provider_failed"
 
     def __init__(self, detail: str, failures: Any = ()) -> None:
         super().__init__(str(detail))
@@ -1301,6 +1307,7 @@ class SubAgentManager:
                     answer_schema: Optional[dict] = None, focused: bool = False,
                     read_only: bool = False, kind: str = "delegate", background: bool = False,
                     confine: Optional[str] = None, outside: bool = False,
+                    runtime: Any = None, origin: Optional[dict] = None,
                     _admitted: Optional[asyncio.Future] = None,
                     _resume_from: Optional[dict] = None) -> dict:
         """Spawn an isolated sub-agent for `task` — the one place a child starts.
@@ -1314,6 +1321,10 @@ class SubAgentManager:
         `outside` marks a spawn somebody other than the owner set off (a webhook's sender,
         H648): together those may use half of the total-spawn budget, so a stranger cannot
         spend the owner's own delegations (``outside_budget_exhausted``).
+        `runtime` (H421) is a program with an agent loop of its own (``outside_agents.py``)
+        that does the task in place of Nerva's: it brings its own tree and time limit, and gets
+        no tool, model or schema of Nerva's. `origin` is the conversation its end is told in when
+        the spawn is made outside of one (an approved card).
 
         Refused while new spawns are stopped (the emergency stop, the kill switch, the
         owner's pause: ``estop_engaged`` / ``kill_switch_halted`` / ``spawn_paused``, or
@@ -1346,7 +1357,7 @@ class SubAgentManager:
         if context is not None and (not isinstance(context, str) or len(context) > CONTEXT_MAX_CHARS):
             return {"ok": False, "reason": "invalid_context",
                     "detail": f"context is text of at most {CONTEXT_MAX_CHARS} characters"}
-        timeout = self.child_timeout()
+        timeout = runtime.seconds if runtime is not None else self.child_timeout()
         # Built before a slot is taken: nothing between the reservation and the child's
         # task can fail and strand the slot.
         prompt = build_child_prompt(task, context, answer_schema) if focused else task
@@ -1374,6 +1385,8 @@ class SubAgentManager:
                 selection, ov = self._resolve_selection(model, provider, overrides)
             except ValueError as exc:
                 return {"ok": False, "reason": "invalid_selection", "detail": str(exc)[:DETAIL_MAX]}
+            if runtime is not None:
+                selection, ov, tools = None, None, ()
             turn, cap = current_tool_turn(), self.turn_cap()
             if turn is not None and cap > 0 and self._turn_spawns.get(turn, 0) >= cap:
                 return {"ok": False, "reason": "turn_spawn_cap",
@@ -1424,13 +1437,14 @@ class SubAgentManager:
                 parent_session = (
                     _resume_from.get("parent_session")
                     if isinstance(_resume_from, dict) and _resume_from.get("parent_session") is not None
-                    else _parent_session()
+                    else _parent_session() or (origin or {}).get("session")
                 )
                 rec = {"id": spawn_id, "parent": parent, "agent": agent or "sub",
                    "task": task, "session_id": session_id, "status": "running",
                    "created_at": now, "finished_at": None, "result": None,
                    "blocked": sorted(self.blocked), "output_schema": output_schema,
-                   "steers": [], "steerable": self._runner_takes_steer,
+                   "steers": [], "steerable": runtime is not None or self._runner_takes_steer,
+                   "runtime": runtime.name if runtime is not None else None,
                    "stop_reason": None, "cost": None, "selection": selection,
                    "tools": sorted(allowed) if allowed is not None else None,
                    "timeout_seconds": timeout,
@@ -1479,9 +1493,10 @@ class SubAgentManager:
                     self._set_status(rec, "failed")
                     rec["result"] = {"error": "worktree_unavailable",
                                      "detail": "the worktree it was working in no longer exists"}
-            elif not read_only and self._worktree_provider is not None:
+            elif not read_only and (runtime is not None or self._worktree_provider is not None):
                 try:
-                    tree = await asyncio.to_thread(self._worktree_provider, spawn_id)
+                    tree = await asyncio.to_thread(runtime.tree if runtime is not None else self._worktree_provider,
+                                                   spawn_id)
                 except Exception as exc:  # noqa: BLE001 — refused isolation never runs unisolated
                     if rec["status"] == "running":
                         detail = str(exc)[:DETAIL_MAX] or type(exc).__name__
@@ -1491,7 +1506,7 @@ class SubAgentManager:
                 if tree is not None:
                     rec["worktree"] = tree.to_dict() if hasattr(tree, "to_dict") else dict(tree)
             started = await self._durable_start(
-                rec, task, conversation_origin() if background and _resume_from is None else None,
+                rec, task, (origin or conversation_origin()) if background and _resume_from is None else None,
                 claim=answered["claim"] if answered is not None else None)
             if answered is not None and started is not True and rec["status"] == "running":
                 # H491: another process continued it, or its record cannot be written. It must
@@ -1527,6 +1542,7 @@ class SubAgentManager:
                        "goal": task[:DELEGATION_GOAL_CHARS * 4]},
                       isolation={"tree": (rec["worktree"] or {}).get("path") or (confine if read_only else None),
                                  "read_only": bool(read_only), "tools": allowed, "transcript": transcript,
+                                 "runtime": runtime,
                                  "session": await self._conversation_of(parent_session)}))
             self._tasks[spawn_id] = child
             monitor = asyncio.ensure_future(self._monitor(rec, transcript))
@@ -1944,7 +1960,7 @@ class SubAgentManager:
         if rec["status"] == "waiting" and await self._wait_for_owner(rec, to_go_on, transcript):
             return
         tree = rec.get("worktree")
-        if tree and tree.get("path") and self._worktree_provider is not None:
+        if tree and tree.get("path") and (rec.get("runtime") or self._worktree_provider is not None):
             if child is not None and not child.done() or rec.get("threads_running"):
                 rec["worktree"] = {**tree, "kept": True, "reason": "child_still_running"}
             else:
@@ -2016,7 +2032,11 @@ class SubAgentManager:
         background: bool = False,
         continuation: Optional[str] = None,
     ) -> dict:
-        """Explicitly resume a ``lost`` child transcript once across competing dispatchers."""
+        """Explicitly resume a ``lost`` child transcript once across competing dispatchers. An outside agent's (H421)
+        is not: the owner approved one run of that program, and Nerva's own loop is another worker with other rights."""
+        lost = await self._store_call("delegation_get", target_id) or await self._store_call("delegation_by_spawn", target_id)
+        if isinstance(lost, dict) and lost.get("kind") == RUNTIME_KIND:
+            return {"ok": False, "reason": "outside_agent", "id": target_id}
         claimed = await self._store_call("delegation_claim_resume", target_id, consumer)
         if not isinstance(claimed, tuple) or len(claimed) != 2:
             return {"ok": False, "reason": "store_unavailable", "id": target_id}
@@ -2137,7 +2157,7 @@ class SubAgentManager:
         except SubAgentProviderError as exc:
             logger.warning("sub-agent %s: its model call failed: %s", spawn_id, exc.detail[:200])
             self._set_status(rec, "failed")
-            rec["result"] = {"error": "provider_failed", "detail": exc.detail[:DETAIL_MAX]}
+            rec["result"] = {"error": exc.error, "detail": exc.detail[:DETAIL_MAX]}
             failures = [d for d in (_failure_dict(f) for f in exc.failures) if d is not None]
             if failures:
                 rec["result"]["failures"] = failures
@@ -2288,6 +2308,9 @@ class SubAgentManager:
                     stack.enter_context(read_only_floor("review", allowed=isolation.get("tools") or frozenset()))
                 if spawn_id in self._asked:       # H491: what this child asks the owner for
                     stack.enter_context(child_approvals(self._asked[spawn_id]))
+                if isolation.get("runtime") is not None:
+                    return await isolation["runtime"].run(task, tree=isolation["tree"], steer=chan,
+                                                          transcript=isolation.get("transcript"))
                 stack.enter_context(selection_scope(pins))
                 stack.enter_context(request_overrides_scope(ov))
                 return await self._runner(task, session_id, agent, **kwargs)
@@ -2445,7 +2468,7 @@ class SubAgentManager:
         self._tasks.pop(rec["id"], None)
         try:
             cost = _usage_from_result(result)
-            if cost is None and before is not None:
+            if cost is None and before is not None and not rec.get("runtime"):   # what an outside agent spends, the hub cannot see
                 after = _cost_totals(self._safe_probe())
                 if after is not None:
                     cost = {"input_tokens": max(0, after["input_tokens"] - before["input_tokens"]),
@@ -2532,6 +2555,9 @@ class SubAgentManager:
         if rec["status"] != "running":
             return {"ok": False, "reason": "not_running", "id": spawn_id,
                     "status": rec["status"]}
+        if rec.get("runtime") and origin != "user":
+            return {"ok": False, "reason": "owner_only", "id": spawn_id,
+                    "detail": "the owner approved the task this program was given; only they tell it more"}
         try:
             msg = SteerMessage(spawn_id=spawn_id, text=message, origin=origin)
         except ValueError as e:
@@ -2541,7 +2567,7 @@ class SubAgentManager:
         if transcript is not None:
             transcript.append("steer", origin=origin, text=msg.text)
         chan = self._channels.get(spawn_id)
-        delivered = chan is not None and self._runner_takes_steer
+        delivered = chan is not None and rec["steerable"]
         if chan is not None:
             chan.push(msg)
         return {"ok": True, "id": spawn_id, "delivered": delivered,

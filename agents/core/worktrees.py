@@ -1128,6 +1128,7 @@ def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None,
         report.update(kept=True, reason="state_unreadable")
         return report
     changed = git_out(path, "diff", "--name-only", "--no-renames", "--no-textconv", "--no-ext-diff",
+                      "--ignore-submodules=dirty",      # no second git in a folder whose settings are not the project's
                       child.base) or ""
     files = sorted({*changed.splitlines(), *state["tracked_changes"], *state["untracked"]})
     report.update(commits=state["unpushed"], changed_files=files[:50],
@@ -1150,6 +1151,37 @@ def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None,
     if result.get("archive"):
         report["archive"] = result["archive"]
     return report
+
+
+def commit_all(tree: Path | str, title: str, *, who: str) -> str | None:
+    """H421: everything new and changed in *tree* as one commit on its branch, written by *who*. A word says why it is not
+    committed. For the tree of a program that has ended and that the hub did not watch: the folder of a submodule is left
+    alone, because git would run there with the settings it finds in it."""
+    tree = Path(tree)
+    require_plain(tree)
+    state = tree_state(tree)
+    changed = [*state["tracked_changes"], *state["untracked"]]
+    if not changed:
+        return None
+    if len(changed) > ARCHIVE_MAX_FILES:
+        return "too_many_files"
+    size = 0
+    for name in changed:
+        with contextlib.suppress(OSError):
+            size += (tree / name).lstat().st_size
+    if size > ARCHIVE_MAX_BYTES:
+        return "too_large"
+    listed = run_git(tree, "ls-files", "-z", "-s", limit=GIT_INDEX_OUTPUT)
+    if listed.returncode:
+        raise RuntimeError("git ls-files failed")
+    links = [entry.partition("\t")[2] for entry in listed.stdout.split("\0") if entry.startswith("160000 ")]
+    for argv in (("add", "-A", "--", ".", *(f":(exclude,literal,top){link}" for link in links)),
+                 ("-c", f"user.name={who}", "-c", "user.email=outside-agent@nerva.invalid", "commit", "-q", "--no-verify", "--no-gpg-sign",
+                  "-m", title)):
+        done = run_git(tree, *argv, mutate=True, timeout=60.0)
+        if done.returncode:
+            raise RuntimeError(f"git {argv[-3] if 'commit' in argv else argv[0]} failed: {done.stdout[-200:]}")
+    return None
 
 
 #: Queued calls that name a file or folder, and every state in which one can still run.
@@ -1180,7 +1212,7 @@ def waits_for(tree: Path, waiting: set[Path]) -> bool:
 __all__ = [
     "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "Owners", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
     "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_tree", "check_branch", "classify",
-    "classify_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out",
+    "classify_all", "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out",
     "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "prune", "reclaim", "repo_root",
     "require_plain", "run_git", "session_tree", "set_session_tree", "tree_scope", "tree_state",
     "valid_name", "waiting_paths", "waits_for", "write_refusal",

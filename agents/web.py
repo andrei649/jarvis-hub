@@ -3269,6 +3269,7 @@ app.include_router(_chat_attachments_router)
 # These preserve each route's original per-route deps (gating lives on the routes
 # themselves, not the include), so behavior is unchanged.
 from agents.core.routers.a2a import router as _a2a_router  # noqa: E402
+from agents.core.routers.outside_agents import router as _outside_agents_router  # noqa: E402
 from agents.core.routers.actions import router as _actions_router  # noqa: E402
 from agents.core.routers.admin import router as _admin_router  # noqa: E402
 from agents.core.routers.analytics import router as _analytics_router  # noqa: E402
@@ -3375,6 +3376,7 @@ from agents.core.routers.pets import router as _pets_router  # noqa: E402  (H214
 
 app.include_router(_webhooks_router)
 app.include_router(_a2a_router)
+app.include_router(_outside_agents_router)
 app.include_router(_pairing_router)
 app.include_router(_browser_auth_router)   # H509 owner browser sign-in
 app.include_router(_quickbar_router)

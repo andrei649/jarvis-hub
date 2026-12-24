@@ -112,3 +112,6 @@ For model turns, the same supervision verbs are exposed directly on `delegate_ta
 - `{"action": "steer", "spawn_id": "<id>", "message": "<guidance>"}`
 - `{"action": "stop", "spawn_id": "<id>"}`
 - `{"action": "collect"}`
+
+A run of a coding agent that is not Nerva's ([OUTSIDE_AGENTS.md](OUTSIDE_AGENTS.md)) is in the same list, with `runtime` naming it. A model
+turn can list, stop and collect it. Only you can `steer` it: the card you approved held the whole task.

@@ -1991,6 +1991,14 @@ class AutonomyCoordinator:
         # H246: what was asked of other agents; the answer of another Nerva comes later.
         bind_external_orchestrator_attribute(self._orch, "a2a_outbound", outbound)
         register_a2a_tools(server, outbound)
+        # H421 — a coding agent that is not Nerva's, shut into a tree of its own: a run is a sub-agent with
+        # another runtime. Offered while the owner has added one; every start is a card.
+        from . import outside_agents
+
+        bind_external_orchestrator_attribute(
+            self._orch, "outside_agents", outside_agents.OutsideAgents(
+                halted=self._subagent_halt, tree=lambda ident: self._project_tree(ident, approved=True)))
+        outside_agents.register(server, lambda: self._orch.outside_agents, lambda: self._orch.subagents, outside_agents.Origins())
         from .memory.rag_tool import register_search_memory
 
         register_search_memory(
@@ -3202,10 +3210,17 @@ class AutonomyCoordinator:
         return None
 
     def _subagent_worktree(self, spawn_id):
-        """G18 (H402) — a delegated child's own worktree, or None. Blocking; the
-        manager calls it on a worker thread.
+        """G18 (H402) — a delegated child's own worktree, or None: off unless
+        ``autonomy.subagent_worktrees`` is on."""
+        if self._orch.get_setting("autonomy.subagent_worktrees", False) is not True:
+            return None
+        return self._project_tree(spawn_id)
 
-        Off unless ``autonomy.subagent_worktrees`` is on, and None when no project folder
+    def _project_tree(self, spawn_id, *, approved=False):
+        """A worktree of the owner's project for one sub-agent. Blocking; the manager calls it on a worker thread.
+        *approved*: the owner has approved this very run, on a card that names the copy (H421).
+
+        None when no project folder
         (``llm.project_dir``) is set or it is not a repository: there is nothing to
         isolate. A project outside the owner's file roots, a repository whose config could
         make the version-control tool run a program, the emergency stop, plan mode on the
@@ -3216,8 +3231,6 @@ class AutonomyCoordinator:
         from . import worktrees
         from .file_tools import FileScope
 
-        if self._orch.get_setting("autonomy.subagent_worktrees", False) is not True:
-            return None
         raw = self._orch.get_setting("llm.project_dir", "")
         if not isinstance(raw, str) or not raw.strip() or not Path(raw).expanduser().is_dir():
             return None
@@ -3230,7 +3243,7 @@ class AutonomyCoordinator:
         from .kernel.plan_mode import current_session
 
         refusal = worktrees.write_refusal(
-            session_id=current_session(), authorizer=getattr(self, "_g18_kernel", None),
+            session_id=current_session(), authorizer=None if approved else getattr(self, "_g18_kernel", None),
             title="Create a worktree for a sub-agent",
             payload={"path": str(repo / worktrees.TREES_DIR), "operation": "worktree_add"})
         if refusal is not None:

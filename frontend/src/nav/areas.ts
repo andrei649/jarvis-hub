@@ -309,6 +309,7 @@ const SPEC: readonly AreaSpec[] = [
       ] },
       { id: 'elsewhere', en: 'Agents elsewhere', ro: 'Agenți în altă parte', pages: [
         panel('a2-a-inbox', 'A2A inbox', 'Mesaje A2A'),
+        panel('outside-agents', 'Outside agents', 'Agenți din afară', { aliases: ['Coding agents', 'ACP agents', 'Agenți de programare'] }),
         panel('mesh-peers', 'Mesh peers', 'Noduri mesh', MORE),
         panel('satellites', 'Satellites', 'Sateliți', MORE),
         panel('device-sync', 'Device sync', 'Sincronizare dispozitive'),

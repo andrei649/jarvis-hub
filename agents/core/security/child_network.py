@@ -34,6 +34,9 @@ message, in a plain tunnel only the first HTTP request, and of any other protoco
 not know the addresses of a refused site's other subdomains, nor of a pattern, nor those the
 machine's resolver does not tell. And a program may ask another that is not held, such as the
 Docker daemon, or change a file that is run later. A list of the only hosts closes the middle one.
+
+**A program with a list of its own** (:class:`Reach`, H421) is held always: whatever the owner restricts for
+all programs holds for it too, and its own list is not lifted by ``security.child_network_open``.
 """
 
 from __future__ import annotations
@@ -71,6 +74,9 @@ NOT_LISTED = "host_not_in_child_network_hosts"
 NO_NAME = "address_without_name"
 #: An address that a website refused by name has too.
 SHARED = "address_of_refused_website"
+#: A host that is not on the list of this one program, and a name of that list that leads home.
+NOT_ITS_OWN = "host_not_on_this_programs_list"
+LEADS_HOME = "name_leads_into_the_home_network"
 #: The addresses of the refused names are still being asked for, for the first time.
 NOT_YET = "refused_websites_not_looked_up_yet"
 #: Egress rows of a program's connections are named after it: ``child:terminal:local-host``.
@@ -110,6 +116,46 @@ class ChildNetworkRefused(OSError):
         self.detail = (f"You restrict where Nerva may connect, and {why}. To let it run with this "
                        f"limit lifted for it alone, add {label} to {OPEN_SETTING}.")
         super().__init__(self.detail)
+
+
+class Reach:
+    """The only hosts one program may reach (H421): a host with everything below it, a pattern (``*.example.com``), or a
+    host with one port. A name reaches the internet only; what is at home, the entry has to name itself, and for this
+    computer the port too, because the hub is behind one of its ports. Raises ``ValueError`` for what is no host."""
+
+    def __init__(self, entries: Iterable[str]) -> None:
+        self._rules = tuple(self._read(entry) for entry in entries)
+
+    @staticmethod
+    def _read(entry: str) -> tuple[str, int]:
+        rule = website_policy._rule(entry)
+        rest = entry.strip().split("://", 1)[-1].split("/", 1)[0]
+        tail = rest.rpartition("]")[2] if rest.startswith("[") else rest if rest.count(":") == 1 else ""
+        return rule, int(tail.rpartition(":")[2]) if ":" in tail else 0
+
+    def _entries(self, host: str, port: int) -> list[tuple[str, int]]:
+        name = website_policy._host(f"[{host}]" if ":" in host else host)
+        return [(rule, only) for rule, only in self._rules if name and only in (0, port) and website_policy._matches(name, rule)]
+
+    def names(self, host: str, port: int) -> bool:
+        """An entry says this very host, not a pattern or the domain it is in."""
+        name = website_policy._host(f"[{host}]" if ":" in host else host)
+        return any(rule == name for rule, _only in self._entries(host, port))
+
+    def refusal(self, host: str, port: int, addresses: Iterable[str] = ()) -> str | None:
+        """Why the program may not reach *host* at *port*, there being at *addresses*, or None."""
+        from .ssrf import BLOCKED_HOSTS, is_private_ip
+
+        entries = self._entries(host, port)
+        if not entries:
+            return NOT_ITS_OWN
+        for address in addresses:
+            if ipaddress.ip_address(address).is_loopback:
+                if not self.names(host, port) or not any(only for _rule, only in entries):
+                    return LEADS_HOME
+            elif address in BLOCKED_HOSTS or is_private_ip(address) and not self.names(host, port):
+                return LEADS_HOME
+        return None
 
 
 # ── the owner's restrictions ─────────────────────────────────────────────────
@@ -218,6 +264,11 @@ def refusal_message(host: str, reason: str) -> str:
     elif reason == NOT_YET:
         why = ("the addresses of the websites the owner refused are still being looked up, so it is not "
                "known yet whether this is one of them. Try again in a moment")
+    elif reason == NOT_ITS_OWN:
+        why = "it is not one of the hosts the owner lets this program reach"
+    elif reason == LEADS_HOME:
+        why = ("that name leads to this computer or the home network, and the owner's list for this program does not "
+               "say that it may go there")
     else:
         why = "the owner's list of refused websites cannot be read"
     return f"Nerva refused the connection to {host}: {why}."
@@ -229,8 +280,9 @@ def refusal_message(host: str, reason: str) -> str:
 class ChildNetwork:
     """The gate of one program. It opens with the program and closes itself when that ends."""
 
-    def __init__(self, label: str, forward: Iterable[int] = ()) -> None:
+    def __init__(self, label: str, forward: Iterable[int] = (), reach: Reach | None = None) -> None:
         self.label = label
+        self._reach = reach
         #: ``host (reason)`` of what was refused, for the program's own result. Bounded.
         self.refused: list[str] = []
         self._forward = frozenset(forward)
@@ -321,7 +373,7 @@ class ChildNetwork:
         """Where to connect to, or why not: the name asked for, then every address behind it."""
         if host == "127.0.0.1" and port in self._forward:
             return [host], None
-        reason = await asyncio.to_thread(destination_refusal, host)
+        reason = await self._name_refusal(host, port)
         if reason is not None:
             return [], reason
         addresses: list[str] = []
@@ -335,18 +387,24 @@ class ChildNetwork:
                 website_policy.website_refusal, f"[{address}]" if ":" in address else address)
             if blocked is not None:
                 return [], blocked
-        reason = await self._refused_by_name(host, addresses)
+        reason = self._reach.refusal(host, port, addresses) if self._reach is not None else None
+        if reason is None:
+            reason = await self._refused_by_name(host, port, addresses)
         if reason is not None:
             return [], reason
         self._record(method, host, port, addresses)
         return addresses, None
 
-    @staticmethod
-    async def _refused_by_name(host: str, addresses: list[str]) -> str | None:
+    async def _name_refusal(self, host: str, port: int) -> str | None:
+        """Why the program may not ask for *host* at all: what the owner restricts for every program, then its own list."""
+        reason = await asyncio.to_thread(destination_refusal, host)
+        return reason if reason is not None or self._reach is None else self._reach.refusal(host, port)
+
+    async def _refused_by_name(self, host: str, port: int, addresses: list[str]) -> str | None:
         """Why *addresses* may belong to a website the owner refused by its name, or None."""
         from .ssrf import is_private_ip
 
-        if not addresses or await asyncio.to_thread(_named, host):
+        if not addresses or self._reach is not None and self._reach.names(host, port) or await asyncio.to_thread(_named, host):
             return None
         try:
             names = await asyncio.to_thread(website_policy.refused_names)
@@ -367,7 +425,7 @@ class ChildNetwork:
         for name in _names_in(first):
             if not website_policy._host(f"[{name}]" if ":" in name else name):
                 raise ValueError("a name that is no host name: a server may read it as a refused one")
-            reason = await asyncio.to_thread(destination_refusal, name)
+            reason = await self._name_refusal(name, port)
             if reason is not None:
                 self._note("CONNECT", name, port, reason)
                 raise ValueError("refused name")
@@ -466,15 +524,15 @@ def run(label: str, argv: Sequence[str], *, input: Any = None, timeout: float | 
 
 async def start(label: str, argv: Sequence[str], *, spawn: Callable[..., Any] | None = None,
                 env: Mapping[str, str] | None = None, forward: Iterable[int] = (),
-                **kwargs: Any) -> tuple[Any, ChildNetwork | None]:
-    """Start *argv* as ``asyncio.create_subprocess_exec`` does, held when the owner restricts.
+                reach: Reach | None = None, **kwargs: Any) -> tuple[Any, ChildNetwork | None]:
+    """Start *argv* as ``asyncio.create_subprocess_exec`` does, held when the owner restricts, and always with *reach*.
 
     Returns the process and its gate (None when nothing restricts it, or the owner opened it).
     Raises :class:`ChildNetworkRefused` when it should be held and cannot be; a program that
     does not exist raises what a direct start raises. *forward* are ports of the hub's own,
     on this machine's loopback, that the program finds at the same address."""
     spawn = spawn or asyncio.create_subprocess_exec
-    if not await asyncio.to_thread(must_hold, label):
+    if reach is None and not await asyncio.to_thread(must_hold, label):
         return await spawn(*argv, env=await asyncio.to_thread(_way_out, env, label), **kwargs), None
     _holdable(label)
     ports = [_PORT, *sorted(set(forward))]
@@ -485,7 +543,7 @@ async def start(label: str, argv: Sequence[str], *, spawn: Callable[..., Any] | 
             process = await spawn(
                 *_launch(ports, theirs, argv), env=_proxy_env(os.environ if env is None else env),
                 pass_fds=(theirs.fileno(),), **kwargs)
-        network = ChildNetwork(label, ports[1:])
+        network = ChildNetwork(label, ports[1:], reach)
         try:
             await _in_thread(_hand_over, ours, process.pid, network, ports)
         except BaseException:
@@ -930,5 +988,5 @@ def status() -> dict:
 
 
 __all__ = ["HOSTS_SETTING", "LEDGER_PREFIX", "NOT_HELD", "NOT_LISTED", "OPEN_SETTING", "ChildNetwork",
-           "ChildNetworkRefused", "can_hold", "destination_refusal", "is_open", "must_hold", "popen", "popen_own",
+           "ChildNetworkRefused", "Reach", "can_hold", "destination_refusal", "is_open", "must_hold", "popen", "popen_own",
            "refuse_elsewhere", "refuse_unless_open", "restricted", "run", "setting_problem", "start", "status"]

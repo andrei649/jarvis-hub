@@ -49,7 +49,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
     "its keys and sign-ins": (
         "security/secrets.enc", "security/secrets.enc.key", "security/tokens.db", "security/mcp_tokens.json",
         "security/browser_sessions.db", "security/nous-auth.sqlite3", "security/chatgpt-plan.sqlite3",
-        "security/skill-credentials", "tokens", "room_peers_keys.json", "vault/vault.keys*",
+        "security/skill-credentials", "outside_agents", "tokens", "room_peers_keys.json", "vault/vault.keys*",
         *_tables("openai_api.db", "keys")),
     "its logs, backups, history and other records": (
         "logs", "backups", "exports", "update", "analytics.db", "ambient/attention.db", "channel_reliability.db",

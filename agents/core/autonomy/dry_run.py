@@ -116,6 +116,21 @@ def script_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
             ("the skill's files", str(args.get("fingerprint") or "not named"))]
 
 
+def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that a card to start somebody else's agent approves (H421), one ``(name, text)`` a line, else None."""
+    from ..channels.outbound_safety import sanitize_text
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.outside_agent" else None
+    if not isinstance(args, dict):
+        return None
+    hosts = args.get("may_reach") if isinstance(args.get("may_reach"), list) else []
+    return [("agent", str(args.get("agent") or "")), ("program", str(args.get("program") or "not named")),
+            ("may reach", ", ".join(map(str, hosts)) or "not named"), ("works in", "a copy of the project, on a branch of its own"),
+            ("task", sanitize_text(str(args.get("task") or "")))]
+
+
 def _tier_of(raw) -> int:
     """The task's declared tier, or the fail-closed default when it declares none.
 
