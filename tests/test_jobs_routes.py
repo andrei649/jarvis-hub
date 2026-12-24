@@ -377,6 +377,41 @@ def test_jobs_lifecycle_over_http(hub):
     assert client.post(f"/api/jobs/{job['id']}/run", headers=ADMIN).status_code == 404
 
 
+def test_the_same_daily_report_from_the_catalog_is_stored_alike_and_first_delivers_the_real_queue(hub, tmp_path):
+    import asyncio
+
+    from agents.core.autonomy.queue import TaskQueue
+
+    client, orch, telegram = hub
+    orch.autonomy_queue = queue = TaskQueue(tmp_path / "queue.db").initialize()
+    try:
+        finished = queue.enqueue(agent="jarvis", kind="note", title="Archive the invoices", payload={}, risk_tier=1)
+        for status in ("approved", "running", "done"):
+            queue.transition(finished, status)
+        waiting = queue.enqueue(agent="jarvis", kind="note", title="Reply to the landlord", payload={}, risk_tier=2)
+        queue.transition(waiting, "blocked")
+
+        # The owner's own words, and the fields the documented form and chat line fill in.
+        for params in ({"schedule_text": "every day at 8"}, {"time": "08:00", "days": "daily"}):
+            created = client.post("/api/jobs", json={"blueprint": "morning_brief", "params": params}, headers=ADMIN)
+            assert created.status_code == 201, created.text
+            job = client.get(f"/api/jobs/{created.json()['job']['id']}", headers=ADMIN).json()["job"]
+            assert (job["blueprint"], job["name"], job["cron"], job["action"]) == (
+                "morning_brief", "Morning brief", "0 8 * * *", {"type": "brief", "kind": "morning"})
+            assert telegram.sent == [], "scheduling a report sends nothing"
+
+            client.post(f"/api/jobs/{job['id']}/run", headers=ADMIN)
+            asyncio.run(orch.jobs.drain_manual())
+            ((text, chat),) = telegram.sent
+            assert chat == 5
+            assert f"Archive the invoices `#{finished}`" in text and f"`#{waiting}` Reply to the landlord" in text
+            (run,) = client.get(f"/api/jobs/{job['id']}/runs", headers=ADMIN).json()["runs"]
+            assert (run["status"], run["summary"]) == ("ok", "morning brief delivered to telegram")
+            telegram.sent.clear()
+    finally:
+        queue.close()
+
+
 def test_bad_requests_are_422_with_reasons(hub):
     client, _orch, _tg = hub
     r = client.post("/api/jobs", json={"name": "x"}, headers=ADMIN)

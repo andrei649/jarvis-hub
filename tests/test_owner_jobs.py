@@ -304,6 +304,41 @@ async def test_a_brief_job_uses_the_digest_builders(store, no_estop, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_scheduled_morning_brief_brings_the_real_queue_to_the_owners_chat_only(store, no_estop, tmp_path):
+    from agents.core.autonomy.queue import TaskQueue
+
+    queue = TaskQueue(tmp_path / "queue.db").initialize()
+    try:
+        finished = queue.enqueue(agent="jarvis", kind="note", title="Archive the invoices", payload={}, risk_tier=1)
+        for status in ("approved", "running", "done"):
+            queue.transition(finished, status)
+        waiting = queue.enqueue(agent="jarvis", kind="note", title="Reply to the landlord", payload={}, risk_tier=2)
+        queue.transition(waiting, "blocked")
+        telegram = _Telegram()
+        orch = _orch(telegram=telegram)
+        orch.autonomy_queue = queue
+        runner, scheduler = _runner(store, orch)
+        name, when, action = instantiate_blueprint("morning_brief")
+        job = runner.create(name=name, schedule_text=when, action=action, blueprint="morning_brief")
+
+        armed = scheduler.jobs[f"job-{job.id}"]
+        await armed["func"](*armed.get("args", ()), **armed.get("kwargs", {}))    # as the clock does at 07:00
+
+        ((text, chat),) = telegram.sent
+        assert chat == 777
+        done, open_decisions = text.split("Așteaptă decizia ta")
+        assert f"Archive the invoices `#{finished}`" in done and "Reply to the landlord" not in done
+        assert f"`#{waiting}` Reply to the landlord" in open_decisions
+        (run,) = store.runs(job.id)
+        assert (run.status, run.summary, run.error) == ("ok", "morning brief delivered to telegram", None)
+        (receipt,) = store.deliveries.list(job_id=job.id)
+        assert (receipt["run_id"], receipt["target"], receipt["status"]) == (run.id, "telegram", "sent")
+        assert orch.process.calls == [], "the brief comes from the queue, not from a model"
+    finally:
+        queue.close()
+
+
+@pytest.mark.asyncio
 async def test_a_task_job_goes_through_the_governed_queue_never_around_it(store, no_estop):
     orch = _orch()
     runner, _ = _runner(store, orch)
