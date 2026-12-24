@@ -127,6 +127,17 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # The recovery trials the documents cite: stop with messages waiting, a cut reply, a lost
+      # connection, a full disk, failed deliveries, local fallback and cloud consent, on the
+      # real hub with loopback models (playwright.routing-consent.config.ts). Chromium only and
+      # once per run, never repeated by the nightly soak; about nine minutes.
+      - name: Chat recovery and routing trials (real hub, loopback models)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.routing-consent.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

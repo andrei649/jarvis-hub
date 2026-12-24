@@ -49,6 +49,17 @@ CANONICAL_HOST = "generativelanguage.googleapis.com"
 _GEMINI_PATH = re.compile(r"^/v1beta/models/([A-Za-z0-9_.-]+):(streamGenerateContent|generateContent)$")
 
 
+def no_quiet_hours() -> None:
+    """Save quiet hours of no length: the trials deliver job messages at any hour of the day.
+
+    The saved settings always win over the defaults in ``autonomy.jobs``, so changing those
+    defaults left the hub quiet from 22 to 7 and two trials failed at night.
+    """
+    from agents.core import settings_db
+
+    settings_db.put_category("ambient", {"quiet_hours_start": 0, "quiet_hours_end": 0})
+
+
 def _text_values(value):
     if isinstance(value, str):
         yield value
@@ -454,13 +465,11 @@ def main() -> None:
         cloud.start()
         try:
             from agents import web
-            from agents.core.autonomy import jobs
             from agents.core.llm import gemini as gemini_module
             from agents.core.llm.egress import llm_async_client as real_client
             from agents.core.memory import persistence as memory_persistence
 
-            # The missing-destination trial must attempt delivery even on overnight CI runs.
-            jobs.DEFAULT_QUIET_END = jobs.DEFAULT_QUIET_START
+            no_quiet_hours()
             disk_trial = {"session_id": None, "prompt": None, "armed": False, "failures": 0, "stream_start": 0}
             disk_trial_lock = threading.Lock()
             real_snapshot_write = memory_persistence.atomic_write_json
