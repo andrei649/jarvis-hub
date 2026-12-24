@@ -983,3 +983,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H337):** the desktop Skills Import panel marks the upstream procedures Nerva recommends and says why one is not offered; an excluded one cannot be installed (`GET /skills/imported`, `GET /skills/hermes/catalog`). mobile: frozen, 2026-11-25.
 
 **2026-12-24 (H425):** the desktop removal review and its approval card list the situations, timeline facts and search copies that go with a tracked memory. mobile: frozen, 2026-11-25.
+2026-12-24 local H345 skill sharing: desktop HUD device sync panel and `nerva sync` offer a skill to the owner's other hubs or an organisation's mirror, and review, approve or reject what was offered here. mobile: frozen, 2026-11-25.

@@ -1297,7 +1297,10 @@ class SkillLoader:
         previous = self.skills.get(name)
         if previous is not None and Path(previous.path) != Path(skill.path):
             same_tree = Path(previous.path).parent == Path(skill.path).parent
-            (logger.warning if same_tree else logger.info)(
+            from .transfer import org_label
+
+            org_shared = org_label(skill.path) or org_label(previous.path)      # H345
+            (logger.warning if same_tree or org_shared else logger.info)(
                 "Skill name '%s' from %s replaces the one from %s", name, skill.path, previous.path)
         self.skills[name] = skill
         # H349: the registry slot is the one place every installed skill passes. A
@@ -1349,6 +1352,12 @@ class SkillLoader:
 
         snapshot_manifest = snapshot.read_bytes("SKILL.md") if snapshot else None
         manifest = self._parse_manifest(skill_file, source_bytes=snapshot_manifest)
+        from .transfer import org_label
+
+        shared = org_label(path)
+        if shared:
+            # H345: whose skill this is, wherever its description is shown.
+            manifest["description"] = f"{shared} {manifest.get('description', '')}".strip()
         name = manifest.get("name", path.name)
         lists = getattr(self, "_load_lists", None)
         if not load_set.permits("skills", name, path.name, lists=lists):

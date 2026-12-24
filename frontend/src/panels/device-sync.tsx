@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { Card } from '../panel-kit';
+import { OrgMirror, SkillOffers, type OrgStatus } from './skill-offers';
 
 type SyncPeer = {
   peer_id: string;
   url: string;
   label: string;
+  has_token?: boolean;
 };
 
 type SyncStatus = {
@@ -18,9 +20,26 @@ type SyncStatus = {
   skill_policies?: Record<string, boolean>;
   peers?: SyncPeer[];
   transports?: string[];
+  org?: OrgStatus | null;
   last_push_at?: number | null;
   last_pull_at?: number | null;
 };
+
+/** H345: which skills went out and which stayed, with the hub's own reason. */
+function sharedSkills(res: any): string {
+  const kept = [...(res?.skills_left_out || []), ...(res?.org?.left_out || [])];
+  const errors = [...(res?.deliveries || []), res?.org?.delivery].flatMap((d: any) => d?.errors || []);
+  return (kept.length ? ` Not sent: ${kept.map((k: any) => `${k.skill} (${k.detail})`).join('; ')}.` : '')
+    + (errors.length ? ` Not delivered: ${errors.join('; ')}.` : '');
+}
+
+function offersReceipt(res: any): string {
+  const refused = [...(res?.skill_offers?.refused || []), ...(res?.org?.refused || [])];
+  const unreached = [...(res?.unreached || []), ...(res?.org?.unreached || [])];
+  return (res?.offers_waiting ? ` ${res.offers_waiting} offered skill${res.offers_waiting === 1 ? ' waits' : 's wait'} for you below.` : '')
+    + (refused.length ? ` Refused on arrival: ${refused.map((k: any) => `${k.skill} (${k.detail})`).join('; ')}.` : '')
+    + (unreached.length ? ` Not reached: ${unreached.join(', ')}.` : '');
+}
 
 function pullReceipt(res: any): string {
   const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -49,7 +68,9 @@ export function DeviceSyncPanel() {
   const [skillSlug, setSkillSlug] = useState('');
   const [peerId, setPeerId] = useState('');
   const [peerUrl, setPeerUrl] = useState('');
+  const [peerToken, setPeerToken] = useState('');
   const [note, setNote] = useState('');
+  const [pulls, setPulls] = useState(0);
 
   const refresh = () => {
     apiGet('/api/sync')
@@ -73,7 +94,8 @@ export function DeviceSyncPanel() {
         include_config: true,
         include_skills: true,
       });
-      setNote(res?.ok ? `pushed ${res.artefact_count ?? 0} artefacts` : `sync disabled (${res?.reason || 'off'})`);
+      setNote(res?.enabled === false ? `sync disabled (${res?.reason || 'off'})`
+        : (res?.ok ? `pushed ${res.artefact_count ?? 0} artefacts` : 'Push incomplete.') + sharedSkills(res));
       refresh();
     } catch (err: any) {
       setNote(String(err?.message || 'push failed'));
@@ -83,7 +105,8 @@ export function DeviceSyncPanel() {
   const runPull = async () => {
     try {
       const res: any = await apiPost('/api/sync/pull', { apply_device_state: true });
-      setNote(pullReceipt(res));
+      setNote(pullReceipt(res) + offersReceipt(res));
+      setPulls((n) => n + 1);
       refresh();
     } catch (err: any) {
       setNote(String(err?.message || 'pull failed'));
@@ -94,8 +117,9 @@ export function DeviceSyncPanel() {
     try {
       const res: any = await apiPost('/api/sync/now', {}, { admin: true });
       setNote(res?.enabled === false ? `Sync disabled (${res?.reason || 'off'}).` : res?.pull
-        ? `${res?.ok ? '' : 'Sync incomplete. '}${pullReceipt(res.pull)}`
+        ? `${res?.ok ? '' : 'Sync incomplete. '}${pullReceipt(res.pull)}${offersReceipt(res.pull)}${sharedSkills(res.push)}`
         : `Sync request returned no incoming-change receipt (${res?.reason || 'unavailable'}).`);
+      setPulls((n) => n + 1);
       refresh();
     } catch (err: any) {
       setNote(String(err?.message || 'sync now failed'));
@@ -117,9 +141,9 @@ export function DeviceSyncPanel() {
     const clean = slug.trim().toLowerCase();
     if (!clean) return;
     try {
-      await apiPut(`/api/sync/skills/${encodeURIComponent(clean)}`, { enabled }, { admin: true });
+      const res: any = await apiPut(`/api/sync/skills/${encodeURIComponent(clean)}`, { enabled }, { admin: true });
       setSkillSlug('');
-      setNote(`${clean}: sync ${enabled ? 'enabled' : 'disabled'}`);
+      setNote(`${clean}: sync ${enabled ? 'enabled' : 'disabled'}${res?.warning ? `. ${res.warning}` : ''}`);
       refresh();
     } catch (err: any) {
       setNote(String(err?.message || 'skill policy failed'));
@@ -131,15 +155,16 @@ export function DeviceSyncPanel() {
     try {
       await apiPost(
         '/api/sync/peers',
-        { peer_id: peerId.trim(), url: peerUrl.trim(), label: peerId.trim() },
+        { peer_id: peerId.trim(), url: peerUrl.trim(), label: peerId.trim(), ...(peerToken ? { token: peerToken } : {}) },
         { admin: true },
       );
       setPeerId('');
       setPeerUrl('');
+      setPeerToken('');
       setNote('peer hub added');
       refresh();
     } catch (err: any) {
-      setNote(String(err?.message || 'peer add failed'));
+      setNote(String(err?.body?.error || err?.message || 'peer add failed'));
     }
   };
 
@@ -239,6 +264,15 @@ export function DeviceSyncPanel() {
           placeholder="https://peer-hub:8000"
           style={{ flex: 1, padding: '4px 6px' }}
         />
+        <input
+          aria-label="Peer user token"
+          type="password"
+          autoComplete="off"
+          value={peerToken}
+          onChange={(ev) => setPeerToken(ev.target.value)}
+          placeholder="its user token (if it asks)"
+          style={{ width: 150, padding: '4px 6px' }}
+        />
         <button className="tool-btn" onClick={addPeer}>
           + peer
         </button>
@@ -247,12 +281,15 @@ export function DeviceSyncPanel() {
       {peers.map((p) => (
         <div key={p.peer_id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--n-fs-meta)', marginBottom: 3 }}>
           <code>{p.peer_id}</code>
-          <span style={{ color: 'var(--ink-2)' }}>{p.url}</span>
+          <span style={{ color: 'var(--ink-2)' }}>{p.url}{p.has_token ? ' · token kept' : ''}</span>
           <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => removePeer(p.peer_id)}>
             remove
           </button>
         </div>
       ))}
+
+      <SkillOffers reload={pulls} />
+      <OrgMirror org={status?.org || null} onChange={refresh} />
 
       {note && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{note}</div>}
     </Card>

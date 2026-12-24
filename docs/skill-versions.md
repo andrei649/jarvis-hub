@@ -1,6 +1,6 @@
 # Try a skill update and return to a working copy
 
-[Daily use](DAILY_USE_P0.md) · Desktop Console → Interop → **Marketplace** (`/v2/console/marketplace`)
+[Daily use](DAILY_USE_P0.md) · Desktop Console → Interop → **Marketplace** (`/v2/console/marketplace`) · [Share a skill](skill-sharing.md)
 
 A package in the local catalog and the files Nerva loads can have different contents. Restoring a catalog revision changes which package you can install. **Installation replaces the local skill folder.** Make a separate copy of your edits first, close editors and stop other writers during the change. The archive only contains published packages.
 

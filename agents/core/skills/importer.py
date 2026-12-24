@@ -355,6 +355,10 @@ class SkillImporter:
             from .pinned_update import recover_interrupted
 
             recover_interrupted(self.skills_dir)
+            # H345 — and one whose replacement by a shared skill was.
+            from . import transfer
+
+            transfer.recover_interrupted(self.skills_dir)
         self._remote_resolver = resolver
         self._remote_transport_factory = transport_factory
         # H350 — why the last _save_skill refused its document (empty when it did not).

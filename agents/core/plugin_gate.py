@@ -357,6 +357,19 @@ BUILTIN_PLUGINS = {
         allowed_domains=[],
         agents_served=["all"],
     ),
+    # H345 - the owner's other hubs and an organisation's skill mirror. Only their hosts are
+    # reachable (filled from the configured list); on the LAN by an address, not a name. What
+    # crosses is ciphertext, plus that hub's own user token to that hub.
+    "e2e-sync": PluginManifest(
+        id="e2e-sync",
+        name="Encrypted Sync (own hubs, skill mirror)",
+        version="0.1.0",
+        description="Exchange encrypted settings and shared skills with the hubs the owner configured",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
     "kanban-attachments": PluginManifest(
         id="kanban-attachments",
         name="Kanban URL Attachments",

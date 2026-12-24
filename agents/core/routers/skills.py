@@ -198,6 +198,7 @@ async def list_skills():
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core import load_set
     from agents.core.skills import switches
+    from agents.core.skills.transfer import shared_by
     from agents.core.skills.usage import usage_summary
     from agents.core.skills.visibility import readiness
 
@@ -231,6 +232,8 @@ async def list_skills():
                 if key in {n.casefold() for n in names}),
             # H354: how often it ran, was viewed and was patched, and when last.
             "usage": usage_summary(usage_store, skill.name),
+            # H345: the hub or organisation member it was received from, if any.
+            "shared_by": {k: v for k, v in shared_by(skill.path).items() if k != "address"},
         }
     from agents.core.skills.loader import missing_shipped_skills
 

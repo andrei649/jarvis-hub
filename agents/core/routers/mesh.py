@@ -11,6 +11,7 @@ Orchestrator-only: every handler reads its subsystem off the live orchestrator
 """
 
 import asyncio
+import sqlite3
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -52,7 +53,8 @@ async def sync_push(body: SyncPushBody):
         return err
     if body.sync_device_state:
         return nocache_json(
-            s.push_state(include_config=body.include_config, include_skills=body.include_skills)
+            await asyncio.to_thread(s.push_state, include_config=body.include_config,
+                                    include_skills=body.include_skills)
         )
     return nocache_json(s.build_push(body.records, kind=body.kind))
 
@@ -69,7 +71,7 @@ async def sync_pull(body: SyncPullBody):
     if err is not None:
         return err
     if body.apply_device_state:
-        return nocache_json(s.pull_state(manifest=body.manifest or None))
+        return nocache_json(await asyncio.to_thread(s.pull_state, manifest=body.manifest or None))
     return nocache_json({"records": s.apply_pull(body.manifest)})
 
 
@@ -79,7 +81,7 @@ async def sync_now():
     _, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
-    return nocache_json(s.sync_now())
+    return nocache_json(await asyncio.to_thread(s.sync_now))
 
 
 class SyncDeviceLabelBody(BaseModel):
@@ -113,7 +115,7 @@ async def sync_set_skill_policy(skill_name: str, body: SyncSkillPolicyBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.set_skill_sync(skill_name, body.enabled))
+        return nocache_json(await asyncio.to_thread(s.set_skill_sync, skill_name, body.enabled))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -122,6 +124,8 @@ class SyncPeerBody(BaseModel):
     peer_id: str = Field(..., min_length=1, max_length=64)
     url: str = Field(..., min_length=8, max_length=300)
     label: str = Field("", max_length=80)
+    #: The other hub's user token; stored encrypted, never read back.
+    token: str = Field("", max_length=4096)
 
 
 @router.post("/api/sync/peers", dependencies=[Depends(admin_guard)])
@@ -133,7 +137,7 @@ async def sync_add_peer(body: SyncPeerBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.add_peer(body.peer_id, body.url, body.label))
+        return nocache_json(await asyncio.to_thread(s.add_peer, body.peer_id, body.url, body.label, body.token))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -144,7 +148,152 @@ async def sync_remove_peer(peer_id: str):
     _, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
-    return nocache_json({"ok": s.remove_peer(peer_id), "peer_id": peer_id})
+    from agents.core.e2e_sync import E2ESyncError
+
+    try:
+        return nocache_json({"ok": await asyncio.to_thread(s.remove_peer, peer_id), "peer_id": peer_id})
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+# ── H345: skills offered by the owner's other hubs or an organisation ────────────
+
+class SyncOrgBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(..., min_length=1, max_length=64)
+    author: str = Field(..., min_length=1, max_length=64)
+    key: str = Field(..., min_length=1, max_length=512)
+    folder: str = Field("", max_length=1024)
+    url: str = Field("", max_length=300)
+    token: str = Field("", max_length=4096)
+
+
+@router.put("/api/sync/org", dependencies=[Depends(admin_guard)])
+async def sync_join_org(body: SyncOrgBody):
+    """H345 — use an organisation's skill mirror (its own key; a shared folder or a hub)."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(
+            s.join_org, body.name, body.author, body.key, folder=body.folder, url=body.url, token=body.token))
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.delete("/api/sync/org", dependencies=[Depends(admin_guard)])
+async def sync_leave_org():
+    """H345 — stop using the organisation's mirror and forget its key. Installed skills stay."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json({"ok": await asyncio.to_thread(s.leave_org)})
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.put("/api/sync/org/skills/{skill_name}", dependencies=[Depends(admin_guard)])
+async def sync_share_with_org(skill_name: str, body: SyncSkillPolicyBody):
+    """H345 — propose one installed skill to the organisation, or stop proposing it."""
+    from agents.core.e2e_sync import E2ESyncError
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(s.share_with_org, skill_name, body.enabled))
+    except E2ESyncError as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.get("/api/sync/offers", dependencies=[Depends(admin_guard)])
+async def sync_offers():
+    """H345 — skills other hubs offered this one, with what was decided about each."""
+    from agents.core.skills import transfer
+
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    try:
+        rows = await asyncio.to_thread(s.inbox.rows)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
+    return nocache_json({"offers": [transfer.public(row) for row in rows]})
+
+
+def _inbox_unavailable():
+    return nocache_json({"ok": False, "reason": "inbox_unavailable",
+                         "error": "the stored offers cannot be read on this hub"}, status_code=503)
+
+
+def _offer_surface():
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    loader = getattr(orch, "skills", None) if err is None else None
+    if err is None and loader is None:
+        err = component_unavailable("skills are not available")
+    return s, loader, err
+
+
+@router.get("/api/sync/offers/{offer_id}", dependencies=[Depends(admin_guard)])
+async def sync_offer_review(offer_id: str):
+    """H345 — one offered skill as the owner reads it before deciding: every file whole, what
+    it asks for, its licence and source as the sender states them, and what it would replace."""
+    from agents.core.skills import transfer
+
+    s, loader, err = _offer_surface()
+    if err is not None:
+        return err
+    try:
+        return nocache_json(await asyncio.to_thread(transfer.review, s.inbox, offer_id, s.installed_dir(), loader))
+    except transfer.TransferRefused as exc:
+        return nocache_json({"ok": False, "reason": exc.code, "error": exc.detail}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
+
+
+class SyncOfferDecisionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    decision: str = Field(..., pattern="^(approve|reject|reconsider)$")
+    #: The address the review showed: an approval is of those bytes and no others.
+    address: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    #: The fingerprint of the installed skill the review showed, when it would be replaced.
+    replace: str = Field("", pattern=r"^(sha256:[0-9a-f]{64})?$")
+
+
+@router.post("/api/sync/offers/{offer_id}", dependencies=[Depends(admin_guard)])
+async def sync_offer_decide(offer_id: str, body: SyncOfferDecisionBody):
+    """H345 — approve (install through ``skill.install`` and switch on), reject (never offered
+    again), or reconsider a decided one (the next pull may offer it again)."""
+    from agents.core.action_origin import current_action_origin
+    from agents.core.security.taint import is_untrusted_source
+    from agents.core.skills import transfer
+
+    if is_untrusted_source(current_action_origin()):
+        return nocache_json({"ok": False, "reason": "untrusted_origin",
+                             "error": "only the owner decides about an offered skill"}, status_code=403)
+
+    s, loader, err = _offer_surface()
+    if err is not None:
+        return err
+    try:
+        if body.decision == "approve":
+            return nocache_json(await asyncio.to_thread(
+                transfer.approve, s.inbox, offer_id, body.address, skills_dir=s.installed_dir(), loader=loader,
+                replace=body.replace))
+        state = "rejected" if body.decision == "reject" else "forgotten"
+        await asyncio.to_thread(s.inbox.decide, offer_id, body.address, state)
+        return nocache_json({"ok": True, "decision": body.decision, "id": offer_id})
+    except transfer.TransferRefused as exc:
+        return nocache_json({"ok": False, "reason": exc.code, "error": exc.detail}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return _inbox_unavailable()
 
 
 class SyncMailboxBody(BaseModel):

@@ -127,7 +127,11 @@ def test_the_command_tree_is_discoverable_and_complete():
     }
     assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
     # H040: cross-device E2E config & skills sync.
-    assert tree["sync"] == ["label", "now", "peer-add", "peer-rm", "pull", "push", "skill", "status"]
+    # H345: the offers other hubs make, and an organisation's skill mirror.
+    assert tree["sync"] == [
+        "approve", "label", "now", "offers", "org-join", "org-leave", "peer-add", "peer-rm", "pull", "push",
+        "reconsider", "reject", "review", "skill", "status",
+    ]
     # H214 + H238 + H590 + H052: Petdex, Hatch-a-Pet, terminal sprite renderer, install/list/show/off & doctor.
     assert tree["pets"] == [
         "cancel", "cells", "disable", "doctor", "enable", "export", "gallery",
