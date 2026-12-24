@@ -214,7 +214,8 @@ REFUSES = "refuses to start"
 NARROWS = "allows less"
 KEEPS_DEFAULT = "keeps the default"
 
-#: H274 — every environment setting that changes the posture and is not an on/off switch.
+#: H274 — every environment setting that changes the posture and is not an on/off switch, except
+#: keys and the choice of a model or service per job (docs/FLAGS.md names those).
 #: Data only, like ``POSTURE_FLAGS``. A setting whose own reader would skip what it cannot
 #: read, and by that allow *more* than the owner wrote, has a check in ``_VALUE_CHECKS`` or a
 #: guard of its own and stops the start (``REFUSES``); the others already end in the
@@ -245,6 +246,24 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
                  "a list that names nobody would let the bot hear every known sender in a group"),
     PostureValue("JARVIS_TASK_MEDIATION", "off", REFUSES,
                  "off runs queued tasks without the signed record that shows tampering"),
+    # Who may sign in to Nerva Workspace, and for how long.
+    PostureValue("NERVA_WORKSPACE_SSO_HEADER", "no single sign-on", NARROWS,
+                 "with the shared secret, a trusted proxy names the person who signs in through this header"),
+    PostureValue("NERVA_WORKSPACE_COOKIE_SECURE", "auto: on over https", KEEPS_DEFAULT,
+                 "off lets a browser send the Workspace session over plain http"),
+    PostureValue("NERVA_WORKSPACE_SESSION_IDLE_HOURS", "12", KEEPS_DEFAULT,
+                 "a longer time keeps a stolen Workspace session useful for longer"),
+    PostureValue("NERVA_WORKSPACE_SESSION_MAX_DAYS", "7", KEEPS_DEFAULT,
+                 "a longer time keeps a stolen Workspace session useful for longer"),
+    # Where your text and pictures go.
+    PostureValue("JARVIS_OLLAMA_URL", "the llm.ollama_url setting", NARROWS,
+                 "the machine at this address reads what is sent to the model"),
+    PostureValue("JARVIS_LM_STUDIO_URL", "the llm.lm_studio_url setting", NARROWS,
+                 "the machine at this address reads what is sent to the model"),
+    PostureValue("EMBED_BASE_URL", "LM Studio on this machine", NARROWS,
+                 "the machine at this address reads each memory it indexes"),
+    PostureValue("JARVIS_ROLE_VISION_PROVIDER", "the JARVIS_VLM_* settings", NARROWS,
+                 "a cloud provider named here receives the pictures you ask about"),
     # What the network edge trusts.
     PostureValue("JARVIS_TRUSTED_PROXIES", "no proxy", REFUSES,
                  "a listed peer decides which client address Nerva believes"),
@@ -283,6 +302,8 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
     PostureValue("JARVIS_OS_VAULT_EXCLUDE", "nothing left out", NARROWS,
                  "a folder left out of the list is indexed for the /os interface"),
     # Who may do what.
+    PostureValue("AUTONOMY_OWNER_CHAT_ID", "the autonomy.owner_chat_id setting", NARROWS,
+                 "approval cards and reports go to this Telegram chat, whose owner may answer them"),
     PostureValue("TELEGRAM_ALLOWED_USER_IDS", "nobody, so pairing decides", NARROWS,
                  "each id is answered as you, without pairing"),
     PostureValue("JARVIS_PLUGIN_GRANTS", "none", NARROWS,
@@ -509,7 +530,7 @@ def _patterns_problem(raw: str) -> str | None:
 
     try:
         patterns = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return "it is not JSON"
     if not isinstance(patterns, dict):
         return "it is not a JSON object of name and pattern"
@@ -562,7 +583,7 @@ _CSP_DIRECTIVES = frozenset({
     "style-src-attr", "img-src", "font-src", "connect-src", "media-src", "object-src", "frame-src",
     "child-src", "worker-src", "manifest-src", "prefetch-src", "fenced-frame-src", "base-uri", "sandbox",
     "form-action", "frame-ancestors", "navigate-to", "report-uri", "report-to", "require-trusted-types-for",
-    "trusted-types", "upgrade-insecure-requests", "block-all-mixed-content",
+    "trusted-types", "upgrade-insecure-requests", "block-all-mixed-content", "webrtc", "plugin-types",
 })
 
 

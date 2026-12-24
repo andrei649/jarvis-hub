@@ -274,7 +274,7 @@ Canonical plants (all pass their validators / match their regex):
 | SEC-067 | Node `block` mode halts the step | same with `"mode":"block"` | the step output is `[error:guardrail blocked: anthropic_key, email]` | MAJOR | ✅`tests/test_h10_4_guardrail_node.py` |
 | SEC-068 | Node `warn` mode passes through but flags | same with `"mode":"warn"` | text unchanged, `action: "warn"`, findings listed | MINOR | ✅`tests/test_h10_4_guardrail_node.py` |
 | SEC-069 | Custom patterns (AUD-18) | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='{"qa_marker":"QA-[0-9]{6}"}'`, scan `QA-123456` in `REDACT` | `[REDACTED:qa_marker]` | MINOR | ✅`tests/test_security_scanner.py` |
-| SEC-070 | A malformed custom-pattern config cannot break scanning | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='not json'` | scanning still works; the built-in patterns still fire | MAJOR | ✅`tests/test_security_scanner.py` |
+| SEC-070 | A malformed custom-pattern config is not dropped in silence | boot with `JARVIS_SCANNER_EXTRA_PATTERNS='not json'` | the hub refuses to start (exit 78) and names the variable, not its value; without the variable it starts and the built-in patterns fire | MAJOR | ✅`tests/test_h274_posture_values.py` |
 
 #### SEC-071 — The planted secret must not be persisted anywhere on disk  🤖
 - **Surface:** audit DB, log file, transcripts · **Tier:** n/a · **Auto:** ✅`tests/test_q5_guardrails_live_mode_audit_preview.py` (preview at rest + truncation boundary) + `tests/test_audit_hardening.py` (`findings[].matched_text`)

@@ -31,7 +31,7 @@ VALUES = {entry.name: entry for entry in boot_guards.POSTURE_VALUES}
 UNREADABLE = {
     "JARVIS_WEB_BLOCKED_DOMAINS": ("???", "ok.example,qzx yv", "user@qzxyv.example", ",", "http://"),
     "JARVIS_SCANNER_EXTRA_PATTERNS": ("qzxyv", '["qzxyv"]', '{"qzxyv": "("}', '{"qzxyv": 7}', '{"": "a"}',
-                                      '{"qzxyv": ""}', "{"),
+                                      '{"qzxyv": ""}', "{", "[" * 100_000),
     "JARVIS_LSP_DISABLED": ("pyrihgt", "gopls,qzxyv", "Pyright", ","),
     "JARVIS_CHANNEL_SEND_RATE": ("twenty", "20/min", "-5", "2.5"),
     "JARVIS_CHANNEL_SEND_RATES": ("telegram", "telegram:x", "telegram=20", "telegram:20,voice:-1", ":4", ","),
@@ -56,7 +56,8 @@ READABLE = {
     "JARVIS_BUDGET_MAX_TOKENS": ("0", "100000"),
     "JARVIS_BUDGET_MAX_WALL_SECONDS": ("900", "1.5"),
     "JARVIS_BUDGET_MAX_DEPTH": ("3",),
-    "JARVIS_CSP": ("default-src 'self'; frame-ancestors 'none'", "default-src 'self';"),
+    "JARVIS_CSP": ("default-src 'self'; frame-ancestors 'none'", "default-src 'self';",
+                   "default-src 'self'; webrtc 'block'", "default-src 'self'; plugin-types application/pdf"),
     "JARVIS_FILE_WRITE_ROOTS": (str(repo_root), "~/x"),
     "JARVIS_TERMINAL_LOCAL_ROOTS": (str(repo_root),),
     "TELEGRAM_ALLOWED_CHAT_IDS": ("-100123", "-100123:7,5"),
@@ -88,11 +89,17 @@ NOT_POSTURE = {
     "JARVIS_RESTORE_STAGE_TTL_HOURS": "when a staged restore expires",
     "JARVIS_VAULT_BUILD_SOURCE_DIRS": "which folders a local index build watches",
     "NERVA_VAULT_BUILD_SOURCE_DIRS": "which folders a local index build watches",
+    "NERVA_WORKSPACE_MAX_CONCURRENT_LLM": "how many model calls run at once; junk keeps the default",
+    "NERVA_WORKSPACE_MAX_UPLOAD_MB": "a size; junk keeps the default",
+    "TELEGRAM_PROXY": "named only to be removed from the environment of a command",
 }
 _LIMIT_NAME = re.compile(
     r"ALLOW|BLOCK|DENY|DENIAL|ROOTS|DIRS\b|DOMAIN|HOSTS?\b|HOST_ID|ORIGIN|TRUST|INSECURE|LIMIT|_RATES?\b|BUDGET|GRANT"
     r"|POLICY|TARGETS|PROX|CA_BUNDLE|CSP|MEDIATION|MANAGED|REQUIRE|DISABLED|PATTERNS|EXCLUDE|INCLUDE"
-    r"|OBSERVE|TIER|RESCUE|DAILY|RESERVE|TTL|IDLE|MAX_")
+    r"|OBSERVE|TIER|RESCUE|DAILY|RESERVE|TTL|IDLE|MAX_|OWNER|COOKIE|SSO_HEADER")
+#: A hub variable named in the source: the generated list holds only the aliased ones and those
+#: ``.env.example`` tells the owner to set.
+_NAMED = re.compile(r"""["']((?:JARVIS|NERVA|TELEGRAM|AUTONOMY)_[A-Z0-9_]*[A-Z0-9])["']""")
 
 
 @pytest.fixture
@@ -124,10 +131,14 @@ def test_the_list_is_well_formed():
 
 
 def test_no_limit_or_allowlist_is_left_out():
-    """Measured over the generated list of every variable the hub reads."""
+    """Measured over the generated list of variables and over the names in the source."""
     registry = json.loads((repo_root / "agents" / "core" / "env_registry.json").read_text(encoding="utf-8"))
+    named = set(registry["entries"])
+    for path in [repo_root / "serve.py", *(repo_root / "agents").rglob("*.py")]:
+        if "vendor" not in path.relative_to(repo_root).parts:
+            named.update(_NAMED.findall(path.read_text(encoding="utf-8")))
     names = {env_config.other_spelling(name) or name if name.startswith("NERVA_") else name
-             for name in registry["entries"]} | {"JARVIS_" + suffix for suffix in env_config.HUB_ENV_SUFFIXES}
+             for name in named} | {"JARVIS_" + suffix for suffix in env_config.HUB_ENV_SUFFIXES}
     assert len(names) > 250
     flags = {flag.name for flag in boot_guards.POSTURE_FLAGS}
     from tests.test_h274_posture_flags import NOT_POSTURE as PLAIN_SWITCHES
@@ -240,6 +251,8 @@ def _raises(call, *kinds) -> bool:
 
 def _narrow_probes(tmp_path, folder_policy):
     """name -> (garbage, what must be true with it set)."""
+    import httpx
+
     from agents.core import (
         browser_runtime,
         file_browser,
@@ -249,15 +262,29 @@ def _narrow_probes(tmp_path, folder_policy):
         tls_trust,
     )
     from agents.core.autonomy.smart_approvals import smart_policy
-    from agents.core.channels import media_delivery, pairing
+    from agents.core.channels import media_delivery, outbound, pairing
     from agents.core.cors_policy import normalize_cors_origins
     from agents.core.environments import ssh_transport, targets
     from agents.core.file_tools import FileScope
+    from agents.core.llm import model_roles, vlm
+    from agents.core.llm.providers import get_profile
     from agents.core.mcp.client import stdio_env_baseline
     from agents.core.plugins import web_providers
     from agents.core.routers import media_director
+    from agents.core.telegram_owner import is_telegram_owner_sender
+
+    def elsewhere(provider):               # not taken for this computer, so nothing private goes there
+        return lambda: model_roles.public_local_origin(get_profile(provider).resolve_base_url(os.environ)) == ""
 
     return {
+        "AUTONOMY_OWNER_CHAT_ID": ("qzxyv", lambda: not is_telegram_owner_sender(
+            42, chat_id=42, owner_chat_id=outbound._owner_chat_id(None, configured_owner="42"), allowed_user_ids=None)),
+        "NERVA_WORKSPACE_SSO_HEADER": ("???", _sso_names_nobody),
+        "JARVIS_OLLAMA_URL": ("qzxyv", elsewhere("ollama")),
+        "JARVIS_LM_STUDIO_URL": ("qzxyv", elsewhere("lm-studio")),
+        "EMBED_BASE_URL": ("qzxyv", lambda: _raises(
+            lambda: _embedding_target(tmp_path), httpx.UnsupportedProtocol)),
+        "JARVIS_ROLE_VISION_PROVIDER": ("openruoter", lambda: _raises(vlm.resolve_vlm_config, vlm.VLMNotConfigured)),
         "JARVIS_TRUSTED_PROXY": ("ture", lambda: proxy_trust.resolve_trusted_proxies() == ()),
         "JARVIS_CORS_ORIGINS": ("qzxyv,*", lambda: normalize_cors_origins(
             env_config.env_list("JARVIS_CORS_ORIGINS"), allow_credentials=True)[0] == []),
@@ -290,6 +317,22 @@ def _narrow_probes(tmp_path, folder_policy):
     }
 
 
+def _sso_names_nobody() -> bool:
+    """A request that carries an identity under the usual header: the garbage name finds none."""
+    from starlette.requests import Request
+
+    from agents.core.workspace import config
+
+    request = Request({"type": "http", "headers": [(b"x-forwarded-email", b"a@example.test")]})
+    return config.sso_header() == "???" and request.headers.getlist(config.sso_header()) == []
+
+
+def _embedding_target(tmp_path):
+    from agents.core.ingestion.embedder import Embedder
+
+    return Embedder.from_env(cache_dir=str(tmp_path))._embed_primary("x")
+
+
 def test_garbage_in_an_allowlist_allows_less(clean, tmp_path):
     app = repo_root / "apps" / "jarvis-os"
     clean.syspath_prepend(str(app))
@@ -314,8 +357,14 @@ def test_garbage_in_a_number_or_a_tier_keeps_the_default(clean):
     from agents.core.autonomy import queue
     from agents.core.mcp import host_requests
     from agents.core.mcp.client import TRUST_READ_ONLY, normalize_trust
+    from agents.core.workspace import config as workspace
 
     probes = {
+        "NERVA_WORKSPACE_COOKIE_SECURE": (("ture", "never"), lambda: workspace.cookie_secure_mode() == "auto"),
+        "NERVA_WORKSPACE_SESSION_IDLE_HOURS": (("qzxyv", "-1", "0", "1.5"),
+                                               lambda: workspace.session_idle_seconds() == 12 * 3600),
+        "NERVA_WORKSPACE_SESSION_MAX_DAYS": (("qzxyv", "-1", "0"),
+                                             lambda: workspace.session_max_seconds() == 7 * 86400),
         "JARVIS_RATE_LIMIT": (("qzxyv", "-5", "1.5"),
                               lambda: env_config.env_int("JARVIS_RATE_LIMIT", 120, minimum=0) == 120),
         "JARVIS_ACP_MCP_TRUST": (("ful", "yes"), lambda: (normalize_trust(

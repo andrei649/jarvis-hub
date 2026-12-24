@@ -2954,6 +2954,14 @@ value Nerva cannot read does:
 | **`TELEGRAM_ALLOWED_CHAT_IDS`** | A list that names no chat would let the bot answer in every group | Any group the bot is in | refuses to start |
 | **`TELEGRAM_GROUP_ALLOWED_USER_IDS`** | A list that names nobody would let the bot hear every known sender in a group | Every paired or listed sender | refuses to start |
 | **`JARVIS_TASK_MEDIATION`** | Off runs queued tasks without the signed record that shows tampering | Off | refuses to start |
+| **`NERVA_WORKSPACE_SSO_HEADER`** | With the shared secret, a trusted proxy names the person who signs in through this header | No single sign-on | allows less |
+| **`NERVA_WORKSPACE_COOKIE_SECURE`** | Off lets a browser send the Workspace session over plain http | Auto: on over https | keeps the default |
+| **`NERVA_WORKSPACE_SESSION_IDLE_HOURS`** | A longer time keeps a stolen Workspace session useful for longer | 12 | keeps the default |
+| **`NERVA_WORKSPACE_SESSION_MAX_DAYS`** | A longer time keeps a stolen Workspace session useful for longer | 7 | keeps the default |
+| **`JARVIS_OLLAMA_URL`** | The machine at this address reads what is sent to the model | The llm.ollama_url setting | allows less |
+| **`JARVIS_LM_STUDIO_URL`** | The machine at this address reads what is sent to the model | The llm.lm_studio_url setting | allows less |
+| **`EMBED_BASE_URL`** | The machine at this address reads each memory it indexes | LM Studio on this machine | allows less |
+| **`JARVIS_ROLE_VISION_PROVIDER`** | A cloud provider named here receives the pictures you ask about | The JARVIS_VLM_* settings | allows less |
 | **`JARVIS_TRUSTED_PROXIES`** | A listed peer decides which client address Nerva believes | No proxy | refuses to start |
 | **`JARVIS_ALLOWED_HOSTS`** | A listed name is reachable from any page that resolves it to this machine | Loopback, IP addresses and the bind host | refuses to start |
 | **`JARVIS_CA_BUNDLE`** | Every authority in the file can vouch for any server Nerva talks to | The system's certificates | refuses to start |
@@ -2973,6 +2981,7 @@ value Nerva cannot read does:
 | **`JARVIS_MEDIA_DELIVERY_DIRS`** | Files in each folder can be sent out through a chat channel | The hub's own output folders | allows less |
 | **`JARVIS_OS_VAULT_INCLUDE`** | Each folder is indexed for the /os interface | The whole vault | allows less |
 | **`JARVIS_OS_VAULT_EXCLUDE`** | A folder left out of the list is indexed for the /os interface | Nothing left out | allows less |
+| **`AUTONOMY_OWNER_CHAT_ID`** | Approval cards and reports go to this Telegram chat, whose owner may answer them | The autonomy.owner_chat_id setting | allows less |
 | **`TELEGRAM_ALLOWED_USER_IDS`** | Each id is answered as you, without pairing | Nobody, so pairing decides | allows less |
 | **`JARVIS_PLUGIN_GRANTS`** | Each pair lets an agent use a plugin that writes outside the machine | None | allows less |
 | **`JARVIS_MCP_STDIO_ALLOWED_ENV`** | Each name hands that host variable to every stdio MCP server | None | allows less |
@@ -2991,9 +3000,14 @@ correctly but is not what you meant (`exmaple.com`) blocks `exmaple.com`. The ot
 (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `SSL_CERT_DIR`) are checked at start
 like `JARVIS_CA_BUNDLE`.
 
+Keys and tokens are not in the table, and neither is the choice of a model or a service for each
+other job (`JARVIS_ROLE_*`, `JARVIS_VLM_*`, `JARVIS_WEB_BACKEND`, a provider's own `*_BASE_URL`, `QDRANT_URL`,
+`NEO4J_URL`): what you name there receives the text of that job.
+
 The list is in code as `boot_guards.POSTURE_VALUES`. `tests/test_h274_posture_values.py` gives
 each one's real reader values it cannot read, and fails when this table and the list disagree
-or when a variable whose name says it limits, allows or trusts something is in neither list.
+or when a `JARVIS_`, `NERVA_`, `TELEGRAM_` or `AUTONOMY_` variable in the code whose name says it
+limits, allows or trusts something is in neither list.
 
 ### Switches Nerva does not have
 
