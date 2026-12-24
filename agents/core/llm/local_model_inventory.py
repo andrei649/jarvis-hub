@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -328,15 +329,24 @@ def _controls(
     }
 
 
-def provider_urls(router: Any) -> dict[str, str]:
-    """The two servers *router* talks to, or their usual addresses without one."""
-    return {"lm-studio": _url(router, "lm_studio_url", _DEFAULT_LM_STUDIO_URL),
-            "ollama": _url(router, "ollama_url", _DEFAULT_OLLAMA_URL)}
+def hub_server_urls() -> dict[str, str]:
+    """The addresses of the hub's own two servers: its router's, or the saved ones where no hub
+    runs (the terminal). No caller hands in an address."""
+    source = getattr(get_orch(), "llm_router", None)
+    if source is None:
+        from agents.core import settings_db
+        from agents.core.env_config import env_str
+
+        source = SimpleNamespace(
+            lm_studio_url=env_str("JARVIS_LM_STUDIO_URL") or settings_db.get_value("llm", "lm_studio_url", ""),
+            ollama_url=env_str("JARVIS_OLLAMA_URL") or settings_db.get_value("llm", "ollama_url", ""))
+    return {"lm-studio": _url(source, "lm_studio_url", _DEFAULT_LM_STUDIO_URL),
+            "ollama": _url(source, "ollama_url", _DEFAULT_OLLAMA_URL)}
 
 
-async def raw_provider_facts(router: Any, *, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    """What both servers report, before routing or controls (H634). Read only."""
-    urls = provider_urls(router)
+async def hub_server_facts(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    """What the hub's own two servers report, before routing or controls (H634). Read only."""
+    urls = hub_server_urls()
     return await _raw_provider_snapshot(lm_url=urls["lm-studio"], ollama_url=urls["ollama"],
                                         force_refresh=force_refresh)
 
@@ -354,7 +364,13 @@ async def get_local_model_inventory(
     if controller is None:
         controller = getattr(orch, "lmstudio", None) if orch is not None else None
 
-    raw_by_provider = await raw_provider_facts(router, force_refresh=force_refresh)
+    lm_url = _url(router, "lm_studio_url", _DEFAULT_LM_STUDIO_URL)
+    ollama_url = _url(router, "ollama_url", _DEFAULT_OLLAMA_URL)
+    raw_by_provider = await _raw_provider_snapshot(
+        lm_url=lm_url,
+        ollama_url=ollama_url,
+        force_refresh=force_refresh,
+    )
 
     providers = [
         _provider_projection(name, raw_by_provider[name]) for name in sorted(raw_by_provider)

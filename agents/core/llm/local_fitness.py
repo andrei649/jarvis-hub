@@ -116,22 +116,6 @@ def _saved_num_ctx() -> int:
         return 0
 
 
-def _router(router: Any = None) -> Any:
-    """The hub's router, or a stand-in with the saved addresses (the terminal with no hub)."""
-    if router is not None:
-        return router
-    from agents.core.app_state import get_orch
-
-    router = getattr(get_orch(), "llm_router", None)
-    if router is not None:
-        return router
-    from agents.core import settings_db
-    from agents.core.env_config import env_str
-
-    return SimpleNamespace(**{key: env_str("JARVIS_" + key.upper()) or settings_db.get_value("llm", key, "")
-                              for key in ("lm_studio_url", "ollama_url")})
-
-
 def on_this_computer(origin: str) -> bool:
     from .model_setup import is_loopback_url
 
@@ -191,19 +175,18 @@ async def _ollama_window(url: str, model: str, build: str) -> tuple[int | None, 
     return written, longest
 
 
-async def read_facts(server: str, model: str, *, router: Any = None, num_ctx: int | None = None,
+async def read_facts(server: str, model: str, *, num_ctx: int | None = None,
                      force_refresh: bool = False) -> Facts | None:
     """What *server* reports about *model*, or None when it does not list it (or does not answer)."""
-    from .local_model_inventory import provider_urls, raw_provider_facts
+    from .local_model_inventory import hub_server_facts, hub_server_urls
 
-    router = _router(router)
-    raw = (await raw_provider_facts(router, force_refresh=force_refresh)).get(server) or {}
+    raw = (await hub_server_facts(force_refresh=force_refresh)).get(server) or {}
     listed = raw.get("catalog_ids") or set()
     if server == "ollama":
         model = next((name for name in sorted(listed) if tagged(name) == tagged(model)), model)
     if model not in listed or model in (raw.get("cloud_ids") or ()) or model in (raw.get("embedding_ids") or ()):
         return None
-    url = provider_urls(router)[server]
+    url = hub_server_urls()[server]
     origin = _origin(url)
     details = (raw.get("details") or {}).get(model) or {}
     loaded, longest = _number(details.get("context_tokens")), _number(details.get("max_context_tokens"))
@@ -430,17 +413,16 @@ def _servers(fit: LocalFit) -> tuple[str, ...]:
     return (chosen,) if chosen in SERVERS else SERVERS
 
 
-async def prepare(choices: Iterable[Any], *, router: Any = None) -> None:
+async def prepare(choices: Iterable[Any]) -> None:
     """Ask the servers about each local choice, so that the guard judges what is there now."""
     wanted = [(server, choice.model, choice.fit.num_ctx) for choice in choices
               if getattr(choice, "fit", None) is not None and choice.model for server in _servers(choice.fit)]
     if not wanted:
         return
     await asyncio.to_thread(machine)
-    router = _router(router)
     for place, (server, model, num_ctx) in enumerate(dict.fromkeys(wanted)):
         try:
-            facts = await read_facts(server, model, router=router, num_ctx=num_ctx, force_refresh=place == 0)
+            facts = await read_facts(server, model, num_ctx=num_ctx, force_refresh=place == 0)
         except Exception:  # noqa: BLE001 — unknown: the saved record still speaks
             logger.debug("local model facts are unavailable", exc_info=True)
             facts = None
@@ -470,13 +452,13 @@ def _record_for(server: str, model: str, origin: str) -> dict | None:
 def judge(model: str, fit: LocalFit) -> dict | None:
     """The verdict on a choice, or None when no local server is known to have the model."""
     floor = TASK_FLOOR if fit.task else (fit.floor or floor_tokens())
-    from .local_model_inventory import provider_urls
+    from .local_model_inventory import hub_server_urls
 
     for server in _servers(fit):
         if server == "ollama" and fit.num_ctx and fit.num_ctx < floor:      # LM Studio does not read it
             return {**assess(Facts("ollama", "", model, window=fit.num_ctx, window_source="setting"), None, floor=floor),
                     "server": "ollama"}
-        origin = _origin(fit.origin or provider_urls(_router())[server])
+        origin = _origin(fit.origin or hub_server_urls()[server])
         seen = _facts.get((server, _named(server, model), fit.num_ctx))
         facts = seen[1] if seen and time.monotonic() - seen[0] < _FACTS_SECONDS else None
         if facts is not None and facts.origin != origin:
@@ -494,10 +476,10 @@ def refusal_text(model: str, verdict: dict) -> str:
     return f"{model} is not safe to choose: {verdict['reason']}. {verdict['remedy']}."
 
 
-async def refusal(server: str, model: str, *, router: Any = None) -> dict | None:
+async def refusal(server: str, model: str) -> dict | None:
     """The unsafe verdict on *model* at *server* now, or None when it may be chosen."""
     choice = SimpleNamespace(model=model, fit=LocalFit(server=server))
-    await prepare([choice], router=router)
+    await prepare([choice])
     verdict = judge(model, choice.fit)
     return verdict if verdict and verdict["verdict"] == "unsafe" else None
 
@@ -650,7 +632,7 @@ def _speed(short: _Answer, long: _Answer) -> dict:
             "clock": "server" if own else "nerva", "load_seconds": round(short.load_seconds or 0, 1) or None}
 
 
-async def _measure(facts: Facts, floor: int, say, router: Any = None) -> dict:
+async def _measure(facts: Facts, floor: int, say) -> dict:
     # A quick reply comes first: it loads the model, so the server can say what it takes.
     async with _client(facts.server, facts.url, CONTEXT_LIMIT_SECONDS) as client:
         say("speed")
@@ -665,7 +647,7 @@ async def _measure(facts: Facts, floor: int, say, router: Any = None) -> dict:
                                      "or the model has almost no context, so a dropped part could not be noticed")
         reported = facts.window or memory.pop("window", None)
         if not reported:                    # LM Studio names the window once the model is loaded: now
-            loaded = await read_facts(facts.server, facts.model, router=router, force_refresh=True)
+            loaded = await read_facts(facts.server, facts.model, force_refresh=True)
             reported = loaded.window if loaded else None
         if reported and facts.max_window:
             reported = min(reported, facts.max_window)
@@ -715,21 +697,20 @@ class _Fill:
         self.result, self.tried = failed
 
 
-async def measure(server: str, model: str, *, router: Any = None, say=lambda *_: None) -> dict:
+async def measure(server: str, model: str, *, say=lambda *_: None) -> dict:
     """Measure one model and save the record. One at a time: see :class:`Measurer`."""
     await asyncio.to_thread(machine)
-    router = _router(router)
-    facts = await read_facts(server, model, router=router, force_refresh=True)
+    facts = await read_facts(server, model, force_refresh=True)
     if facts is None:
         raise MeasurementRefused("not_available", f"{SERVER_LABELS[server]} does not list a local model named {model}")
     try:
-        found = await _measure(facts, floor_tokens(), say, router)
+        found = await _measure(facts, floor_tokens(), say)
     except TimeoutError as exc:
         raise MeasurementRefused("out_of_time", f"The first answer took more than {SPEED_LIMIT_SECONDS / 60:.0f} "
                                  "minutes") from exc
     except httpx.HTTPError as exc:
         raise MeasurementRefused("server_unreachable", f"{SERVER_LABELS[server]} stopped answering") from exc
-    after = await read_facts(server, model, router=router, force_refresh=True)
+    after = await read_facts(server, model, force_refresh=True)
     if after is None or _identity(after) != _identity(facts):
         raise MeasurementRefused("changed", "The model or its settings changed during the measurement")
     record = {"server": server, "origin": facts.origin, "model": facts.model, "build": facts.build,
@@ -754,7 +735,7 @@ class Measurer:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def start(self, server: str, model: str, router: Any) -> bool:
+    def start(self, server: str, model: str) -> bool:
         """False when one is running already: two at once would measure each other."""
         if self.running:
             return False
@@ -767,7 +748,7 @@ class Measurer:
 
         async def run() -> None:
             try:
-                await measure(server, model, router=router, say=say)
+                await measure(server, model, say=say)
                 state["status"] = "done"
             except asyncio.CancelledError:
                 state.update(status="cancelled")
@@ -845,17 +826,17 @@ def public(record: dict, verdict: dict) -> dict:
             "memory": record["memory"], "machine": record["machine"], "explanation": explain(record)}
 
 
-async def annotate(catalog: dict, *, router: Any = None) -> dict:
+async def annotate(catalog: dict) -> dict:
     """*catalog* with a ``fitness`` on every local model that can chat."""
-    from .local_model_inventory import provider_urls
+    from .local_model_inventory import hub_server_urls
 
     rows = [row for row in catalog.get("models") or [] if isinstance(row, dict) and row.get("provider") in SERVERS
             and isinstance(row.get("id"), str) and not row.get("cloud") and not row.get("embedding")]
     if not rows:
         return catalog
     await asyncio.to_thread(machine)
-    router, floor, chosen, saved = _router(router), floor_tokens(), _saved_num_ctx(), records()
-    urls = {server: _origin(url) for server, url in provider_urls(router).items()}
+    floor, chosen, saved = floor_tokens(), _saved_num_ctx(), records()
+    urls = {server: _origin(url) for server, url in hub_server_urls().items()}
     for row in rows:
         server, origin = row["provider"], urls[row["provider"]]
         record = saved.get(_key(server, origin, row["id"]))
@@ -865,7 +846,7 @@ async def annotate(catalog: dict, *, router: Any = None) -> dict:
                       window_source="setting" if server == "ollama" and chosen else "loaded" if window else "not_reported",
                       max_window=_number(details.get("max_context_tokens")))
         if record is not None or row.get("configured"):
-            facts = await read_facts(server, row["id"], router=router)     # None: only the record speaks
+            facts = await read_facts(server, row["id"])     # None: only the record speaks
         verdict = assess(facts, record, floor=floor)
         row["fitness"] = public(record, verdict) if record is not None else verdict
     return catalog

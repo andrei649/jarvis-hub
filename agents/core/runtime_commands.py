@@ -94,7 +94,7 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
                 "named with its provider, as in gemini:<model>. Nothing changed.")
         from .llm import local_fitness
 
-        unsafe = await local_fitness.refusal(hosts[0], name, router=router)       # H634
+        unsafe = await local_fitness.refusal(hosts[0], name)       # H634
         if unsafe is not None:
             raise runtime.RuntimeChoiceError(f"{local_fitness.refusal_text(name, unsafe)} Nothing changed.")
         return {"provider": hosts[0], "model": name}

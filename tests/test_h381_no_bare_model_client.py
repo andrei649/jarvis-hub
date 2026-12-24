@@ -222,6 +222,10 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "reads lm_studio_url/ollama_url off the hub router (the one handed in, else the "
         "orchestrator's; default localhost) for catalog/residency GETs; no prompt, image or "
         "credential (a caller passing router= is a finding of its own)",
+    ("agents/core/llm/local_model_inventory.py", "hub_server_facts"):
+        "H634: the same catalog/residency GETs for the hub's own two servers; the addresses come "
+        "from hub_server_urls (the hub's router, else the saved settings), never from a caller; no "
+        "prompt, image or credential (the measurement's prompts go through llm_async_client)",
     ("agents/core/workspace/llm.py", "HubEngine.posture"):
         "hands _server_answers the hub router's active backend: _probe_target admits only an LM "
         "Studio/Ollama backend and reads that backend's own base_url; a liveness GET, no prompt",

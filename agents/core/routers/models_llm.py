@@ -156,10 +156,9 @@ async def models_local_measure(body: LocalModelMeasure):
     """H634: measure one installed local model on this computer: the context that really works,
     the memory it takes and its speed. It sends made-up text to that model only, loads the model
     (which can unload another) and keeps the computer busy for minutes. One at a time."""
-    router_ = getattr(get_orch(), "llm_router", None)
-    if router_ is None:
+    if getattr(get_orch(), "llm_router", None) is None:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    if not local_fitness.MEASURER.start(body.provider, body.model, router_):
+    if not local_fitness.MEASURER.start(body.provider, body.model):
         return nocache_json({"error": "measurement_running", "detail": "Another model is being measured. "
                              "Wait for it or stop it."}, status_code=409)
     return nocache_json({"run": local_fitness.MEASURER.state}, status_code=202)
@@ -392,7 +391,7 @@ async def _switch_local_model_locked(
         return await admin._managed_refusal(exc, "llm")
     # H634: the model in use now is not refused, only a change to an unsafe one.
     if (target_provider, model_id) != (current_provider, previous_model):
-        unsafe = await local_fitness.refusal(target_provider, model_id, router=router_)
+        unsafe = await local_fitness.refusal(target_provider, model_id)
         if unsafe is not None:
             return nocache_json({"error": "local_model_unsafe", "detail": local_fitness.refusal_text(model_id, unsafe),
                                  "reason": unsafe["code"], "remedy": unsafe["remedy"], "model": model_id,
