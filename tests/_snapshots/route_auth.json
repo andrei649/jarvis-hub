@@ -1149,5 +1149,8 @@
   "PUT /api/admin/config/value": "admin",
   "PUT /api/llm/auth-profiles/{provider}/strategy": "admin",
   "PUT /api/sync/org": "admin",
-  "PUT /api/sync/org/skills/{skill_name}": "admin"
+  "PUT /api/sync/org/skills/{skill_name}": "admin",
+  "GET /api/memory/providers": "user",
+  "POST /api/memory/provider/move": "admin",
+  "POST /api/rooms/{room_id}/approval-mode": "admin"
 }
