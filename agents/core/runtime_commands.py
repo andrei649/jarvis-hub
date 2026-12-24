@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from . import agent_overrides
 from . import session_runtime as runtime
 
 logger = logging.getLogger("jarvis.runtime_commands")
@@ -46,7 +47,7 @@ def _session(ctx: Any) -> str:
 
 def _peek(ctx: Any):
     return runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
-                        session=_session(ctx))
+                        thread=getattr(ctx.principal, "thread", None), session=_session(ctx))
 
 
 async def _local_models() -> tuple[list[tuple[str, str]], set[str]]:
@@ -59,10 +60,11 @@ async def _local_models() -> tuple[list[tuple[str, str]], set[str]]:
     return rows, {str(p.get("name")) for p in listing.get("providers") or [] if p.get("online")}
 
 
-async def _choose(ctx: Any, target: str, scope: str) -> dict[str, str]:
-    """The provider and model *target* names, checked against what this hub can use now."""
+async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ") -> dict[str, str]:
+    """The provider and model *target* names, checked against what this hub can use now.
+    *command* is how the caller's own surface is told a name."""
     prefix, separator, rest = target.partition(":")
-    router = getattr(ctx.orch, "llm_router", None)
+    router = getattr(orch, "llm_router", None)
     compatible = str(getattr(router, "_compatible_provider_id", "") or "")
     provider = runtime.PROVIDER_ALIASES.get(prefix.lower()) if separator else None
     if provider is None and separator and compatible and prefix.lower() == compatible:
@@ -79,7 +81,7 @@ async def _choose(ctx: Any, target: str, scope: str) -> dict[str, str]:
         if len(hosts) > 1:
             raise runtime.RuntimeChoiceError(
                 f"{name} is on more than one server. Say which: "
-                + " or ".join(f"/model {host}:{name}" for host in hosts) + ". Nothing changed.")
+                + " or ".join(f"{command}{host}:{name}" for host in hosts) + ". Nothing changed.")
         if not hosts:
             if provider and provider not in online:
                 raise runtime.RuntimeChoiceError(
@@ -97,7 +99,7 @@ async def _choose(ctx: Any, target: str, scope: str) -> dict[str, str]:
             "conversation is the admin setting llm.cloud_fallback; nothing changed.")
     if provider == "gemini" and "/" in name.removeprefix("google/"):
         raise runtime.RuntimeChoiceError("Gemini does not serve that model; nothing changed.")
-    allowed = runtime._setting(ctx.orch, runtime.CLOUD_SETTING, False) is True
+    allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True
     problem = runtime.cloud_problem(router, provider, name, allowed=allowed)
     if problem:
         raise runtime.RuntimeChoiceError(f"Not set: {problem}. Nothing changed.")
@@ -116,7 +118,7 @@ async def model_command(ctx: Any) -> str:
             return _forget_model(ctx, store, target.lower(), scope)
         if store.unreadable:
             raise runtime.RuntimeChoiceError(runtime.UNREADABLE)
-        choice = await _choose(ctx, target, scope)
+        choice = await choose_model(ctx.orch, target, scope)
         store.update(scope, _session(ctx), model=choice)
     except runtime.RuntimeChoiceError as exc:
         return str(exc)
@@ -158,8 +160,9 @@ def _forget_model(ctx: Any, store: runtime.RuntimeChoiceStore, word: str, scope:
     store.update("once", _session(ctx), model=None)
     if scope == "once":
         return "Your next message has no model of its own any more."
-    with _peek(ctx) as frame:
-        now = (f"{frame.label} ({runtime.SOURCES[frame.model_source]})" if frame.model
+    with _peek(ctx):
+        choice = runtime.choice_for(getattr(ctx.orch, "llm_router", None), "jarvis")
+        now = (f"{choice.label} ({runtime.SOURCES[choice.model_source]})" if choice
                else "Nerva's own routing")
     return f"This conversation's model choice is cleared; it follows {now}."
 
@@ -220,7 +223,9 @@ def effective(orch: Any, frame: runtime.TurnRuntime, *, session: object, agent: 
     from .cognition import personality_presets as presets
     from .llm.hybrid_router import LocalBackendUnavailableError
 
-    out: dict[str, Any] = {"agent": agent, "source": frame.model_source, "chosen": frame.label or None,
+    choice = runtime.choice_for(getattr(orch, "llm_router", None), agent)   # H260: the agent's own too
+    out: dict[str, Any] = {"agent": agent, "source": choice.model_source if choice else "policy",
+                           "chosen": choice.label if choice else None,
                            "model": None, "route": None, "leaves_machine": None, "problem": None}
     try:
         _backend, model, route = orch.llm_router.preview_backend(agent, "")
@@ -271,7 +276,7 @@ async def effective_report(ctx: Any) -> str:
         else:
             place = "leaves this machine" if state["leaves_machine"] else "local server"
             lines.append(f"Next message here: {state['model']} — route {state['route']}, {place}; "
-                         f"{runtime.SOURCES[frame.model_source]}")
+                         f"{runtime.SOURCES[state['source']]}")
             if not frame.model:
                 lines.append("A long message, or another agent, may be routed differently.")
             elif frame.local:
@@ -279,6 +284,7 @@ async def effective_report(ctx: Any) -> str:
             else:
                 lines.append("frigga, ultron and howard work on this machine only: a reply one of "
                              "them takes part in is written by a local model.")
+        lines += agent_overrides.summary(orch, frame.channel)   # H260
         if frame.pending:
             lines.append(f"Set for the next message only: {', '.join(sorted(frame.pending))}")
         lines += [_effort_line(frame), _thinking_line(frame),

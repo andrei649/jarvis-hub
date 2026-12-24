@@ -7,6 +7,7 @@ import { MemoryNeighborhood } from './panels/memory-neighborhood';
 import { SavedFacts } from './panels/saved-facts';
 import { SoulEditor } from './soul-edit';
 import { AgentProfileControls, NewAgentDialog, RetiredAgents } from './agent-roster';
+import { AgentConfig } from './agent-config';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { fmt } from './frame/strings';
@@ -149,6 +150,8 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
               onRenamed={(n)=>{ setRenamed(n); onChanged?.(); }}
               onRetired={()=>{ onChanged?.(); onClose(); }}/>
           </div>
+          {/* H260: its own model and on/off switch, and what each surface inherits. */}
+          <div className="dsec"><div className="dl">Settings</div><AgentConfig id={id} onChanged={onChanged}/></div>
           {description && <div className="dsec"><div className="dl">Description</div><div className="dtx">{description}</div></div>}
           <div className="dsec"><div className="dl">Soul{soul!=null?' · SOUL.md':''}
             {soul!=null && !editing && <button className="tool-btn" style={{marginLeft:8}} onClick={()=>setEditing(true)}>Edit persona</button>}</div>

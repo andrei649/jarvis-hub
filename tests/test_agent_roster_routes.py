@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -51,13 +52,16 @@ def env(tmp_path, monkeypatch):
         self._claude_available = False
         self._ollama_available = False
 
+    before = dict(os.environ)
     monkeypatch.setattr(HybridRouter, "detect", detect_without_backend)
     monkeypatch.setenv("JARVIS_LLM_WARMUP", "0")
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("JARVIS_USER_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("JARVIS_SAFE_MODE", raising=False)
     monkeypatch.delenv("JARVIS_ACTION_KERNEL", raising=False)
-    return tmp_path
+    yield tmp_path
+    os.environ.clear()                       # a boot loads the layered .env (a deep model, ...)
+    os.environ.update(before)
 
 
 @pytest.fixture
@@ -206,11 +210,11 @@ def test_a_failed_persona_write_leaves_no_half_made_agent(http, hub, env, monkey
 # ── rename ───────────────────────────────────────────────────────────────────
 
 
-def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env, boot):
-    # The old path: an in-memory display override, gone at the next boot.
-    assert http.put("/api/admin/agents/pepper", json={"updates": {"name": "Pep"}}, headers=HDR).status_code == 200
-    assert _listed(http)["pepper"]["name"] == "Pep"
-    assert boot().agents["pepper"].name == "Pepper"
+def test_rename_persists_and_the_settings_route_points_to_it(http, hub, env, boot):
+    # The settings route (H260) takes no name: a name changed there used to be gone at the next boot.
+    refused = http.put("/api/admin/agents/pepper", json={"updates": {"name": "Pep"}}, headers=HDR)
+    assert refused.status_code == 422 and "rename" in refused.json()["detail"]
+    assert _listed(http)["pepper"]["name"] == "Pepper"
 
     got = http.post("/api/admin/agents/pepper/rename", json={"name": "Penny"}, headers=HDR)
     assert got.status_code == 200, got.text
@@ -218,7 +222,7 @@ def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env, bo
     assert body["changed"] is True and body["previous"] == "Pepper" and body["revision"] == 1
     assert hub.agents["pepper"].name == "Penny"
     assert "Respond as Penny." in hub.agents["pepper"].build_prompt("hi", {})
-    assert _listed(http)["pepper"]["name"] == "Penny"                # the stale override no longer hides it
+    assert _listed(http)["pepper"]["name"] == "Penny"
     assert hub.audit.actions() == ["agent_rename"]
     assert boot().agents["pepper"].name == "Penny"                 # persisted
 

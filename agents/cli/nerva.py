@@ -957,7 +957,8 @@ def build_parser() -> argparse.ArgumentParser:
     memory_approval.add_argument("--json", action="store_true")
 
     agents = verbs.add_parser(
-        "agents", help="the owner's roster: create, rename, retire and restore agents (admin, H202)")
+        "agents", help="the owner's roster: create, rename, retire and restore agents, and set one's "
+                       "model or turn it off (admin, H202, H260)")
     agent_verbs = agents.add_subparsers(dest="action", metavar="action")
     agents_list = agent_verbs.add_parser(
         "list", help="every agent, active and retired, and what the owner changed (the default)")
@@ -984,6 +985,21 @@ def build_parser() -> argparse.ArgumentParser:
     agents_restore = agent_verbs.add_parser("restore", help="bring a retired agent back as it was")
     agents_restore.add_argument("agent_id")
     agents_restore.add_argument("--json", action="store_true")
+    agents_config = agent_verbs.add_parser(
+        "config", help="what an agent runs with on every surface and who set it; with a flag, change it (H260)")
+    agents_config.add_argument("agent_id")
+    agents_config.add_argument("--surface", default="",
+                               help="change this surface only (web, telegram, job, ...); default: every surface")
+    agents_config.add_argument("--model", default=None, metavar="PROVIDER:MODEL",
+                               help="the model this agent answers with, or 'inherit' to take its own away")
+    agents_switch = agents_config.add_mutually_exclusive_group()
+    agents_switch.add_argument("--enable", action="store_const", const=True, dest="enabled", default=None,
+                               help="turn the agent on")
+    agents_switch.add_argument("--disable", action="store_const", const=False, dest="enabled",
+                               help="turn the agent off: messages and jobs that name it are refused")
+    agents_switch.add_argument("--inherit-enabled", action="store_true",
+                               help="take the switch away, so the wider value applies again")
+    agents_config.add_argument("--json", action="store_true")
 
 
     # H046 — Hermes's `hermes journey` (aliases `learning`, `memory-graph`): the learning
@@ -6531,6 +6547,53 @@ def _agent_line(agent: Mapping[str, Any]) -> str:
     return f"{agent.get('id')}  {agent.get('name')}" + (f"  ({', '.join(tags)})" if tags else "")
 
 
+def _agent_config(ns: argparse.Namespace, ctx: Context) -> int:
+    """H260 — ``nerva agents config``: one agent's settings on every surface, and a change to
+    its model or switch (``GET``/``PUT /api/admin/agents/{id}[/config]``)."""
+    path = f"/api/admin/agents/{quote(ns.agent_id.strip().lower(), safe='')}"
+    updates: dict[str, Any] = {}
+    if ns.model is not None:
+        updates["model"] = None if ns.model.strip().lower() == "inherit" else ns.model
+    if ns.enabled is not None or ns.inherit_enabled:
+        updates["enabled"] = ns.enabled
+    if ns.surface and not updates:
+        ctx.err.write("--surface says where a change applies: add --model, --enable, --disable or "
+                      "--inherit-enabled\n")
+        return EXIT_USAGE
+    client = ctx.client()
+    if updates:
+        reply = client.request("PUT", path, {"updates": updates, "channel": ns.surface})
+        view = reply.get("settings") if isinstance(reply, dict) else None
+    else:
+        view = client.get(path + "/config")
+    if not isinstance(view, dict) or not isinstance(view.get("surfaces"), list):
+        ctx.err.write("unexpected reply from the hub: no settings in it\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(view)
+        return EXIT_OK
+    words = view.get("sources") or {}
+
+    def who(row: Mapping, field: str) -> str:
+        inherited = row.get(f"{field}_inherited") and row.get(f"{field}_source") not in ("default", "policy")
+        return _plain(words.get(row.get(f"{field}_source"), "unknown"), 60) + (", inherited" if inherited else "")
+
+    if updates:
+        ctx.say("saved: " + ", ".join(updates) + f" for {ns.surface or 'every surface'}")
+    if view.get("problem"):
+        ctx.say(f"note: {_plain(view['problem'], 300)}")
+    if view.get("approved_models"):
+        ctx.say("approved models: " + ", ".join(_plain(name) for name in view["approved_models"]))
+    for row in view["surfaces"]:
+        line = f"  {_plain(row.get('surface'), 32):<12} {'on ' if row.get('enabled') else 'off'} ({who(row, 'enabled')})"
+        if row.get("takes_model"):
+            line += f"  model {_plain(row.get('chosen') or row.get('model') or 'none', 160)} ({who(row, 'model')})"
+        ctx.say(line)
+        if row.get("problem"):
+            ctx.say(f"      {_plain(row['problem'], 400)}")
+    return EXIT_OK
+
+
 def cmd_agents(ns: argparse.Namespace, ctx: Context) -> int:
     """H202 — the owner's roster over the hub's admin routes (the Agents roster and the
     Dossier in the HUD call the same ones; ``agents/core/agent_roster.py``).
@@ -6540,8 +6603,11 @@ def cmd_agents(ns: argparse.Namespace, ctx: Context) -> int:
     once and at every boot, no plugins or heartbeat granted. ``rename`` changes the display
     name for good; the id stays. ``retire`` shows what stops and what is kept, asks for the
     agent's id typed back unless ``--yes``, and posts the id as the hub's confirmation;
-    nothing is deleted, and ``restore`` brings the agent back as it was.
+    nothing is deleted, and ``restore`` brings the agent back as it was. ``config`` shows or
+    changes the agent's own model and switch (:func:`_agent_config`).
     """
+    if ns.action == "config":
+        return _agent_config(ns, ctx)
     client = ctx.client()
     action = ns.action or "list"
     as_json = bool(getattr(ns, "json", False))

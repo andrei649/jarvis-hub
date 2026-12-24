@@ -1286,7 +1286,7 @@ def _personality_here(ctx: CommandContext, session, *, once: bool = True) -> tup
     from .cognition import personality_presets as pp
 
     with session_runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
-                              session=session, once=once):
+                              thread=ctx.principal.thread, session=session, once=once):
         return pp.in_force(session)
 
 

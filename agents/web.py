@@ -1388,19 +1388,19 @@ def _sys_info() -> dict:
     return base
 
 
-_AGENT_SETTINGS = {}  # mutable per-agent overrides: { id: { field: value } }
+_AGENT_SETTINGS = {}  # this process's own additions, over the saved settings; nothing here writes it
 
 
 def _get_agent_settings() -> dict:
-    """Accessor for the mutable per-agent override store (CLN-3 unblock).
+    """Each loaded agent's settings as the web chat has them: ``{id: {field: value}}``.
 
-    `_AGENT_SETTINGS` is read here by `_enrich_agents` (the agents surface) AND
-    mutated by the admin router's `PUT /api/admin/agents/{id}`, so it is a
-    multi-domain global and stays in web.py. The extracted admin router reaches
-    it at request time via `sys.modules.get("agents.web")._get_agent_settings()`
-    so the single shared dict is read/mutated, not a per-module copy.
-    """
-    return _AGENT_SETTINGS
+    H260: what the owner saves (``PUT /api/admin/agents/{id}``) is the setting
+    ``llm.agent_overrides``, so it survives a restart. The agents, skills and chat routes
+    read it here at request time."""
+    from agents.core import agent_overrides
+
+    saved = agent_overrides.display(orch, "web")
+    return {aid: {**saved.get(aid, {}), **_AGENT_SETTINGS.get(aid, {})} for aid in {*saved, *_AGENT_SETTINGS}}
 
 
 _AGENT_META = {
@@ -1450,13 +1450,14 @@ def _enrich_agents() -> list[dict]:
     if not orch:
         return []
     result = []
+    settings = _get_agent_settings()
     for aid, agent in orch.agents.items():
         soul_meta = _soul_meta_for(agent)
         meta = _AGENT_META.get(aid) or {
             "tier": soul_meta["tier"] or "FND",
             "role": soul_meta["role"],
         }
-        overrides = _AGENT_SETTINGS.get(aid, {})
+        overrides = settings.get(aid, {})
         status = overrides.get("status") or "ready" if agent.has_heartbeat else "idle"
         cfg = agent.config or {}
         result.append({
@@ -1959,7 +1960,7 @@ async def _guard_chat_request(req: ChatRequest, request: Request):
         return state
     if (req.history_reference is not None or req.board_references or req.workshop_source) and origin.tainted:
         raise HTTPException(status_code=409, detail="history_destination_untrusted")
-    if (_AGENT_SETTINGS.get(req.agent, {}).get("enabled") is False
+    if (_get_agent_settings().get(req.agent, {}).get("enabled") is False
             or (req.agent != "jarvis" and req.agent not in orch.agents)):
         raise HTTPException(status_code=409, detail="chat_agent_unavailable")
     return "current"
@@ -3228,9 +3229,8 @@ async def admin_page():
 # llm/test, and /api/admin/stats (admin charts) — live in the admin router
 # (CLN-3). EXCEPTIONS that stay out of it: `/api/admin/mcp*` (still inline below)
 # and `/api/admin/widgets*` (the secrets router). The admin-only helpers `_svs`
-# and `_SECRET_HINTS` moved into that router; `_AGENT_SETTINGS` stays here (it's
-# also read by `_enrich_agents`) and the router mutates it via
-# `web._get_agent_settings()`.
+# and `_SECRET_HINTS` moved into that router. The per-agent settings it writes are the
+# setting `llm.agent_overrides` (H260), read here by `_get_agent_settings()`.
 
 
 # ── Local model management (browse / switch) — H12.9 ─────────────
@@ -3460,12 +3460,13 @@ def _mcp_agent_request_guard(
 
 def _build_mcp_server():
     """Build a JarvisMCPServer over the live orchestrator's agents."""
+    from agents.core import agent_overrides
     from agents.core.mcp.server import JarvisMCPServer
     from agents.core.mcp.write_quota import shared_quota
 
     agents = {
         aid: f"{a.config.get('name', aid)} — {a.config.get('tier', '')} tier agent"
-        for aid, a in orch.agents.items()
+        for aid, a in orch.agents.items() if agent_overrides.is_on(orch, aid, "mcp")   # H260
     }
 
     async def _runner(agent_id: str, text: str) -> str:

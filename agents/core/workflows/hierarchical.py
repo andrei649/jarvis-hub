@@ -49,6 +49,10 @@ class HierarchicalManager:
         self.max_retries = max(0, min(MAX_RETRIES_CAP, int(max_retries)))
 
     async def _run(self, agent: str, prompt: str) -> str:
+        from ..agent_overrides import refusal_here
+
+        if off := refusal_here(self._orch, agent, "workflow"):   # H260
+            return f"[error:{off}]"
         try:
             with local_hold.run_step():
                 reply = await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)

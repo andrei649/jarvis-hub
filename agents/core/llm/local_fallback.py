@@ -693,14 +693,15 @@ def model_order(agent, backend, model, *, prompt=None, full_prompt=None, dispatc
     With *merge* the generation joins the answers of other agents; *local_work* says that a
     local model wrote one of them.
     """
-    from ..session_runtime import chosen_model  # H076: a chosen model is not swapped
+    from ..session_runtime import choice_for  # H076, H260: a chosen model is not swapped
 
     if (not getattr(agent, "id", None) or agent.id == "howard" or not getattr(agent, "llm_router", None)
             or physical_request_guard_active()):
         return None
     rows = local_fallbacks()
     if (not rows or current_selection() is not None or job_reasoning_active()
-            or selected_reasoning(None) is not None or chosen_model()):
+            or selected_reasoning(None) is not None
+            or choice_for(agent.llm_router, agent.id) is not None):
         return None
     try:
         primary = _primary_target(agent, backend, model)

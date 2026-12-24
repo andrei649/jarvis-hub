@@ -924,8 +924,9 @@ class HybridRouter(LLMRouter):
 
         A choice that cannot answer raises; the policy route never stands in for it. Every
         check the callers make after this one applies to a chosen route as to any other."""
-        from agents.core import session_runtime
+        from agents.core import agent_overrides, session_runtime
 
+        agent_overrides.check_on(self, agent_id, session_runtime.surface())   # H260
         chosen = session_runtime.route_for(self, agent_id)
         if chosen is None:
             backend, model, route = self._select_backend_inner(agent_id, prompt)
@@ -934,7 +935,7 @@ class HybridRouter(LLMRouter):
                 backend, model, route = compatible, self._compatible_model, "cloud-compatible"
         else:
             backend, model, route = chosen
-        session_runtime.check_hold(route)
+        session_runtime.check_hold(self, route)
         return backend, model, route
 
     def _enforce_cloud_only_route(self, agent_id, backend, route):
@@ -1174,6 +1175,12 @@ class HybridRouter(LLMRouter):
         if mode != self._cloud_fallback_mode:
             logger.info("Cloud fallback mode → %s", mode)
         self._cloud_fallback_mode = mode
+
+    def set_agent_overrides(self, table, *, cloud_allowed: bool = False) -> None:
+        """H260: the owner's per-agent models and switches (``llm.agent_overrides``), and
+        whether a chosen model may be a cloud one; pushed at every settings load."""
+        self.agent_overrides = table
+        self.agent_cloud_allowed = cloud_allowed is True
 
     @staticmethod
     def _resolve_threshold(value, default: int) -> int:

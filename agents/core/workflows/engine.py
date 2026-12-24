@@ -471,6 +471,10 @@ class WorkflowEngine:
         prompt = _render(step.prompt_template, ctx)
         if not step.agent_id or step.agent_id == "_passthrough":
             return prompt
+        from ..agent_overrides import refusal_here
+
+        if off := refusal_here(self._orch, step.agent_id, "workflow"):   # H260: the step fails, and says why
+            return f"[error:{off}]"
         try:
             # H061: the wait for one of the hub's places is not the step's own time.
             async with place(self._orch, prompt, surface="workflow") as admitted:

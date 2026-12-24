@@ -2933,6 +2933,7 @@ def make_subagent_runner(orch):
         from .job_toolsets import toolset_scope
         from .kanban.runtime import delegate_scope
         from .orchestrator import child_turn_scope
+        from .session_runtime import surface_scope
 
         # H400 — the child's turn is narrowed to its allowlist for as long as it runs:
         # the offer and every ToolRPC call honour the scope, it intersects with a job's
@@ -2947,7 +2948,8 @@ def make_subagent_runner(orch):
                     raise SubAgentProviderError(
                         "selection refused: a model or provider pin requires the governed model router")
                 try:
-                    router.select_backend(picked, task)
+                    with surface_scope("subagent"):   # H260: the agent's switch for sub-agents
+                        router.select_backend(picked, task)
                 except Exception as exc:
                     raise SubAgentProviderError(f"selection refused: {exc}") from exc
             detailed = getattr(orch, "process_detailed", None)

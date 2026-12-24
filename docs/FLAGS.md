@@ -2451,8 +2451,9 @@ Settings, edited in Admin → Settings (`PUT /api/admin/settings/{category}`). `
 
 ### `llm.chat_cloud_models` (default off)
 
-**Turning it on lets messages leave this machine.** `/model` and `llm.channel_overrides` may then
-name a cloud model, and the messages of that conversation or channel go to that provider. Off, a
+**Turning it on lets messages leave this machine.** `/model`, `llm.channel_overrides` and
+`llm.agent_overrides` may then name a cloud model, and the messages of that conversation, channel
+or agent go to that provider. Off, a
 cloud choice is refused, also one made while it was on. It does not change `llm.cloud_fallback`
 and does not get past `JARVIS_STRICT_LOCAL`, `llm.cloud_fallback=never`, the model allowlists or
 the agents that only work locally. Safe mode forces it off.
@@ -2469,12 +2470,48 @@ the agents that only work locally. Safe mode forces it off.
 }
 ```
 
-A key is a channel (`web`, `telegram`, …) or one chat of it; the chat's fields come before its
-channel's, field by field. `model` and `provider` go together. The instructions and the example
+A key is a channel (`web`, `telegram`, …), one chat of it, or one forum topic of a Telegram chat
+(`telegram:42:7`). The topic's fields come before its chat's and the chat's before its channel's,
+field by field. `model` and `provider` go together. `streaming` (`true` or `false`) says whether a
+reply there is written in place as it is produced; without it `channels.streaming_replies` decides. The instructions and the example
 messages are added to each prompt of that channel and are never stored in a conversation. They
 add to the agent's identity and rules and do not replace them. Text that reads as a prompt
 injection is refused when you save. A value the hub cannot read holds every conversation to
 local models until it is fixed.
+
+### `llm.agent_overrides` (default `{}`) — H260
+
+```json
+{
+  "friday": {"provider": "ollama", "model": "qwen3:8b",
+             "channels": {"telegram": {"enabled": false}, "job": {"provider": "ollama", "model": "qwen3:4b"}}}
+}
+```
+
+One agent's own model and on/off switch, for every surface or for one under `channels`: `web`,
+`telegram`, `voice`, `room`, `webhook`, `workflow`, `mcp`, `openai_api`, `job`, `subagent`,
+`internal` (board tasks), `arena`, `heartbeat`, or another channel name. A pull request review that a
+webhook starts needs the agent on for `webhook` and `subagent`, and runs on its `subagent` model. Set it in Agents → an agent → Settings, or with
+`nerva agents config friday --surface telegram --disable`. Both show every surface with its value,
+who set it and what it inherits. The change is used by the next turn and survives a restart.
+
+- `agents.yaml` stays the baseline. A model that is not on the agent's `approved_models` is refused
+  when you save it, and `approved_models` and `llm_policy` cannot be set here. If the approved list
+  changes later, the agent's turns are refused until the model is changed.
+- `frigga`, `ultron` and any agent whose `llm_policy` is `local` take no cloud model, `athena` takes
+  no local one, and `howard` keeps his own. For the others a cloud model needs
+  `llm.chat_cloud_models`, as above.
+- Model order, narrowest first: next message, conversation, chat or topic, this agent on this
+  surface, channel, this agent, hub-wide, Nerva's own routing. A scheduled job's own model wins
+  over all of them. No other model answers in place of one that is down.
+- An agent that is off takes no message, handoff or heartbeat. A message, job, workflow step or
+  webhook that names it is refused, not given to another agent. A message that would have reached
+  it by topic goes to the other agents or to `jarvis`; if only `frigga`, `ultron`, `howard` or
+  another local agent would have taken it, that turn is held to local models. `jarvis` cannot be
+  turned off.
+- A value the hub cannot read turns off every agent but `jarvis` and holds turns to local models
+  until it is fixed. `nerva config unset llm.agent_overrides` clears it.
+- `role` and `tier` (`CNS`, `BIZ`, `SEC`, `FND`) change only how the agent is listed.
 
 ### `memory.message_timestamps` (default off)
 

@@ -14,8 +14,8 @@ Covers the agent-facing reads:
   each change crossing the Action Kernel (`admin.agent_roster`), versioned in the roster and audited.
 
 State that stays in web.py (read here via `sys.modules`): `_enrich_agents()` and the
-`_AGENT_SETTINGS` global it reads are multi-domain (the dashboard/status routers and the
-admin per-agent write also use them), so they remain web.py-owned. Everything else is the
+`_get_agent_settings()` it reads are multi-domain (the dashboard and status routers use them
+too), so they remain web.py-owned. Everything else is the
 orchestrator (via `get_orch()`) or leaf imports. The agent-id regex moved with the domain
 (only the soul + history routes use it).
 """
@@ -65,13 +65,12 @@ _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
 def _enrich_agents():
-    # Multi-domain helper + the _AGENT_SETTINGS global it reads stay in web.py; resolve
-    # at request time so the single shared override dict is the one read/mutated.
+    # Multi-domain helper, kept in web.py; resolved at request time.
     return sys.modules.get("agents.web")._enrich_agents()
 
 
 def _agent_settings():
-    return sys.modules.get("agents.web")._AGENT_SETTINGS
+    return sys.modules.get("agents.web")._get_agent_settings()
 
 
 @router.get("/api/agents", dependencies=[Depends(user_guard)])
@@ -148,6 +147,7 @@ async def agent_opinions(body: AgentOpinionsBody, request: Request, response: Re
 
     from agents.core.agent_opinions import acquire_comparison, release_comparison, run_opinions
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+    from agents.core.session_runtime import surface_scope
 
     web = sys.modules.get("agents.web")
     labels = {
@@ -163,8 +163,9 @@ async def agent_opinions(body: AgentOpinionsBody, request: Request, response: Re
         try:
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="comparison_disconnected")
-            work = asyncio.create_task(run_opinions(orch.llm_router, body.question, body.agents,
-                                                     allow_cloud=body.allow_cloud, labels=labels))
+            with surface_scope("web"):   # H260: the same switch and model as the web chat's
+                work = asyncio.create_task(run_opinions(orch.llm_router, body.question, body.agents,
+                                                         allow_cloud=body.allow_cloud, labels=labels))
 
             async def watch_disconnect():
                 while not await request.is_disconnected():
@@ -374,19 +375,12 @@ async def agent_create(body: AgentCreateBody, req: Request):
 @router.post("/api/admin/agents/{agent_id}/rename", dependencies=[Depends(admin_guard)])
 async def agent_rename(agent_id: str, body: AgentRenameBody, req: Request):
     """H202 — rename an agent for good (its id, the key of its persona and history,
-    stays): saved in the roster, applied to the running agent, versioned and audited. The
-    in-memory display override of ``PUT /api/admin/agents/{id}`` no longer hides it. 409 a
-    name another agent has."""
+    stays): saved in the roster, applied to the running agent, versioned and audited.
+    409 a name another agent has."""
     from agents.core import agent_roster
 
-    reply = await _roster_change(req, "rename", agent_id,
-                                 lambda orch: agent_roster.rename(orch, agent_id, body.name))
-    web = sys.modules.get("agents.web")
-    if reply.status_code == 200 and web is not None:
-        overrides = web._get_agent_settings().get(agent_id.strip().lower())
-        if isinstance(overrides, dict):
-            overrides.pop("name", None)
-    return reply
+    return await _roster_change(req, "rename", agent_id,
+                                lambda orch: agent_roster.rename(orch, agent_id, body.name))
 
 
 @router.post("/api/admin/agents/{agent_id}/retire", dependencies=[Depends(admin_guard)])

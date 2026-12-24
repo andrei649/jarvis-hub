@@ -2696,6 +2696,7 @@ class JobRunner:
         from ..job_toolsets import toolset_scope
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
+        from ..session_runtime import surface_scope
         from .jobs_guard import job_turn_scope, loaded_source_taint
 
         policy = self._job_tool_policy(job.options)
@@ -2707,7 +2708,8 @@ class JobRunner:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SelectionError("job pins require the governed model router")
-                router.select_backend(agent, prompt)
+                with surface_scope("job"):   # H260: the agent's switch for jobs, not the general one
+                    router.select_backend(agent, prompt)
             call_args = {"agent": agent, "channel": "job"}
             if callable(detailed):
                 from ..turn_stops import turn_stops_scope

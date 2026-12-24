@@ -632,6 +632,21 @@ def test_the_emergency_stop_and_a_missing_agent_start_no_review(hub, monkeypatch
     assert hub.turns == []
 
 
+def test_an_agent_that_is_off_for_webhooks_reviews_nothing_and_the_hook_says_so(hub):
+    """H260 — and the same delivery is reviewed once the agent is on again."""
+    hook = hub.hook()
+    setting = {"updates": {"enabled": False}, "channel": "webhook"}
+    assert hub.client.put("/api/admin/agents/friday", json=setting, headers=ADMIN).status_code == 200
+    try:
+        assert hub.deliver(hook, delivery="guid-off").status_code == 503
+        assert hub.turns == [] and hub.github.requests == [] and hub.cards(hook) == []
+        assert "friday is turned off for webhooks" in json.dumps(hub.listed(hook))
+    finally:
+        setting["updates"]["enabled"] = None
+        assert hub.client.put("/api/admin/agents/friday", json=setting, headers=ADMIN).status_code == 200
+    assert hub.deliver(hook, delivery="guid-off").status_code == 200 and len(hub.cards(hook)) == 1
+
+
 # ── setting it up ────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize(("body", "why"), [

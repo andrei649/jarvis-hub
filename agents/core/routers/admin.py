@@ -21,9 +21,8 @@ State handling (established CLN-3 unblock policy):
 * `_svs` (the SOUL version store accessor) and `_SECRET_HINTS` were used only by
   this domain in web.py (grep-confirmed), so they move here verbatim — `_svs`
   now resolves the orchestrator through `get_orch()`.
-* `_AGENT_SETTINGS` is a *multi-domain* mutable global (also read by the agents
-  surface's `_enrich_agents`), so it STAYS in web.py; `admin_agents_put` reaches
-  it at request time via `sys.modules.get("agents.web")._get_agent_settings()`.
+* One agent's own model and switch are the setting `llm.agent_overrides` (H260,
+  `core.agent_overrides`); `admin_agents_put` writes it like any other setting.
 * `apm_summary`, `get_metrics`/`_circuit_breakers` are leaf
   imports (cost/resilience modules), unchanged from web.py.
 """
@@ -36,14 +35,13 @@ import os
 import secrets
 import sqlite3
 import statistics
-import sys
 import time
 from collections import defaultdict
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
 from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
@@ -74,13 +72,6 @@ router = APIRouter(tags=["admin"])
 # in env_provenance: the settings plane uses it too (H255: which variables a setting
 # may name).
 _SECRET_HINTS = SECRET_HINTS
-
-
-def _web():
-    # Always present at request time (the app is running). Not an import edge.
-    # `_AGENT_SETTINGS` is a multi-domain mutable global kept in web.py; reach its
-    # accessor here so the single shared dict is read/mutated on each call.
-    return sys.modules.get("agents.web")
 
 
 @router.get("/api/admin/settings", dependencies=[Depends(admin_guard)])
@@ -1747,18 +1738,101 @@ async def admin_prompt_preview(agent_id: str, req: Request):
 
 
 class AgentUpdateRequest(BaseModel):
-    updates: dict[str, str | bool | int]
+    """``updates``: ``model`` (``"<provider>:<model>"``), ``enabled``, ``role``, ``tier``; null
+    takes the agent's own value away, so the wider one is inherited again. ``channel``: one
+    surface only (``telegram``, ``job``, …); "" is every surface."""
+    model_config = ConfigDict(extra="forbid")
+
+    updates: dict[str, StrictBool | StrictStr | None] = Field(min_length=1, max_length=8)
+    channel: str = Field("", max_length=32)
 
 
-@router.put("/api/admin/agents/{agent_id}", dependencies=[Depends(admin_guard)])
-async def admin_agents_put(agent_id: str, req: AgentUpdateRequest):
+_AGENT_FIELDS = ("model", "enabled", "role", "tier")
+_NOT_HERE = {"name": "A name is changed with Rename (POST /api/admin/agents/{id}/rename), which keeps it.",
+             "status": "The hub reports an agent's status; it is not a setting. Use enabled to turn one off.",
+             "approved_models": "The approved models are in agents.yaml; a setting cannot widen them."}
+
+
+def _agent_change_refused(exc: Exception) -> JSONResponse:
+    code = getattr(exc, "code", "model_unavailable")
+    return nocache_json({"error": code, "detail": str(exc), **getattr(exc, "detail", {})},
+                        status_code=409 if code in ("protected", "settings_damaged") else 422)
+
+
+async def _agent_changes(orch, agent_id: str, updates: dict) -> dict:
+    """*updates* as the store takes them; raises for one that cannot be used."""
+    from agents.core import agent_overrides as overrides
+    from agents.core.runtime_commands import choose_model
+    from agents.core.session_runtime import PROVIDER_ALIASES
+
+    for name in updates:
+        if name not in _AGENT_FIELDS:
+            raise overrides.AgentOverrideError(
+                _NOT_HERE.get(name, f"{safe_reflect(name)} is not a setting of an agent: "
+                                    f"{', '.join(_AGENT_FIELDS)}."), "unknown_field")
+    changes = dict(updates)
+    target = changes.get("model")
+    if target is None:
+        return changes
+    if not isinstance(target, str) or not target.strip():
+        raise overrides.AgentOverrideError("model is \"<provider>:<model>\", or null to inherit")
+    target = target.strip()
+    prefix, _, rest = target.partition(":")
+    provider = PROVIDER_ALIASES.get(prefix.lower())
+    # What the agent may never have is said first: it does not depend on what runs now.
+    if provider and (exc := overrides.refusal(agent_id, {"model": {"provider": provider, "model": rest}})):
+        raise exc
+    choice = await choose_model(orch, target, "agent", command="")
+    if exc := overrides.refusal(agent_id, {"model": choice}):
+        raise exc
+    return {**changes, "model": choice}
+
+
+@router.get("/api/admin/agents/{agent_id}/config", dependencies=[Depends(admin_guard)])
+async def admin_agent_config(agent_id: str):
+    """H260 — what this agent runs with on every surface: whether it is on and its model, who
+    set each value, and whether the surface has its own or inherits it."""
+    from agents.core import agent_overrides
+
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     if agent_id not in orch.agents:
         return JSONResponse({"error": f"agent {safe_reflect(agent_id)} not found"}, status_code=404)
-    _web()._get_agent_settings()[agent_id] = req.updates
-    return {"saved": True, "agent": agent_id, "applied": list(req.updates.keys())}
+    return nocache_json(agent_overrides.view(orch, agent_id))
+
+
+@router.put("/api/admin/agents/{agent_id}", dependencies=[Depends(admin_guard)])
+async def admin_agents_put(agent_id: str, req: AgentUpdateRequest, request: Request):
+    """H260 — save this agent's own model or on/off switch (every surface, or one), and the
+    role and tier it is listed with. All of *updates* is saved or none of it, it survives a
+    restart, and the next turn uses it. A model outside the agent's approved ones is a 422
+    ``model_not_approved``; one this hub cannot use now is a 422 ``model_unavailable``."""
+    from agents.core import agent_overrides
+    from agents.core.routers.agents_api import _roster_kernel_denial
+    from agents.core.session_runtime import RuntimeChoiceError
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if agent_id not in orch.agents:
+        return JSONResponse({"error": f"agent {safe_reflect(agent_id)} not found"}, status_code=404)
+    denied = _roster_kernel_denial(orch, "override", agent_id, request)
+    if denied is not None:
+        return JSONResponse({"error": "kernel_denied", "detail": f"kernel denied: {denied}"}, status_code=403)
+    try:
+        changes = await _agent_changes(orch, agent_id, req.updates)
+        await _drain_settings_write(agent_overrides.save, agent_id, req.channel, changes)
+    except (agent_overrides.AgentOverrideError, RuntimeChoiceError) as exc:
+        return _agent_change_refused(exc)
+    except Exception as exc:
+        if _is_managed_refusal(exc):
+            return await _managed_refusal(exc, agent_overrides.CATEGORY)
+        return _selection_write_refusal(exc)
+    await _audit_row(f"{agent_id} on {req.channel or 'every surface'}: {', '.join(changes)}",
+                     "agent_settings", agent_overrides.CATEGORY)
+    return nocache_json({"saved": True, "agent": agent_id, "channel": req.channel, "applied": list(changes),
+                         "settings": agent_overrides.view(orch, agent_id)})
 
 
 @router.post("/api/admin/llm/test", dependencies=[Depends(admin_guard)])

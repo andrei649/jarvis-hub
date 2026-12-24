@@ -91,6 +91,7 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
             bind_turn_principal,
             reset_turn_principal,
         )
+        from agents.core.session_runtime import surface_scope
 
         # Every binding is context-local. ExitStack reverses all tokens even when
         # a provider fails or the coroutine is cancelled during the model call.
@@ -124,7 +125,8 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
                     router = getattr(orch, "llm_router", None)
                     if not callable(getattr(router, "select_backend", None)):
                         raise WorkerTurnRefused("task model pins require the governed model router")
-                    router.select_backend(agent_id, prompt)
+                    with surface_scope("internal"):   # H260: the agent's switch for board tasks
+                        router.select_backend(agent_id, prompt)
                     if selection.lifetime.resolved is None:
                         raise WorkerTurnRefused(
                             "task model pins were not resolved by the governed router"

@@ -86,6 +86,7 @@ from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
 from . import session_runtime  # H076: the model, effort and voice chosen for a turn
 from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
+from . import agent_overrides  # H260: each agent's own model and on/off switch
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
 from .skills.loader import SkillLoader
@@ -2299,6 +2300,9 @@ class Orchestrator:
                 router.set_local_max(flat.get("llm.hybrid_local_max"))
                 router.set_daily_cost_cap(flat.get("llm.daily_cost_cap_usd"))
                 router.set_flash_max(flat.get("llm.hybrid_flash_max"))
+            if router is not None and hasattr(router, "set_agent_overrides"):   # H260
+                router.set_agent_overrides(flat.get(agent_overrides.SETTING),
+                                           cloud_allowed=flat.get(session_runtime.CLOUD_SETTING) is True)
             # SEC-065: re-push the guardrails knobs onto the live engine — the
             # mode was frozen at load_agents() time, so the posture screen could
             # say BLOCK while scans ran WARN. bind() copies the mode per
@@ -3462,9 +3466,11 @@ class Orchestrator:
 
     def _begin_channel_draft(self, channel: str, source, kwargs: dict):
         """A streaming draft for this turn, or None when the channel cannot edit, the
-        owner turned streaming off, or the router would not deliver to this source."""
+        owner turned streaming off (everywhere or here, H260), or the router would not deliver to this source."""
         try:
-            if self.get_setting("channels.streaming_replies", True) is not True:
+            chat, topic = (None if kwargs.get(name) is None else str(kwargs[name])
+                           for name in ("chat_id", "message_thread_id"))
+            if not session_runtime.streams_replies(self, channel=channel, chat=chat, thread=topic):
                 return None
             adapter = self.channels.get(channel)
         except Exception:
@@ -3806,13 +3812,17 @@ class Orchestrator:
             logger.warning(f"process(): no agent available for completion (agent={agent})")
             return "", "no agent available"
         awake = power.hold_for_turn(self)        # H182: a one-shot completion is a turn too
+        off = agent_overrides.refusal_here(self, agent_id, channel)   # H260: never another agent instead
+        if off:
+            power.release_for_turn(awake)
+            return off, off
         # H586: the completion reads this session's history too, so an image reading in it
         # taints this call's action origin; scoped here, it never leaks to the caller.
         origin_token = bind_action_origin(current_action_origin())
         inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
-            with Orchestrator._own_bill(self, prompt, channel):
+            with session_runtime.surface_scope(channel), Orchestrator._own_bill(self, prompt, channel):
                 responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
         except CompactionClockRefused:
@@ -4157,7 +4167,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope() as choices:
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope(channel) as choices:
                 reply = await self._handle_input(text, channel, agent_override, session_id)
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
@@ -4330,6 +4340,10 @@ class Orchestrator:
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
         intent = await classify(text, self.agents)
+        if agent_override not in self.agents:   # H260: the agents that are off here take nothing
+            intent, off = agent_overrides.narrow(self, intent, channel)
+            if off:
+                return await self._refuse_turn(off)
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
         t_classify = int((time.perf_counter() - t_c0) * 1000)
@@ -4538,7 +4552,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope() as choices:
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope(channel) as choices:
                 reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
@@ -4738,6 +4752,15 @@ class Orchestrator:
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
         intent = await classify(text, self.agents)
+        if agent_override not in self.agents:   # H260: see _handle_input
+            intent, off = agent_overrides.narrow(self, intent, channel)
+            if off:
+                refused = await self._refuse_turn(off)
+                if on_token:
+                    emitted = on_token(refused)
+                    if inspect.isawaitable(emitted):
+                        await emitted
+                return refused
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
         if reply_language:
@@ -5233,7 +5256,12 @@ class Orchestrator:
                 end = resp.index("]", start) if "]" in resp[start:] else len(resp)
                 target = resp[start:end].strip()
                 if target in self.agents:
-                    return target
+                    if agent_overrides.is_on(self, target, session_runtime.surface()):
+                        return target
+                    from .turn_notices import record_turn_notice   # H260
+
+                    record_turn_notice(f"agent_off_{target}", f"{target} is turned off here, so it did not take "
+                                                              "the part that was handed to it.")
         return None
 
     def _detect_skill_learning(self, responses: dict, synthesized: str, intent) -> Optional[str]:
@@ -6006,17 +6034,24 @@ class Orchestrator:
         from .llm.hybrid_router import RuntimeChoiceRefused
 
         principal = current_principal()
+        off = agent_overrides.refusal_here(self, agent, channel) if agent in self.agents else None   # H260
+        if off:
+            return await self._refuse_turn(off)
         try:
-            session_runtime.begin(self, channel=channel, chat=principal.chat,
+            session_runtime.begin(self, channel=channel, chat=principal.chat, thread=principal.thread,
                                   session=self.session_id or "default",
                                   owner=principal.admin is True,
                                   private=principal.scope == "dm", agent=agent)
         except RuntimeChoiceRefused as exc:
-            record_runtime_stop("generation_refused")
-            record_turn_completion("refused")
-            await self.memory.add_turn(self.session_id, "assistant", exc.public_reply, agent_id="commands")
-            return exc.public_reply
+            return await self._refuse_turn(exc.public_reply)
         return None
+
+    async def _refuse_turn(self, reply: str) -> str:
+        """End a turn no model was asked for with the hub's own words."""
+        record_runtime_stop("generation_refused")
+        record_turn_completion("refused")
+        await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="commands")
+        return reply
 
     def _personality_overlay_block(self) -> str:
         """H592 — this conversation's ``/personality`` preset, or ``""``. Never fails a turn."""
@@ -8185,6 +8220,9 @@ class Orchestrator:
         # selects a quieter profile via JARVIS_SYSTEM_PROFILE.
         from .system_profiles import active_posture
         if not active_posture().get("background_autonomy", True):
+            return None
+        if not agent_overrides.is_on(self, agent_id, "heartbeat"):   # H260
+            logger.debug("heartbeat skipped: %s is turned off", agent_id)
             return None
         agent = self.agents.get(agent_id)
         if agent and agent.has_heartbeat:

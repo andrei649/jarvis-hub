@@ -198,21 +198,41 @@ def _plain(name: str, width: int = 128) -> str:
 
 
 def explain_agent(agent_id: str, field: str) -> dict[str, Any] | None:
-    """An agent's field as the registry (agents.yaml under the owner's roster) declares it."""
+    """An agent's field as the registry (agents.yaml under the owner's roster) declares it, and
+    H260's own model and switch over it (``llm.agent_overrides``)."""
+    from agents.core import agent_overrides, settings_db
     from agents.core.config import JarvisConfig
 
-    if field not in AGENT_FIELDS:
+    if field not in (*AGENT_FIELDS, "enabled"):
         return None
     config = JarvisConfig()
     agent = config.agents.get(agent_id)
     if agent is None:
         return None
-    value = getattr(agent, field, None)
-    return {"name": f"agents.{agent_id}.{field}", "kind": "agent", "value": value,
-            "supplied_by": "agents.yaml", "layers": [{"plane": "agents.yaml", "source": str(config.path),
-                                                       "value": value}],
-            "note": "a per-agent override set through PUT /api/admin/agents/{id} lives in the running "
-                    "hub's memory only and is not part of this view"}
+    value = True if field == "enabled" else getattr(agent, field, None)
+    layers = [{"plane": "agents.yaml", "source": str(config.path), "value": value}]
+    answer = {"name": f"agents.{agent_id}.{field}", "kind": "agent", "value": value,
+              "supplied_by": "agents.yaml", "layers": layers}
+    if field not in ("enabled", "model"):
+        return answer
+    try:
+        entry = agent_overrides.parse(settings_db.get_value(agent_overrides.CATEGORY, agent_overrides.KEY, {})
+                                      ).get(agent_id, {})
+    except agent_overrides.AgentOverrideError as exc:
+        return {**answer, "note": f"{agent_overrides.SETTING} is not valid ({exc}): only jarvis answers, on "
+                                  "local models, until it is corrected"}
+
+    def own(place: dict) -> Any:
+        found = place.get(field)
+        return f"{found['provider']}:{found['model']}" if field == "model" and found else found
+
+    if (saved := own(entry)) is not None:
+        layers.append({"plane": "settings", "source": agent_overrides.SETTING, "value": saved})
+        answer.update(value=saved, supplied_by="settings")
+    here = {name: own(place) for name, place in entry.get("channels", {}).items() if own(place) is not None}
+    if here:
+        answer["note"] = "set for one surface: " + ", ".join(f"{name}: {value}" for name, value in here.items())
+    return answer
 
 
 def explain(name: str, environ: Mapping[str, str] | None = None) -> dict[str, Any] | None:

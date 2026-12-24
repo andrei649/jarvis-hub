@@ -171,9 +171,15 @@ def _orch():
     return orch
 
 
-def _agents(orch) -> list[str]:
+def _agents(orch, key: ApiKey) -> list[str]:
+    """The agents *key* may name: one turned off where its turns run is not served (H260)."""
+    from agents.core import agent_overrides
+    from agents.core.openai_api.turn import speaker_for
+
     agents = getattr(orch, "agents", None)
-    return sorted(str(name) for name in agents) if isinstance(agents, dict) else []
+    surface = speaker_for(key).channel
+    return (sorted(str(name) for name in agents if agent_overrides.is_on(orch, str(name), surface))
+            if isinstance(agents, dict) else [])
 
 
 def _check_size(request: Request, text: str) -> None:
@@ -255,11 +261,11 @@ class _SlotStreamingResponse(StreamingResponse):
 @router.get("/v1/models")
 async def openai_models(request: Request):
     try:
-        await _admit(request)
+        key = await _admit(request)
         orch = _orch()
     except ApiError as exc:
         return _error(exc)
-    return JSONResponse(protocol.models_list(_agents(orch)), headers=_NO_STORE)
+    return JSONResponse(protocol.models_list(_agents(orch, key)), headers=_NO_STORE)
 
 
 # ── /v1/chat/completions ─────────────────────────────────────────────────────
@@ -303,7 +309,7 @@ async def openai_chat_completions(request: Request):
         raw, body = await _read_json(request)
         orch = _orch()
         stream = protocol.stream_flag(body)
-        model, agent = protocol.resolve_model(body.get("model"), _agents(orch))
+        model, agent = protocol.resolve_model(body.get("model"), _agents(orch, key))
         convo = protocol.chat_conversation(body)
         session_id = _chat_session(request, key, body, convo)
         store = get_store()
@@ -485,7 +491,7 @@ async def openai_create_response(request: Request):
         _raw, body = await _read_json(request)
         orch = _orch()
         stream = protocol.stream_flag(body)
-        model, agent = protocol.resolve_model(body.get("model"), _agents(orch))
+        model, agent = protocol.resolve_model(body.get("model"), _agents(orch, key))
         convo = protocol.responses_conversation(body)
         store = get_store()
         response_id = protocol.new_id("resp_")

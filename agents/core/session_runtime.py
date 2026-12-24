@@ -2,18 +2,21 @@
 
 Hermes lets a chat pick its model, reasoning effort and personality for one message or for
 the whole conversation, and a gateway channel carry its own model and system prompt. This
-module is Nerva's version of that. It holds three things:
+module is Nerva's version of that. It holds:
 
 - :class:`RuntimeChoiceStore` — what ``/model``, ``/reasoning`` and ``/personality --once``
   recorded: for one conversation, for its next message only, or for the whole hub.
 - ``llm.channel_overrides`` — an owner setting: per channel (or per chat, ``telegram:42``)
   a model, a reasoning effort, a personality, instructions and example messages.
+- ``llm.agent_overrides`` (H260, :mod:`agent_overrides`) — one agent's own model and on/off
+  switch, for every surface or for one; :func:`choice_for` weighs it for each agent.
 - :class:`TurnRuntime` — what is in force for one turn. ``Orchestrator`` resolves it once,
   after commands and before the first model call, and binds it for the turn; the router and
   the prompt builder read it from there, so every agent of the turn sees the same answer.
 
-Precedence, narrowest first: the next-message choice, the conversation's own, the channel's
-(a chat's entry over its channel's), the hub-wide one, then Nerva's own routing.
+Precedence, narrowest first: the next-message choice, the conversation's own, the chat's (a
+forum topic's entry over its chat's), the agent's own on this surface, the channel's, the
+agent's own, the hub-wide one, then Nerva's own routing.
 
 **What a choice cannot do.** It selects among routes the hub already permits:
 
@@ -37,6 +40,7 @@ Precedence, narrowest first: the next-message choice, the conversation's own, th
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import re
 import threading
@@ -65,7 +69,9 @@ STAMPS_SETTING = "memory.message_timestamps"
 
 #: The narrowest source first; the text says it to the owner.
 SOURCES = {"once": "for this message only", "session": "set for this conversation",
-           "channel": "set for this channel", "global": "the hub-wide choice",
+           "chat": "set for this chat", "agent_channel": "set for this agent here",
+           "channel": "set for this channel", "agent": "set for this agent",
+           "global": "the hub-wide choice",
            "policy": "Nerva's own routing"}
 
 #: Turns the hub runs for itself. A conversation's choice is not theirs; one started inside
@@ -83,7 +89,7 @@ MAX_THINKING_CHARS = 2_000
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}")
 _PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _CHAT_RE = re.compile(r"[A-Za-z0-9_.@+:-]{1,128}")
-_FIELDS = frozenset({"provider", "model", "reasoning", "personality", "system_prompt", "prefill"})
+_FIELDS = frozenset({"provider", "model", "reasoning", "personality", "system_prompt", "prefill", "streaming"})
 
 UNREADABLE = ("The saved model choices could not be read, so conversations stay on local models. "
               "Send /model reset to set the damaged file aside and start a new one.")
@@ -426,6 +432,10 @@ def _channel_entry(name: str, raw: object) -> dict[str, Any]:
             prefill.append((row["role"], _owner_text(row["content"], f"{name}: prefill",
                                                      MAX_PREFILL_CHARS)))
         entry["prefill"] = tuple(prefill)
+    if "streaming" in raw:
+        if type(raw["streaming"]) is not bool:
+            raise RuntimeChoiceError(f"{name}: streaming is true or false")
+        entry["streaming"] = raw["streaming"]
     return entry
 
 
@@ -446,6 +456,27 @@ def parse_channel_overrides(value: object) -> dict[str, dict[str, Any]]:
             raise RuntimeChoiceError(f"{str(name)[:80]!r} is not a channel name or channel:chat")
         table[str(name)] = _channel_entry(str(name), raw)
     return table
+
+
+def _chat_entry(table: dict[str, dict[str, Any]], channel: str, chat: str | None,
+                thread: str | None) -> dict[str, Any]:
+    """What is set for this chat, with its forum topic's own fields over it."""
+    here = dict(table.get(f"{channel}:{chat}", {})) if chat else {}
+    if chat and thread:
+        here.update(table.get(f"{channel}:{chat}:{thread}", {}))
+    return here
+
+
+def streams_replies(orch: Any, *, channel: str, chat: str | None = None, thread: str | None = None) -> bool:
+    """Whether a reply here is written in place as it is produced: the ``streaming`` field of
+    the topic, the chat or the channel, else the hub-wide ``channels.streaming_replies``."""
+    everywhere = _setting(orch, "channels.streaming_replies", True) is True
+    try:
+        table = parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
+    except RuntimeChoiceError:
+        return everywhere
+    here = {**table.get(channel, {}), **_chat_entry(table, channel, chat, thread)}
+    return here.get("streaming", everywhere)
 
 
 def configuration_problem(value: object) -> str | None:
@@ -480,6 +511,8 @@ class TurnRuntime:
     channel_personality: str | None = None
     channel: str = ""
     session: str = ""
+    #: The agent whose own setting chose the model (H260), or "".
+    agent: str = ""
     instructions: str = ""
     prefill: tuple[tuple[str, str], ...] = ()
     stamps: bool = False
@@ -513,6 +546,45 @@ def current() -> TurnRuntime | None:
     return frame
 
 
+#: Where the work is asked for (a channel name, ``job``, ``subagent``, …), or "": an agent's
+#: own settings (H260) can differ by surface. Work a turn starts keeps the turn's.
+_surface: ContextVar[str] = ContextVar("session_runtime_surface", default="")
+
+
+def surface() -> str:
+    return _surface.get()
+
+
+@contextlib.contextmanager
+def surface_scope(name: str) -> Iterator[None]:
+    token = _surface.set(str(name or ""))
+    try:
+        yield
+    finally:
+        _surface.reset(token)
+
+
+def choice_for(router: Any, agent_id: str) -> TurnRuntime | None:
+    """The frame whose model *agent_id* is to use now, or None for Nerva's own routing: the
+    turn's choice, or the agent's own setting where that is narrower (H260). A scheduled
+    job's model wins over both."""
+    from . import agent_overrides
+    from .llm import job_selection
+
+    if job_selection.pinned():
+        return None
+    frame = current()
+    turn = frame if frame is not None and frame.model else None
+    if turn is not None and turn.model_source in ("once", "session", "chat"):
+        return turn
+    own, source = agent_overrides.model_of(router, agent_id, surface())
+    if own is None or (source == "agent" and turn is not None and turn.model_source == "channel"):
+        return turn
+    allowed = frame.cloud_allowed if frame is not None else getattr(router, "agent_cloud_allowed", False) is True
+    return dataclasses.replace(frame or TurnRuntime(channel=surface()), cloud_allowed=allowed, agent=agent_id,
+                               provider=own["provider"], model=own["model"], model_source=source)
+
+
 def chosen_model() -> str:
     """The model this turn was set to use, or ""."""
     frame = current()
@@ -527,8 +599,9 @@ def _setting(orch: Any, key: str, default: Any) -> Any:
 
 
 def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
-            once: dict[str, Any] | None = None) -> TurnRuntime:
-    """What a turn of *session* on *channel* runs with. *once* is its one-turn choice."""
+            once: dict[str, Any] | None = None, thread: str | None = None) -> TurnRuntime:
+    """What a turn of *session* on *channel* runs with. *once* is its one-turn choice; a forum
+    topic (*thread*) inherits from its chat what it does not set, and a chat from its channel."""
     store = default_store()
     own, hub_wide, once = store.get("session", session), store.get("global"), dict(once or {})
     frame = TurnRuntime(channel=channel, session=str(session or ""),
@@ -539,14 +612,18 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
     if store.unreadable:
         frame.hold = UNREADABLE
     entry: dict[str, Any] = {}
+    chat_model: dict[str, Any] = {}
     try:
         table = parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
-        entry = {**table.get(channel, {}), **(table.get(f"{channel}:{chat}", {}) if chat else {})}
+        here = _chat_entry(table, channel, chat, thread)
+        entry = {**table.get(channel, {}), **here}
+        chat_model = {"model": here["model"]} if "model" in here else {}
     except RuntimeChoiceError as exc:
         # The settings screen refuses such a value; only a store edited by hand holds one.
         logger.error("%s is not valid: %s", CHANNEL_SETTING, exc)
         frame.hold = frame.hold or CHANNELS_INVALID
-    for source, layer in (("once", once), ("session", own), ("channel", entry), ("global", hub_wide)):
+    for source, layer in (("once", once), ("session", own), ("chat", chat_model), ("channel", entry),
+                          ("global", hub_wide)):
         if layer.get("model") and not frame.model:
             frame.provider, frame.model = layer["model"]["provider"], layer["model"]["model"]
             frame.model_source = source
@@ -566,14 +643,15 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
 
 @contextlib.contextmanager
 def peek(orch: Any, *, channel: str, session: object, chat: str | None = None,
-         once: bool = True) -> Iterator[TurnRuntime]:
+         once: bool = True, thread: str | None = None) -> Iterator[TurnRuntime]:
     """Bind what the next message here would run with, without using up a one-turn choice.
     Without *once*: what the messages after that one would."""
-    frame = resolve(orch, channel=channel, chat=chat, session=session,
+    frame = resolve(orch, channel=channel, chat=chat, session=session, thread=thread,
                     once=default_store().get("once", session) if once else None)
     token = _frame.set(frame)
     try:
-        yield frame
+        with surface_scope(channel):
+            yield frame
     finally:
         frame.open = False
         _frame.reset(token)
@@ -607,14 +685,15 @@ _turn: ContextVar[_Turn | None] = ContextVar("session_runtime_scope", default=No
 
 
 @contextlib.contextmanager
-def turn_scope() -> Iterator[_Turn]:
-    """One turn. Its next-message choice is used up only by an answer: a turn that was
+def turn_scope(channel: str = "") -> Iterator[_Turn]:
+    """One turn on *channel*. Its next-message choice is used up only by an answer: a turn that was
     refused, failed, timed out or was stopped leaves the choice for the message sent again,
     which would otherwise go wherever the routing policy sends it."""
     turn, outer = _Turn(), _frame.get()
     token = _turn.set(turn)
     try:
-        yield turn
+        with surface_scope(channel or surface()):
+            yield turn
     finally:
         _turn.reset(token)
         frame = turn.frame
@@ -667,7 +746,7 @@ def note_no_answer() -> None:
 
 
 def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: bool,
-          private: bool = True, agent: str | None = None) -> None:
+          private: bool = True, agent: str | None = None, thread: str | None = None) -> None:
     """Resolve and bind this turn's choices, just before its first model call.
 
     Raises ``RuntimeChoiceRefused`` when the chosen route cannot answer, before anything of
@@ -682,18 +761,19 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
         return
     if owner and not _hub_started.get():
         turn.claim = default_store().claim_once(session)
-    frame = resolve(orch, channel=channel, chat=chat, session=session,
+    frame = resolve(orch, channel=channel, chat=chat, session=session, thread=thread,
                     once=turn.claim.row if turn.claim else None)
     frame.show_thinking = frame.show_thinking and owner and private
     turn.frame = frame
     _frame.set(frame)
     router = getattr(orch, "llm_router", None)
-    if not frame.model:
-        return
     if not isinstance(router, HybridRouter):
-        refuse(frame, "this hub's model router cannot take a chosen model")
-    if frame.local or agent not in LOCAL_ONLY_AGENTS:
-        chosen_route(router, frame)
+        if frame.model:
+            refuse(frame, "this hub's model router cannot take a chosen model")
+        return
+    choice = choice_for(router, agent or "jarvis")
+    if choice is not None and (choice.local or agent not in LOCAL_ONLY_AGENTS):
+        chosen_route(router, choice)
 
 
 def _show_thinking(frame: TurnRuntime) -> None:
@@ -722,7 +802,11 @@ def refuse(frame: TurnRuntime, why: str):
 
 
 def _way_back(frame: TurnRuntime) -> str:
-    if frame.model_source == "channel":
+    if frame.model_source in ("agent", "agent_channel"):
+        where = f" --surface {frame.channel}" if frame.model_source == "agent_channel" else ""
+        return (f"Change it in Agents → {frame.agent} → Settings, or with "
+                f"`nerva agents config {frame.agent}{where} --model inherit`.")
+    if frame.model_source in ("channel", "chat"):
         return f"Change it in Admin → Settings → {CHANNEL_SETTING}."
     if frame.model_source == "global":
         return "Send /model default --global to clear it."
@@ -785,8 +869,8 @@ def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     from .llm.hybrid_router import CLOUD_ONLY_AGENTS, POLICY_LOCAL
     from .turn_notices import record_turn_notice
 
-    frame = current()
-    if frame is None or not frame.model:
+    frame = choice_for(router, agent_id)
+    if frame is None:
         return None
     if agent_id == "howard":
         if frame.label != f"ollama:{router.get_howard_model()}":
@@ -801,7 +885,7 @@ def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
                                                      f"{frame.label} was not used for its part.")
         return None
     route = chosen_route(router, frame)
-    if router._models_strict() and not router.is_model_approved(agent_id, route[1]):
+    if (router._models_strict() or frame.agent) and not router.is_model_approved(agent_id, route[1]):
         refuse(frame, f"{agent_id} is not approved to use that model")
     return route
 
@@ -809,8 +893,8 @@ def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
 def local_route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     """:func:`route_for` where the text must stay on this machine (a reply frigga, ultron or
     howard took part in): the chosen route when it is a local one, else None."""
-    frame = current()
-    if frame is None or not frame.model:
+    frame = choice_for(router, agent_id)
+    if frame is None:
         return None
     if frame.local:
         return route_for(router, agent_id)
@@ -821,11 +905,26 @@ def local_route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     return None
 
 
-def check_hold(route: str) -> None:
-    """While the choices cannot be read, only local routes are used."""
+def hold_local(why: str) -> None:
+    """The rest of this turn uses local routes only, or is refused with *why*."""
+    frame = _frame.get()
+    if frame is not None and not frame.hold:
+        frame.hold = why
+
+
+def check_hold(router: Any, route: str) -> None:
+    """While the choices cannot be read, or the turn is held (:func:`hold_local`), only local
+    routes are used."""
+    from . import agent_overrides
+    from .llm import job_selection
+
+    if route.startswith(("local", "ollama")):
+        return
     frame = current()
-    if frame is not None and frame.hold and not route.startswith(("local", "ollama")):
+    if frame is not None and frame.hold:
         refuse(frame, frame.hold)
+    if not job_selection.pinned() and agent_overrides.table_of(router) is None:
+        refuse(TurnRuntime(), agent_overrides.INVALID)
 
 
 # ── what the prompt and the history show ─────────────────────────────────────

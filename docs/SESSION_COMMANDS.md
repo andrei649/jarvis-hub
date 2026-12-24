@@ -373,9 +373,12 @@ configuration: in managed mode they cannot be changed here.
 ```
 
 Choices are kept in `<data home>/runtime_choices.json` and survive a restart. When several
-apply, the narrowest wins: your next message, then the conversation, then the channel
-(`llm.channel_overrides`), then the hub, then Nerva's own routing. `/model` and `/personality`
-alone say which of these is in force.
+apply, the narrowest wins: your next message, then the conversation, then the chat or forum
+topic, then the channel (both `llm.channel_overrides`), then the hub, then Nerva's own routing. An
+agent can have a model of its own (Agents → an agent → Settings): set for one channel it comes
+before the channel's, and set for every channel it comes before the hub's. `/model` and
+`/personality` alone say which of these is in force, and `/model` lists the agents that have their
+own model or are off in this channel.
 
 A `--once` choice is used up when a model answers your next message. If that message is refused,
 fails, times out or is stopped, ends at one of the tool loop's limits, or waits for your approval

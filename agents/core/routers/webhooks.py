@@ -905,6 +905,13 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # TASK-3: wrap external webhook payload text with taint provenance at ingress.
     tainted_text = TaintedStr(text, source=f"webhook:{hook_id}")
 
+    if hook["target_type"] == "agent" and (channel == DELIVER_REVIEW or not store.delivers_only(live)):
+        from agents.core import agent_overrides
+
+        if not agent_overrides.is_on(orch, hook["target"], "webhook"):   # H260: no other agent runs it
+            _record(store, hook_id, channel, False, f"{hook['target']} is turned off for webhooks: no turn ran")
+            return nocache_json({"error": "agent unavailable"}, status_code=503)
+
     if channel == DELIVER_REVIEW:
         return await _run_review(orch, store, live, hook_id, json.loads(raw), event)
 

@@ -359,6 +359,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # H076 — the model, effort, personality, instructions and example messages of a channel or
     # one chat ("telegram:42"). A cloud model here needs llm.chat_cloud_models as well.
     dict(category="llm",     key="channel_overrides", value={},                     label='Model, reasoning, personality and instructions per channel: JSON {"telegram": {"provider": "ollama", "model": "...", "system_prompt": "..."}}', kind="json"),
+    # H260 — one agent's own model and on/off switch, everywhere or on one surface; it lies
+    # over agents.yaml and cannot widen the agent's approved models.
+    dict(category="llm",     key="agent_overrides", value={},                       label='Model and on/off switch of one agent: JSON {"friday": {"provider": "ollama", "model": "...", "channels": {"telegram": {"enabled": false}}}} (Agents → an agent → Settings)', kind="json"),
     dict(category="llm",     key="chat_cloud_models", value=False,                  label="Let /model and channel choices pick a cloud model (messages then leave this machine)", kind="toggle"),
     dict(category="llm",     key="model_pull_max_gb", value=20,                    label="Local model pull size cap (GB) — a governed Ollama pull whose layers exceed it is refused", kind="number"),
     # agents — per-agent model-call ceilings (Hermes absorption 5c). The flat ceiling
@@ -1863,6 +1866,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "channel_overrides"):
             from .session_runtime import configuration_problem as _channel_choice_problem
             err = _channel_choice_problem(value)
+        if err is None and (cat, key) == ("llm", "agent_overrides"):
+            from .agent_overrides import configuration_problem as _agent_override_problem
+            err = _agent_override_problem(value)
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:
