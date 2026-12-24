@@ -78,6 +78,7 @@ from urllib.parse import urlsplit
 
 from agents.core.host_policy import LOOPBACK_NAMES, normalize_host
 from agents.core.paths import data_path
+from agents.core.security.auth_audit import submit_auth_event
 
 SESSION_COOKIE = "nerva_session"
 HOST_SESSION_COOKIE = "__Host-nerva_session"
@@ -185,7 +186,7 @@ class BrowserSessionStore:
         A malformed token never reaches the database. A live row is cached for
         :data:`CACHE_SECONDS`; :meth:`revoke` / :meth:`revoke_all` drop the cache, so a
         sign-out takes effect at once. With *touch* (a user-initiated request) the idle
-        clock is refreshed, at most once a minute."""
+        clock is refreshed, at most once a minute; ``touched`` says whether it was."""
         if not token or not _TOKEN_RE.match(token):
             return None
         stamp = now if now is not None else time.time()
@@ -207,7 +208,8 @@ class BrowserSessionStore:
             if row is None or row["revoked_at"] is not None or row["expires_at"] <= stamp \
                     or row["last_seen_at"] + IDLE_SECONDS <= stamp:
                 return None
-            if touch and stamp - row["last_seen_at"] >= TOUCH_INTERVAL_SECONDS:
+            touched = touch and stamp - row["last_seen_at"] >= TOUCH_INTERVAL_SECONDS
+            if touched:
                 self._conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?",
                                    (stamp, id_hash))
                 self._conn.commit()
@@ -215,6 +217,7 @@ class BrowserSessionStore:
                 self._cache[id_hash] = (row, stamp)
         session = dict(row)
         session["idle_expires_at"] = row["last_seen_at"] + IDLE_SECONDS
+        session["touched"] = touched
         return session
 
     def revoke(self, id_hash: str, now: float | None = None) -> bool:
@@ -524,13 +527,22 @@ def _method(request) -> str:
     return str(scope.get("method", "GET")).upper() if isinstance(scope, dict) else "GET"
 
 
-#: session_state() outcomes.
+#: session_state() outcomes. UNPROVEN and ENDED (and INSECURE, which the guard adds) refuse
+#: the request exactly as NONE does; they exist so the audit can say why (H512).
 NONE, OK, CSRF_FAILED = "none", "ok", "csrf_failed"
+UNPROVEN, ENDED, INSECURE = "unproven", "ended", "insecure"
+#: The audit reason of a cookie that did not count.
+AUDIT_REASONS = {UNPROVEN: "origin", ENDED: "session_invalid", INSECURE: "https_required",
+                 CSRF_FAILED: "csrf"}
 
 
-def session_state(request, credential_valid, *,
-                  touch: bool | None = None) -> tuple[str, dict[str, Any] | None]:
-    """Classify the request's owner cookie: ``(NONE|OK|CSRF_FAILED, session)``.
+def session_state(request, credential_valid, *, touch: bool | None = None,
+                  audit_client: str = "") -> tuple[str, dict[str, Any] | None]:
+    """Classify the request's owner cookie: ``(outcome, session or None)``.
+
+    ``NONE``: no well-formed cookie. ``UNPROVEN``: one without positive same-origin
+    evidence. ``ENDED``: one with no live session behind it (expired, signed out, its
+    credential rotated, or never issued here).
 
     *credential_valid* is ``fn(cred_hash) -> bool``: whether the admin credential the
     session was opened with is still valid (``agents.web`` supplies it). A session
@@ -540,10 +552,13 @@ def session_state(request, credential_valid, *,
     Not cached per request: a WebSocket handler re-runs its guard on the same request
     object to notice a sign-out mid-stream (the store's short cache is dropped on
     sign-out). *touch* defaults to "this is a write": only user-initiated requests
-    refresh the idle clock, never a poll or a WebSocket loop."""
+    refresh the idle clock, never a poll or a WebSocket loop. A refresh is written to
+    the audit under *audit_client* (the socket peer when not given)."""
     result: tuple[str, dict[str, Any] | None] = (NONE, None)
     token = cookie_token(request)
-    if token and positive_same_origin(request):
+    if token and not positive_same_origin(request):
+        result = (UNPROVEN, None)
+    elif token:
         store = get_session_store()
         if touch is None:
             touch = _method(request) in MUTATING_METHODS
@@ -551,7 +566,13 @@ def session_state(request, credential_valid, *,
         if session is not None and not credential_valid(session["cred_hash"]):
             store.revoke(session["id_hash"])
             session = None
-        if session is not None:
+        if session is None:
+            result = (ENDED, None)
+        else:
+            if session["touched"]:
+                client = getattr(request, "client", None)
+                submit_auth_event("auth_success", tier="admin", reason="session_refresh",
+                                  client=audit_client or (client.host if client else ""))
             if _method(request) in MUTATING_METHODS:
                 sent = _headers(request).get(CSRF_HEADER) or ""
                 if not sent or not hmac.compare_digest(sent.encode("utf-8"),

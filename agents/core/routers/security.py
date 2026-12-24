@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 from typing import Annotated
 
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, audit_capability, presented_capability, user_guard
 from agents.core.routers._component import component_unavailable, require_component
 
 from agents.core.web_helpers import nocache_json
@@ -271,7 +271,7 @@ async def capabilities_issue(req: Request):
     denied = _admin_kernel_denial(
         orch, "admin.capability_issue", "admin:capability_issue",
         {"caps": sorted(str(c) for c in caps)},
-        req.headers.get("x-capability-token", ""))
+        presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     try:
@@ -284,7 +284,7 @@ async def capabilities_issue(req: Request):
 
 
 @router.get("/api/security/capabilities/check")
-async def capabilities_check(token: str, capability: str):
+async def capabilities_check(token: str, capability: str, request: Request):
     """Check whether a token currently grants a capability (read-only)."""
     orch = get_orch()
     broker = getattr(orch, "capabilities", None) if orch else None
@@ -295,6 +295,7 @@ async def capabilities_check(token: str, capability: str):
         # comes from the shared factory so the shape stays in one place.
         return component_unavailable("capability broker not available")
     from agents.core.security.capability import authorize
+    audit_capability(request, broker, token)   # H512: this open route would tell a guesser unseen
     return nocache_json(authorize(broker, kill, token, capability))
 
 
@@ -335,7 +336,7 @@ async def kill_switch_set(req: Request):
         denied = _admin_kernel_denial(
             orch, "admin.kill_switch", "admin:kill_switch",
             {"scope": scope, "engage": True},
-            req.headers.get("x-capability-token", ""))
+            presented_capability(req))
         if denied is not None:
             return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
         return nocache_json({"ok": True, "engaged": kill.engage(scope, body.get("reason", ""))})

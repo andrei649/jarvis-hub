@@ -14,8 +14,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.host_policy import connection_host_accepted
+from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
-from ._deps import admin_guard
+from ._deps import admin_guard, refuse_upgrade
 
 MAX_FRAME_BYTES = 128 * 1024
 MAX_RPC_IDS = 1024
@@ -146,20 +147,21 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
             ) or actual.username is not None or actual.password is not None or actual.path not in {"", "/"} or actual.query or actual.fragment:
                 raise ValueError
         except ValueError as exc:
-            raise HTTPException(403, "origin not allowed") from exc
+            raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
     protocols = ws.scope.get("subprotocols", [])
     credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
     if len(credentials) > 1 or (credentials and PROTOCOL not in protocols):
-        raise HTTPException(403, "invalid Hermes authentication")
+        raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication")
     headers = list(ws.scope.get("headers", []))
     if credentials:
         if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise HTTPException(403, "invalid Hermes authentication")
+            raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication")
         try:
             headers.append((b"x-admin-token", credentials[0].encode("ascii")))
         except UnicodeError as exc:
-            raise HTTPException(403, "invalid Hermes authentication") from exc
-    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers}
+            raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication") from exc
+    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
+             AUDIT_SURFACE_KEY: "websocket"}
     return Request(scope), PROTOCOL if PROTOCOL in protocols else None
 
 

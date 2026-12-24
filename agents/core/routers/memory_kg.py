@@ -43,7 +43,7 @@ from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.memory.consolidation import (
     ADD, DELETE, UPDATE, ListStore, existing_from_hits, validate_plan,
 )
-from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
+from agents.core.routers._deps import admin_guard, owner_web_principal, presented_capability, user_guard
 from agents.core.routers._component import require_component
 from agents.core.security import quarantine, taint
 from agents.core.security.rag_guard import REDACTION, provenance_from_hit
@@ -767,7 +767,7 @@ async def kg_upsert_entity(req: Request):
     denied = _kg_contract_denial(payload)
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
-    denied = _kg_kernel_denial(get_orch(), payload, req.headers.get("x-capability-token", ""))
+    denied = _kg_kernel_denial(get_orch(), payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     existed = await _kg_call(g.get_entity, name) is not None
@@ -803,7 +803,7 @@ async def kg_delete_entity(name: str, req: Request = None):
     # req is None only for a direct (non-HTTP) call, e.g. a test — the kernel
     # helper mints its own operator token when none is presented (wave-4b).
     # Deny precedes the existence lookup so a halt doesn't leak whether the entity exists.
-    token_id = req.headers.get("x-capability-token", "") if req is not None else ""
+    token_id = presented_capability(req)
     payload = {"op": "delete_entity", "name": name}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -878,7 +878,7 @@ async def kg_add_relation(req: Request):
     denied = _kg_contract_denial(payload)
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
-    denied = _kg_kernel_denial(get_orch(), payload, req.headers.get("x-capability-token", ""))
+    denied = _kg_kernel_denial(get_orch(), payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     facts = getattr(get_orch(), "bitemporal", None)
@@ -902,7 +902,7 @@ async def kg_delete_relation(source: str, relation: str, target: str, req: Reque
         return JSONResponse({"error": "invalid relation type"}, status_code=400)
     # req is None only for a direct (non-HTTP) call — see kg_delete_entity above.
     # Deny precedes the lookup so a halt doesn't leak whether the relation exists.
-    token_id = req.headers.get("x-capability-token", "") if req is not None else ""
+    token_id = presented_capability(req)
     payload = {"op": "delete_relation", "source": source, "relation": relation, "target": target}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -973,7 +973,7 @@ async def kg_add_fact(req: Request):
     denied = _kg_contract_denial(payload)
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
-    denied = _kg_kernel_denial(orch, payload, req.headers.get("x-capability-token", ""))
+    denied = _kg_kernel_denial(orch, payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     # add_fact() holds the store lock across an atomic JSON file rewrite — off-loop.
@@ -1066,7 +1066,7 @@ def _owner_write(orch, req, op: str, **ids):
     denied = _kg_contract_denial(payload)
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
-    denied = _kg_kernel_denial(orch, payload, req.headers.get("x-capability-token", ""))
+    denied = _kg_kernel_denial(orch, payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     return None
@@ -1309,7 +1309,7 @@ async def kg_ingest(req: Request):
     denied = _kg_contract_denial(payload)
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
-    denied = _kg_kernel_denial(orch, payload, req.headers.get("x-capability-token", ""))
+    denied = _kg_kernel_denial(orch, payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     # Pasted text can be anybody's words: recalled as untrusted until the owner confirms it.

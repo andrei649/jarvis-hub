@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
 from agents.core.env_config import env_flag, truthy as _env_truthy
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, audit_door, user_guard
 from agents.core.web_helpers import nocache_json
 
 # The plugin manager's own copy of the module (H273): it re-reads the client ids after the
@@ -88,10 +88,11 @@ class OAuthCodeBody(BaseModel):
     state: str = ""
 
 
-async def _complete(code: str, state: str):
+async def _complete(request: Request, code: str, state: str):
     """Exchange a provider's authorization code; (ok, service or error, has_refresh)."""
     service_id = verify_state(state)
     if service_id is None:
+        audit_door(request, "oauth", ok=False, supplied=bool(state))   # H512
         return False, "Invalid or expired state", False
     if service_id.startswith("google:"):
         service = service_id.split(":")[1]
@@ -110,8 +111,8 @@ async def _complete(code: str, state: str):
 
 
 @router.post("/api/oauth/callback")
-async def oauth_callback(body: OAuthCodeBody):
-    ok, detail, has_refresh = await _complete(body.code, body.state)
+async def oauth_callback(body: OAuthCodeBody, request: Request):
+    ok, detail, has_refresh = await _complete(request, body.code, body.state)
     if ok:
         return {"ok": True, "service": detail, "has_refresh": has_refresh}
     return JSONResponse({"ok": False, "error": detail}, status_code=400)
@@ -122,13 +123,13 @@ _CALLBACK_PAGE = ("<!doctype html><meta charset=\"utf-8\"><title>Nerva</title>"
 
 
 @router.get("/api/oauth/callback", response_class=HTMLResponse)
-async def oauth_callback_redirect(code: str = "", state: str = "", error: str = ""):
+async def oauth_callback_redirect(request: Request, code: str = "", state: str = "", error: str = ""):
     """The provider's redirect lands here as a GET (REDIRECT_URI): the same
     state-gated exchange as the POST, answered with a page the owner can close."""
     if error or not code:
         return HTMLResponse(_CALLBACK_PAGE.format("Sign-in was not completed. You can close this tab."),
                             status_code=400)
-    ok, detail, _ = await _complete(code, state)
+    ok, detail, _ = await _complete(request, code, state)
     if ok:
         return HTMLResponse(_CALLBACK_PAGE.format(f"{html.escape(detail)} is connected. You can close this tab."))
     return HTMLResponse(_CALLBACK_PAGE.format(f"Sign-in failed: {html.escape(detail)}."), status_code=400)
@@ -144,7 +145,7 @@ async def mcp_oauth_callback(request: Request, code: str = "", state: str = "", 
     return, not on a cross-site sub-request). State and binding are checked in constant time,
     once, before anything is redeemed. The page never redirects: it says what happened."""
     from agents.core.mcp import oauth_client
-    from agents.core.routers.mcp import _cookie_name, signed_in
+    from agents.core.routers.mcp import _cookie_name, audit_state_refusal, signed_in
 
     state = (state or "")[:200]
     cookie = _cookie_name(state) if state else ""
@@ -156,6 +157,7 @@ async def mcp_oauth_callback(request: Request, code: str = "", state: str = "", 
         result = await oauth_client.complete(state, (code or "")[:4096], binding, error=error or None,
                                              iss=iss[:2048] if iss is not None else None)
     except oauth_client.OAuthError as exc:
+        audit_state_refusal(request, exc)
         page = {
             "binding_mismatch": "This sign-in was not started from this browser. Finish it from the "
                                 "Nerva window that started it (paste the address there), or start again.",

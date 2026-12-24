@@ -20,8 +20,9 @@ from agents.core.kanban.cli_upstream.board_selection import selected_board
 from agents.core.kanban.context import KanbanContext, kanban_scope
 from agents.core.kanban.projects_cli import execute_command as execute_project_command
 from agents.core.paths import data_path
+from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
-from ._deps import admin_guard, owner_web_principal
+from ._deps import admin_guard, owner_web_principal, refuse_upgrade
 
 router = APIRouter(tags=["kanban"])
 
@@ -121,17 +122,21 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
             ) or actual.username is not None or actual.password is not None or actual.path not in {"", "/"} or actual.query or actual.fragment:
                 raise ValueError
         except ValueError as exc:
-            raise HTTPException(403, "origin not allowed") from exc
+            raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
     protocols = ws.scope.get("subprotocols", [])
     credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
     if len(credentials) > 1 or (credentials and "nerva-kanban" not in protocols):
-        raise HTTPException(403, "invalid event authentication")
+        raise refuse_upgrade(ws, "malformed", "invalid event authentication")
     headers = list(ws.scope.get("headers", []))
     if credentials:
         if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise HTTPException(403, "invalid event authentication")
-        headers.append((b"x-admin-token", credentials[0].encode("ascii")))
-    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers}
+            raise refuse_upgrade(ws, "malformed", "invalid event authentication")
+        try:
+            headers.append((b"x-admin-token", credentials[0].encode("ascii")))
+        except UnicodeError as exc:
+            raise refuse_upgrade(ws, "malformed", "invalid event authentication") from exc
+    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
+             AUDIT_SURFACE_KEY: "websocket"}
     return Request(scope), "nerva-kanban" if "nerva-kanban" in protocols else None
 
 

@@ -87,7 +87,14 @@ _LOCALHOSTS = {"127.0.0.1", "::1", "localhost"}
 # token_store is a leaf module (imports only agents.core.paths), so there is no
 # import edge back into web.
 from agents.core.security.token_store import get_token_store
-from agents.core.security.auth_audit import submit_auth_event
+from agents.core.security.auth_audit import (
+    AUDIT_SURFACE_KEY,
+    claim_failure_row,
+    claim_refusal_row,
+    share_failure_claim,
+    submit_auth_event,
+)
+from agents.core.routers._deps import route_tier
 from agents.core.security import browser_session as _browser_session
 
 
@@ -282,7 +289,8 @@ def _owner_credential_hash_valid(cred_hash: str) -> bool:
 
 
 def _owner_session(request) -> str:
-    """The request's owner browser session (H509): ``"ok"``, ``"csrf_failed"`` or ``"none"``.
+    """The request's owner browser session (H509): ``"ok"``, ``"csrf_failed"``, or an outcome
+    that refuses it (``"none"``, and for the audit ``"unproven"``, ``"ended"``, ``"insecure"``).
 
     Consulted only where no header credential authenticated the request, so a header
     token route never becomes cookie-driven. Positive same-origin evidence is required,
@@ -294,9 +302,10 @@ def _owner_session(request) -> str:
         return _browser_session.NONE
     if not _browser_session.transport_ok(
             request, loopback=_real_client_host(request) in _LOCALHOSTS):
-        return _browser_session.NONE
+        return _browser_session.INSECURE
     try:
-        state, _session = _browser_session.session_state(request, _owner_credential_hash_valid)
+        state, _session = _browser_session.session_state(
+            request, _owner_credential_hash_valid, audit_client=_client_ip(request))
     except Exception:
         logger.warning("owner browser session could not be read; treated as absent", exc_info=True)
         return _browser_session.NONE
@@ -315,25 +324,72 @@ def _owner_session_ok(request) -> bool:
     return _owner_session(request) == _browser_session.OK
 
 
-def _csrf_refusal(tier: str, client: str) -> HTTPException:
-    submit_auth_event("auth_failure", tier=tier, reason="csrf", client=client)
+def _audit_origin(request) -> dict:
+    """Where an authentication row says the request came from: the client address a listed
+    proxy vouches for, else the socket peer, and ``surface`` for a WebSocket upgrade."""
+    scope = getattr(request, "scope", None)
+    surface = scope.get(AUDIT_SURFACE_KEY) if isinstance(scope, dict) else None
+    return {"client": _client_ip(request), **({"surface": surface} if surface else {})}
+
+
+def _refuse_row(request, tier: str, reason: str, came_from: dict) -> None:
+    """A guard's refusal: a row, unless it is for the wrong secret this request already has one for."""
+    if claim_refusal_row(request, tier, reason):
+        submit_auth_event("auth_failure", tier=tier, reason=reason, **came_from)
+
+
+def _note_wrong_secret(request, tier: str, *, merge: bool = False) -> None:
+    """A row for a header secret that was compared and found wrong on a request nobody
+    refused for it: once per request, whoever compares it again."""
+    if claim_failure_row(request, tier, "invalid"):
+        submit_auth_event("auth_failure", tier=tier, reason="invalid", merge=merge,
+                          **_audit_origin(request))
+
+
+def _wrong_header(request, *, refused: bool = False) -> str:
+    """The tier whose header secret on the request is wrong: ``"admin"``, ``"user"`` or ``""``.
+
+    A request can carry both, and one that is right lets it in whatever the other is. A
+    header for which this hub never had a credential is not a guess at anything. *refused*:
+    the caller found neither right, so nothing is compared again."""
+    admin = request.headers.get("x-admin-token", "")
+    if admin and _admin_configured() and (refused or not _admin_credential_ok(admin)):
+        return "admin"
+    user = request.headers.get("x-user-token", "")
+    if user and _user_credential_required() and (refused or not _guest_credential_ok(user)):
+        return "user"
+    return ""
+
+
+def _note_wrong_header(request) -> None:
+    """Record the wrong one of two header secrets on a request the other one let in, or on a
+    direct-localhost one that needs none (H512). A wrong owner secret is a guess at the owner
+    and a row each time. A stale guest token beside the right owner secret gains nothing: its
+    rows are merged and counted."""
+    wrong = _wrong_header(request)
+    if wrong:
+        _note_wrong_secret(request, wrong, merge=wrong == "user")
+
+
+def _csrf_refusal(request, tier: str, came_from: dict) -> HTTPException:
+    _refuse_row(request, tier, "csrf", came_from)
     return HTTPException(status_code=403, detail="csrf token missing or wrong")
 
 
 async def _admin_guard(request: Request):
     """Authorize an /api/admin/* request or raise 401/403."""
     supplied = request.headers.get("x-admin-token", "")
-    client = request.client.host if request.client else ""
+    came_from = _audit_origin(request)
     if _admin_credential_ok(supplied):
-        submit_auth_event("auth_success", tier="admin", reason="credential", client=client)
+        submit_auth_event("auth_success", tier="admin", reason="credential", **came_from)
         return
     # H509: the owner's browser session (cookie + same origin + CSRF on writes).
     session = await _owner_session_async(request) if not supplied else _browser_session.NONE
     if session == _browser_session.OK:
-        submit_auth_event("auth_success", tier="admin", reason="session", client=client)
+        submit_auth_event("auth_success", tier="admin", reason="session", **came_from)
         return
     if session == _browser_session.CSRF_FAILED:
-        raise _csrf_refusal("admin", client)
+        raise _csrf_refusal(request, "admin", came_from)
     # No admin credential configured at all → dev posture: trust a direct-localhost
     # origin (so a fresh box can mint its first token), reject the network. Behind
     # an untrusted reverse proxy _real_client_host returns "" → fails closed
@@ -341,16 +397,17 @@ async def _admin_guard(request: Request):
     # through X-Forwarded-For (the legacy JARVIS_TRUSTED_PROXY=1 means loopback only).
     if not _admin_configured():
         if _real_client_host(request) in _LOCALHOSTS:
-            submit_auth_event("auth_success", tier="admin", reason="local_bypass", client=client)
+            submit_auth_event("auth_success", tier="admin", reason="local_bypass", **came_from)
             return
-        submit_auth_event("auth_failure", tier="admin", reason="network_disabled", client=client)
+        submit_auth_event("auth_failure", tier="admin", reason="network_disabled", **came_from)
         raise HTTPException(
             status_code=403,
             detail="admin disabled from network — set JARVIS_ADMIN_TOKEN to enable remote access",
         )
     # A credential is configured but none/invalid was supplied. Recovery if every
     # token is lost: the offline `token_store` CLI on the box.
-    submit_auth_event("auth_failure", tier="admin", reason="invalid" if supplied else "missing", client=client)
+    reason = "invalid" if supplied else _browser_session.AUDIT_REASONS.get(session, "missing")
+    _refuse_row(request, "admin", reason, came_from)
     raise HTTPException(status_code=401, detail="admin token required")
 
 
@@ -389,6 +446,16 @@ def _user_credential_required() -> bool:
     return bool(_user_env_token()) or _ever_configured("user")
 
 
+def _guest_credential_ok(supplied: str) -> bool:
+    """True if *supplied* is a valid user credential itself: a managed user token, or the
+    active static env token."""
+    if not supplied:
+        return False
+    if get_token_store().verify(supplied) == "user":
+        return True
+    return _env_user_active() and _same_secret(supplied, _user_env_token())
+
+
 def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bool:
     """Validate a presented user credential the SAME way ``_user_guard`` does.
 
@@ -404,28 +471,24 @@ def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bo
     the bootstrap, revoked once rotated. Only meaningful when
     ``_user_credential_required()`` is True; with no token configured the localhost
     posture applies and no credential is needed."""
-    if user_supplied and get_token_store().verify(user_supplied) == "user":
-        return True
-    if _env_user_active() and user_supplied and _same_secret(user_supplied, _user_env_token()):
-        return True
     # An admin credential is a superset of user access — accept it too.
-    if _admin_credential_ok(admin_supplied):
-        return True
-    return False
+    return _guest_credential_ok(user_supplied) or _admin_credential_ok(admin_supplied)
 
 
 async def _user_guard(request: Request):
     """Authorize a user-facing request or raise 401/403. See USER_TOKEN above."""
     user_supplied = request.headers.get("x-user-token", "")
     admin_supplied = request.headers.get("x-admin-token", "")
-    client = request.client.host if request.client else ""
+    came_from = _audit_origin(request)
     if _user_credential_required():
         if _user_credential_ok(
             user_supplied=user_supplied,
             admin_supplied=admin_supplied,
         ):
             reason = "admin_credential" if admin_supplied and not user_supplied else "credential"
-            submit_auth_event("auth_success", tier="user", reason=reason, client=client)
+            submit_auth_event("auth_success", tier="user", reason=reason, **came_from)
+            if user_supplied and admin_supplied:
+                _note_wrong_header(request)
             return
         # H509: the owner's browser session admits user routes too (owner ⊇ user), but
         # only where an admin header would (a user credential is configured: HF-1), and
@@ -433,23 +496,26 @@ async def _user_guard(request: Request):
         session = (await _owner_session_async(request) if not (user_supplied or admin_supplied)
                    else _browser_session.NONE)
         if session == _browser_session.OK:
-            submit_auth_event("auth_success", tier="user", reason="session", client=client)
+            submit_auth_event("auth_success", tier="user", reason="session", **came_from)
             return
         if session == _browser_session.CSRF_FAILED:
-            raise _csrf_refusal("user", client)
-        reason = "invalid" if (user_supplied or admin_supplied) else "missing"
-        submit_auth_event("auth_failure", tier="user", reason=reason, client=client)
+            raise _csrf_refusal(request, "user", came_from)
+        reason = ("invalid" if (user_supplied or admin_supplied)
+                  else _browser_session.AUDIT_REASONS.get(session, "missing"))
+        _refuse_row(request, "user", reason, came_from)
         raise HTTPException(status_code=401, detail="user token required")
     # No token configured → only localhost may reach user routes. Fails closed
     # behind an untrusted reverse proxy (HF-7); only a peer listed in
     # JARVIS_TRUSTED_PROXIES may vouch for the client through X-Forwarded-For.
     if _real_client_host(request) not in _LOCALHOSTS:
-        submit_auth_event("auth_failure", tier="user", reason="network_disabled", client=client)
+        submit_auth_event("auth_failure", tier="user", reason="network_disabled", **came_from)
         raise HTTPException(
             status_code=403,
             detail="user routes disabled from network — set JARVIS_USER_TOKEN to enable remote access",
         )
-    submit_auth_event("auth_success", tier="user", reason="local_bypass", client=client)
+    submit_auth_event("auth_success", tier="user", reason="local_bypass", **came_from)
+    if admin_supplied:   # a wrong owner secret here still makes the caller a guest
+        _note_wrong_header(request)
 
 
 # ── Rate limiting (HF-2) ──────────────────────────────────────────
@@ -457,8 +523,12 @@ async def _user_guard(request: Request):
 # limiter and the HF-1 auth guard: it dampens DoS and brute-force (e.g. guessing
 # a user/admin token) from unauthenticated network clients. Localhost and
 # *validly* authenticated requests are exempt, so the single-user HUD is never
-# throttled — but a wrong-token attempt is NOT exempt, so token guessing is
-# rate-limited. Fixed 60s window; JARVIS_RATE_LIMIT=0 disables it.
+# throttled — but a wrong-token attempt is NOT exempt, nor is a wrong owner token
+# beside a valid guest one: past the limit each is answered 429. It is no cap on
+# guessing: every token is still compared, because an address that floods the hub
+# must not shut out the owner who shares it, so a right one passes after any number of
+# wrong ones, and only a long token keeps guessing hopeless. WebSocket upgrades are not
+# limited. Fixed 60s window; JARVIS_RATE_LIMIT=0 disables it.
 RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", 120)
 _RATE_WINDOW = 60.0
 _RATE_MAX_IPS = 4096
@@ -492,6 +562,10 @@ def _client_ip(request: Request) -> str:
     return peer
 
 
+#: Scope key: what the limiter's look at the owner cookie found (audit only).
+_SESSION_SEEN_KEY = "nerva.owner_session_seen"
+
+
 def _request_is_authed(request: Request) -> bool:
     """True only if the request carries a *valid* user or admin token, or a live owner
     browser session (H509)."""
@@ -499,7 +573,13 @@ def _request_is_authed(request: Request) -> bool:
     admin_supplied = request.headers.get("x-admin-token", "")
     if _user_credential_ok(user_supplied=user_supplied, admin_supplied=admin_supplied):
         return True
-    return not (user_supplied or admin_supplied) and _owner_session_ok(request)
+    if user_supplied or admin_supplied:
+        return False
+    session = _owner_session(request)
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict):
+        scope[_SESSION_SEEN_KEY] = session   # for the limiter's row, not for a decision
+    return session == _browser_session.OK
 
 
 def _rate_limited(ip: str, now: float) -> bool:
@@ -1036,9 +1116,50 @@ def _is_workspace_path(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix + "/") for prefix in _WORKSPACE_PREFIXES)
 
 
+#: Open routes that judge a secret of their own: the tier and surface of the row for a request
+#: the limiter refuses before they see it, as the route itself would write them.
+_OWN_DOORS = (
+    ("/api/auth/", "admin", ""), ("/api/mcp/server/rpc", "user", "mcp"), ("/v1/", "user", ""),
+    ("/api/channels/pairing/request", "user", "pairing"),
+    ("/api/webhooks/", "service", "webhook"), ("/api/a2a/task", "service", "a2a"),
+    ("/api/room-peers/peer/", "service", "room_peer"), ("/api/widget/", "service", "widget"),
+    ("/api/oauth/", "service", "oauth"),
+    ("/api/security/capabilities/check", "service", "capability"),
+)
+
+
+def _over_limit_row(request: Request, wrong: str, authed: bool) -> None:
+    """The row of a request the limiter answers with 429 (H512): merged and counted, so a
+    flood is one row a minute for each address and reason, and no guess goes uncounted.
+
+    ``invalid`` when a header secret was compared and is wrong; what the owner cookie's
+    guard would say when one was sent; else ``throttled``. The tier is the one the route's
+    guard writes (``user`` on a page anyone may open); a wrong owner secret beside a valid
+    guest token is a guess at the owner."""
+    guard = route_tier(app, request)
+    door, surface = next(((tier, surface) for prefix, tier, surface in _OWN_DOORS
+                          if not guard and request.url.path.startswith(prefix)), ("", ""))
+    if wrong:
+        surface = "mcp" if surface == "mcp" else ""   # the other doors do not read these headers
+        tier = "user" if not authed and (guard == "user" or surface) else wrong
+        reason = "invalid"
+    else:
+        cookie = _browser_session.AUDIT_REASONS.get(request.scope.get(_SESSION_SEEN_KEY, ""))
+        tier, reason = guard or door or ("admin" if cookie else "user"), cookie or "throttled"
+    if surface:
+        request.scope[AUDIT_SURFACE_KEY] = surface
+    submit_auth_event("auth_failure", tier=tier, reason=reason, merge=True,
+                      **_audit_origin(request))
+
+
 @app.middleware("http")
 async def _rate_limit(request: Request, call_next):
-    """HF-2: throttle unauthenticated network clients (DoS / token brute-force)."""
+    """HF-2: throttle unauthenticated network clients (DoS / token brute-force).
+
+    It compares the header secrets and the owner cookie to decide who is exempt, so each
+    wrong one leaves a row here when no guard writes it (H512): on a 429, and on a route
+    without a guard. A wrong owner secret counts against the address although a valid guest
+    token came with it."""
     if (RATE_LIMIT_PER_MIN > 0 and request.url.path not in _PROBE_PATHS
             and not _is_workspace_path(request.url.path)):
         ip = _client_ip(request)
@@ -1046,15 +1167,31 @@ async def _rate_limit(request: Request, call_next):
         # an unlisted same-box proxy connects from 127.0.0.1 for every client it
         # forwards, and a listed one whose chain vouches for nothing keys on its own
         # address — neither is a local client, so neither is waved through.
-        if _real_client_host(request) not in _LOCALHOSTS and not _request_is_authed(request):
-            if _rate_limited(ip, time.time()):
+        if _real_client_host(request) not in _LOCALHOSTS:
+            authed = _request_is_authed(request)
+            # One right header is nothing to look at twice; two may hide a wrong one.
+            both = "x-user-token" in request.headers and "x-admin-token" in request.headers
+            wrong = _wrong_header(request, refused=not authed) if both or not authed else ""
+            if (not authed or wrong == "admin") and _rate_limited(ip, time.time()):
                 logger.warning("Rate limit exceeded for %s on %s",
                                log_safe(ip), log_safe(request.url.path))
+                _over_limit_row(request, wrong, authed)
                 return JSONResponse(
                     {"error": "rate limit exceeded", "code": 429},
                     status_code=429,
                     headers={"Retry-After": str(int(_RATE_WINDOW))},
                 )
+            dead_cookie = request.scope.get(_SESSION_SEEN_KEY) == _browser_session.ENDED
+            if wrong or dead_cookie:
+                share_failure_claim(request)
+                try:
+                    return await call_next(request)
+                finally:
+                    if wrong:
+                        _note_wrong_secret(request, wrong, merge=authed and wrong == "user")
+                    elif claim_failure_row(request):
+                        submit_auth_event("auth_failure", tier="admin", reason="session_invalid",
+                                          **_audit_origin(request))
     return await call_next(request)
 
 
@@ -1671,6 +1808,10 @@ def _web_principal(request: Request):
     admin = _admin_credential_ok(supplied)
     if not admin and not supplied and not request.headers.get("x-user-token", ""):
         admin = _owner_session_ok(request)   # H509: the owner's browser session
+    if supplied and not admin and _admin_configured():
+        # The guard let a guest token (or this machine) in; the owner secret sent beside it
+        # is still a guess, and this door compares it (H512).
+        _note_wrong_secret(request, "admin")
     if not admin and not _admin_configured():
         admin = _real_client_host(request) in _LOCALHOSTS
     return Principal(channel="web", sender=None, admin=admin)

@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from agents.core import chatgpt_connection as account
-from agents.core.routers._deps import owner_web_principal
+from agents.core.routers._deps import audit_door, owner_web_principal
 from agents.core.routers.browser_auth import _loopback
 from agents.core.routers.integrations_setup import _audit, _redetect_router, same_origin_write
 from agents.core.security.browser_session import same_origin
@@ -70,7 +70,7 @@ async def finish(request: Request):
     request.scope["query_string"] = b""
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"}
-    status = 403
+    status, unproven = 403, True
     text = ('This sign-in link has already been used, has expired, or could not be verified. '
             '<a href="/v2/console/integrations">Return to Nerva to check your ChatGPT connection.</a>')
     state = query.get("state", "")
@@ -84,12 +84,15 @@ async def finish(request: Request):
                                    error=query.get("error"))
         except (account.ConnectionError, HTTPException) as exc:
             status = exc.status if isinstance(exc, account.ConnectionError) else exc.status_code
+            unproven = getattr(exc, "reason", "") == "invalid_attempt"
         else:
             await _audit("ChatGPT plan connected", "chatgpt_plan_connected")
             # Refresh now reloads the account panel instead of consuming the same one-time code again.
             response = RedirectResponse("/v2/console/integrations", status_code=303, headers=headers)
             response.delete_cookie(cookie, path=CALLBACK)
             return response
+    if unproven:   # H512: a state this hub did not give out, or not to this browser
+        audit_door(request, "oauth", ok=False, supplied=bool(state))
     response = HTMLResponse(text, status_code=status, headers=headers)
     if binding:
         response.delete_cookie(cookie, path=CALLBACK)

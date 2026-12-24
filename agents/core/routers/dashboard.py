@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_v
 from agents.core import settings_db
 from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, presented_capability, user_guard
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -382,7 +382,7 @@ def _learning_write_denied(orch, payload: dict, req: Request | None):
     if denied is not None:
         return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
     # req is None only for a direct (non-HTTP) call; the kernel helper then mints the token.
-    token_id = req.headers.get("x-capability-token", "") if req is not None else ""
+    token_id = presented_capability(req)
     denied = _kg_kernel_denial(orch, payload, token_id)
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)

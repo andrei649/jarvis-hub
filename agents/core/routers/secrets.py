@@ -16,7 +16,7 @@ import re
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.routers._component import require_component
 
 from agents.core.web_helpers import nocache_json, error_json
@@ -136,6 +136,7 @@ async def widget_snippet(token: str, request: Request):
     orch = get_orch()
     store = getattr(orch, "widgets", None) if orch else None
     cfg = store.get(token) if store else None
+    audit_door(request, "widget", ok=cfg is not None)   # H512
     if cfg is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     from agents.core.widget import render_snippet
@@ -145,10 +146,11 @@ async def widget_snippet(token: str, request: Request):
 
 
 @router.get("/api/widget/{token}/config")
-async def widget_config(token: str):
+async def widget_config(token: str, request: Request):
     orch = get_orch()
     store = getattr(orch, "widgets", None) if orch else None
     cfg = store.get(token) if store else None
+    audit_door(request, "widget", ok=cfg is not None)   # H512
     if cfg is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     return nocache_json(cfg)
@@ -159,7 +161,9 @@ async def widget_message(token: str, req: Request):
     """Public, token-scoped: route a widget message through the orchestrator."""
     orch = get_orch()
     store = getattr(orch, "widgets", None) if orch else None
-    if store is None or store.get(token) is None:
+    known = store is not None and store.get(token) is not None
+    audit_door(req, "widget", ok=known)
+    if not known:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         body = await req.json()

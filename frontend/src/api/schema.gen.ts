@@ -1717,11 +1717,19 @@ export interface paths {
          * Auth Session
          * @description Whether this browser holds a live owner session (and its CSRF token if so).
          *
-         *     Open by design: an anonymous caller learns only ``signed_in: false``, whether the hub
-         *     has an owner credential to sign in with, and whether this transport allows browser
-         *     sign-in. The CSRF token comes back solely for a valid session cookie sent with
-         *     positive same-origin evidence. Reading it counts as use (the HUD reads it on load),
-         *     so it refreshes the idle clock.
+         *     Open by design: an anonymous caller learns only ``signed_in: false`` and what this
+         *     browser can do from where it is. ``capabilities`` says so per way of authenticating:
+         *     ``password`` (the owner secret opens a session here), ``session`` (a session cookie
+         *     counts here) and ``token`` (a page can use a header token: the hub has an owner
+         *     credential, a guest one, or both; ``guest_token_available`` says whether there is a
+         *     guest one). A credential that expired or was revoked counts for none of them, and one
+         *     set in the environment with characters outside Latin-1 not for ``token``: a page cannot
+         *     send it as a header.
+         *     ``sign_in_available`` repeats ``password``; ``reason`` says why a session is ruled out
+         *     (``origin_mismatch``, ``no_owner_credential`` or ``https_required``), and is the refusal
+         *     a sign-in from here would get. The CSRF token comes back solely for a valid session cookie
+         *     sent with positive same-origin evidence.
+         *     Reading it counts as use (the HUD reads it on load), so it refreshes the idle clock.
          */
         get: operations["auth_session_api_auth_session_get"];
         put?: never;
@@ -1746,7 +1754,8 @@ export interface paths {
          * @description Exchange the owner secret for a browser session cookie.
          *
          *     Same-origin and ``application/json`` only (a cross-site form cannot send either);
-         *     over plain HTTP from another device only with ``JARVIS_ALLOW_INSECURE_SIGNIN=1``.
+         *     over plain HTTP from another device only with ``JARVIS_ALLOW_INSECURE_SIGNIN=1``, which
+         *     is settled before the body is read.
          *     Throttled per address before the secret is checked; the hub-wide failure count
          *     never refuses a correct secret (anyone could otherwise lock the owner out), it only
          *     slows and refuses wrong ones. Loopback is exempt from both. The secret is compared
@@ -18200,7 +18209,8 @@ export interface paths {
         };
         /**
          * Session State
-         * @description What the SPA needs on boot: setup state, SSO availability and the signed-in user.
+         * @description What the SPA needs on boot: setup state, whether this browser can sign in from where
+         *     it is (and why not), SSO availability and the signed-in user.
          */
         get: operations["session_state_api_workspace_session_get"];
         put?: never;

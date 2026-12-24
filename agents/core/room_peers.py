@@ -720,7 +720,7 @@ class RoomPeerService:
         if len(parts) != 3 or parts[0] != GRANT_PREFIX:
             raise RoomPeerError("rejected", 401)
         body = f"{parts[0]}.{parts[1]}"
-        expected = hmac.new(self._grant_key, body.encode("ascii"), hashlib.sha256).digest()
+        expected = hmac.new(self._grant_key, body.encode("utf-8"), hashlib.sha256).digest()
         try:
             given = _b64d(parts[2])
         except Exception:
@@ -1058,7 +1058,7 @@ class RoomPeerService:
             except ValueError:
                 raise RoomPeerError("rejected", 401) from None
             proof = hmac.new(proof_key, base, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(proof, str(headers.get(H_PROOF, ""))):
+            if not hmac.compare_digest(proof.encode(), str(headers.get(H_PROOF, "")).encode("utf-8")):
                 raise RoomPeerError("rejected", 401)
             try:
                 if len(_b64d(member_key)) != 32:

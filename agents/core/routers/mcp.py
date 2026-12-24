@@ -36,8 +36,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
-from agents.core.routers._deps import admin_guard
-from agents.core.security.auth_audit import submit_auth_event
+from agents.core.routers._deps import admin_guard, audit_client, audit_door
+from agents.core.security.auth_audit import AUDIT_SURFACE_KEY, claim_failure_row, submit_auth_event
+from agents.core.security.browser_session import AUDIT_REASONS
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -57,13 +58,14 @@ def _mcp_resource(request: Request) -> str:
 
 def _audit_mcp_auth(request: Request, *, success: bool, reason: str) -> None:
     """Record the transport decision without retaining credential or RPC values."""
+    if not success and reason not in {"missing", "network_disabled"}:
+        claim_failure_row(request)   # the rate limiter compares the same headers and cookie
     # An unavailable audit queue cannot change the transport decision.
     with suppress(Exception):
         submit_auth_event(
             "auth_success" if success else "auth_failure",
             tier="user", reason=reason,
-            client=request.client.host if request.client else "",
-            surface="mcp",
+            client=audit_client(request), surface="mcp",
         )
 
 
@@ -1490,7 +1492,7 @@ async def admin_mcp_oauth_start(name: str, body: OAuthStart, request: Request):
 
 
 @router.post("/api/admin/mcp/{name}/oauth/callback", dependencies=_WRITE)
-async def admin_mcp_oauth_relay(name: str, body: OAuthRelay):
+async def admin_mcp_oauth_relay(name: str, body: OAuthRelay, request: Request):
     """H692 — the relay: code and state captured on the owner's machine (a loopback listener,
     or the address the browser ended on) handed back with the start's ``binding``. Only the
     hub redeems; state and binding are checked in constant time, once."""
@@ -1506,9 +1508,17 @@ async def admin_mcp_oauth_relay(name: str, body: OAuthRelay):
         result = await oauth_client.complete(body.state, body.code or "", body.binding, server=name,
                                              error=body.error, iss=body.iss)
     except oauth_client.OAuthError as exc:
+        audit_state_refusal(request, exc)
         return _oauth_error(exc)
     audited = signed_in(orch, result, via="relay")
     return nocache_json({"ok": True, **result, "audited": audited})
+
+
+def audit_state_refusal(request: Request, exc) -> None:
+    """H512: a sign-in return whose state or binding this hub never gave out, or gave to
+    another browser. Other refusals (the owner said no, the server failed) are not a guess."""
+    if exc.reason in {"unknown_state", "binding_mismatch"}:
+        audit_door(request, "oauth", ok=False)
 
 
 def signed_in(orch, result: dict, *, via: str) -> bool:
@@ -1754,6 +1764,7 @@ async def mcp_server_rpc(message: dict, request: Request):
             status_code=403,
         )
     w = _web()
+    request.scope[AUDIT_SURFACE_KEY] = "mcp"   # the door of any row written about this request
     verified_identity = None
     owner = False
     success_reason = "credential"
@@ -1785,11 +1796,6 @@ async def mcp_server_rpc(message: dict, request: Request):
                 {"error": "unauthorized: OAuth subject required"}, status_code=401,
                 headers={"WWW-Authenticate": MCPResourceServer.challenge(resource)})
     else:
-        # G10: without OAuth the owner is decided exactly as ``admin_guard`` (and the
-        # HUD's principal) decides it — an admin credential in X-Admin-Token, or the
-        # fresh-box direct-localhost posture while no admin credential exists.
-        principal = getattr(w, "_web_principal", None)
-        owner = bool(principal(request).admin) if callable(principal) else False
         # SEC (review F1/F2, #294): with OAuth off, the MCP transport must enforce the
         # SAME posture as every other user route (HF-1) — a matching user/admin token if
         # JARVIS_USER_TOKEN is set, else localhost-only (fail closed behind an untrusted
@@ -1799,15 +1805,17 @@ async def mcp_server_rpc(message: dict, request: Request):
         # M1): one predicate, so a lapsed or revoked credential locks MCP as it locks HTTP.
         credential_required = w._user_credential_required()
         if credential_required:
+            header = request.headers.get("x-user-token") or request.headers.get("x-admin-token")
             if not w._request_is_authed(request):
-                _audit_mcp_auth(
-                    request, success=False,
-                    reason="invalid" if (
-                        request.headers.get("x-user-token") or request.headers.get("x-admin-token")
-                    ) else "missing",
-                )
+                reason = "invalid"
+                if not header:   # an owner session cookie that did not count says why
+                    look = getattr(w, "_owner_session", None)
+                    reason = AUDIT_REASONS.get(look(request) if callable(look) else "", "missing")
+                _audit_mcp_auth(request, success=False, reason=reason)
                 return JSONResponse(
                     {"error": "unauthorized: user token required"}, status_code=401)
+            if not header:
+                success_reason = "session"
         elif w._real_client_host(request) not in w._LOCALHOSTS:
             _audit_mcp_auth(request, success=False, reason="network_disabled")
             return JSONResponse(
@@ -1816,6 +1824,16 @@ async def mcp_server_rpc(message: dict, request: Request):
             )
         else:
             success_reason = "local_bypass"
+        # G10: without OAuth the owner is decided exactly as ``admin_guard`` (and the
+        # HUD's principal) decides it — an admin credential in X-Admin-Token, or the
+        # fresh-box direct-localhost posture while no admin credential exists. Asked of an
+        # admitted request only: it records a wrong owner secret beside a right guest one.
+        principal = getattr(w, "_web_principal", None)
+        owner = bool(principal(request).admin) if callable(principal) else False
+        if request.headers.get("x-user-token") and request.headers.get("x-admin-token"):
+            note = getattr(w, "_note_wrong_header", None)
+            if callable(note):
+                note(request)
     # Thread the caller's user identity (same header user_guard reads) into the server
     # so MUTATING route tools can enforce the per-identity gate. An admin token also
     # satisfies the user gate (admin ⊇ user).

@@ -232,8 +232,14 @@ async def reconnect(request, *, discard=False):
     identity = _identity(request)
     with _lock:
         turn = _live.get(identity[0]) if identity else None
-    if (turn is None or turn.revoked or not hmac.compare_digest(turn.identity[1], identity[1])
-            or turn.identity[2:] != identity[2:]):
+    if turn is None or turn.revoked:
+        return _error(404)
+    if not hmac.compare_digest(turn.identity[1], identity[1]):
+        from .routers._deps import audit_door
+
+        audit_door(request, "chat", ok=False, tier="user")   # H512: the key of another page
+        return _error(404)
+    if turn.identity[2:] != identity[2:]:
         return _error(404)
     if discard:
         turn.close()

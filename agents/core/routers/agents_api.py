@@ -42,7 +42,12 @@ from agents.core.llm.hybrid_router import (
     POLICY_CLOUD,
     POLICY_LOCAL,
 )
-from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
+from agents.core.routers._deps import (
+    admin_guard,
+    owner_web_principal,
+    presented_capability,
+    user_guard,
+)
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.agents_api")
@@ -293,7 +298,7 @@ def _roster_kernel_denial(orch, op: str, agent: str, req: Request):
 
     return _admin_kernel_denial(orch, ROSTER_KIND, "admin:agent_roster",
                                 {"op": op, "target": str(agent or "").strip().lower()[:64]},
-                                req.headers.get("x-capability-token", ""))
+                                presented_capability(req))
 
 
 async def _roster_change(req: Request, op: str, agent: str, change, *, status_code: int = 200):

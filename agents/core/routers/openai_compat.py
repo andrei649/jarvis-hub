@@ -95,10 +95,11 @@ def _error(exc: ApiError, extra: dict | None = None) -> JSONResponse:
 
 def _audit(kind: str, *, owner: bool, reason: str, request: Request) -> None:
     try:
+        from agents.core.routers._deps import audit_client
         from agents.core.security.auth_audit import submit_auth_event
 
         submit_auth_event(kind, tier="admin" if owner else "user", reason=reason,
-                          client=request.client.host if request.client else "")
+                          client=audit_client(request))
     except Exception:  # noqa: BLE001 — the audit never decides the request
         logger.debug("openai_api: auth audit unavailable", exc_info=True)
 

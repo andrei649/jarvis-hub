@@ -108,7 +108,7 @@ class MCPResourceServer:
         if token.lower().startswith("bearer "):
             token = token[7:].strip()
         parts = token.split(".")
-        if len(parts) != 2:
+        if len(parts) != 2 or not token.isascii():   # nothing non-ASCII was ever issued
             return {"ok": False, "error": "malformed token"}
         body, sig = parts
         if not hmac.compare_digest(self._sign(body), sig):

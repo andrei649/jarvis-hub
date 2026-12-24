@@ -696,7 +696,9 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
   verificate niciodată, dar rămân fixate, deci o modificare ulterioară a lor tot se vede. Limita
   cunoscută: lipsa celor mai noi rânduri (trunchierea la coadă) nu este detectabilă fără o ancoră
   externă. Detaliile de audit nu conțin parole, tokenuri, prompturi, răspunsuri sau text din
-  documente.
+  documente. Administratorul serverului vede și în auditul hub-ului (`GET /api/admin/audit`,
+  rânduri cu `surface` `workspace`) fiecare autentificare reușită, refuzată sau închisă: motivul și
+  adresa, fără email.
 - **Secrete:** parola SMTP stă în `<JARVIS_HOME>/business/secrets.enc`. **`JARVIS_SECRET_KEY` și
   `JARVIS_BACKUP_KEY` sunt obligatorii pe un pilot:** fără `JARVIS_SECRET_KEY`, cheia secretelor este
   generată în `secrets.enc.key`, chiar lângă ele, în directorul de date; fără `JARVIS_BACKUP_KEY`,

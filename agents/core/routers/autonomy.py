@@ -536,7 +536,10 @@ def _consent_admin_current(request: Request, orch) -> bool:
         supplied = request.headers.get('x-admin-token', '')
         if web._admin_credential_ok(supplied):
             return True
-        if not supplied and web._owner_session_ok(request):   # H509 owner browser session
+        if supplied:   # rotated since the guard let it in: a refused secret like any other
+            if web._admin_configured():
+                web._refuse_row(request, "admin", "invalid", web._audit_origin(request))
+        elif web._owner_session_ok(request):   # H509 owner browser session
             return True
         return (not web._admin_configured()
                 and web._real_client_host(request) in web._LOCALHOSTS)

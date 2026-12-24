@@ -36,12 +36,15 @@ import logging
 import math
 import secrets
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends, Request, Response
 
 from agents.core import proxy_trust
 from agents.core.security import browser_session
+from agents.core.security.auth_audit import submit_auth_event
 from agents.core.workspace import audit, config, db, identity
 from agents.core.workspace.db import Db
 from agents.core.workspace.errors import WorkspaceError
@@ -183,6 +186,44 @@ def check_transport(request: Request) -> None:
 
 # ── cookies and sessions ─────────────────────────────────────────────────────────────
 
+# ── the hub's own audit chain (H512) ─────────────────────────────────────────────────
+
+#: Why a sign-in was refused, by error code; ``audit_reason`` on the error overrides it. A
+#: code that is not here decided nothing about a person (SSO is off, the workspace is already
+#: set up, a weak new password).
+_REFUSAL_REASONS = {
+    "csrf_failed": "origin", "https_required": "https_required",
+    "unsupported_media_type": "malformed", "payload_too_large": "malformed",
+    "invalid_request": "malformed", "too_many_attempts": "throttled",
+    "invalid_credentials": "invalid", "invalid_setup_code": "invalid",
+    "invite_invalid": "invalid", "sso_no_identity": "no_identity",
+}
+
+
+def note_decision(request: Request, reason: str, *, ok: bool = False) -> None:
+    """Record one sign-in or session decision in the hub's audit chain, where the owner reads
+    every other one: the reason and the address, never who or what was typed. The
+    Workspace's own trail (:mod:`.audit`) keeps the account."""
+    submit_auth_event("auth_success" if ok else "auth_failure", tier="user", reason=reason,
+                      client=client_ip(request), surface="workspace")
+
+
+@contextmanager
+def sign_in_decision(request: Request, *, opens: bool = True) -> Iterator[None]:
+    """Around a handler that opens a session: its outcome is one :func:`note_decision`.
+
+    *opens* false: the handler only checks a sign-in link, so just a refusal is a decision."""
+    try:
+        yield
+    except WorkspaceError as exc:
+        reason = exc.audit_reason or _REFUSAL_REASONS.get(exc.code)
+        if reason:
+            note_decision(request, reason)
+        raise
+    if opens:
+        note_decision(request, "sign_in", ok=True)
+
+
 def _cookie_path(request: Request) -> str:
     return f"{_root_path(request)}/api/workspace"
 
@@ -286,7 +327,8 @@ def resolve_session(conn: sqlite3.Connection,
 
     A cookie that arrived where :func:`transport_ok` says no does not count.
     Side effects, each in its own short transaction: ``last_seen_at`` is refreshed at
-    most every 60 s, and an SSO session whose proxy-asserted email changed is revoked.
+    most every 60 s (a ``session_refresh`` in the hub's audit), and an SSO session whose
+    proxy-asserted email changed is revoked.
     """
     id_hash = current_session_hash(request)
     if id_hash is None or not transport_ok(request):
@@ -308,7 +350,16 @@ def resolve_session(conn: sqlite3.Connection,
     if stamp - row["last_seen_at"] >= TOUCH_INTERVAL_SECONDS:
         with db.tx(conn):
             conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?", (stamp, id_hash))
+        note_decision(request, "session_refresh", ok=True)
     return row, user
+
+
+def note_no_session(request: Request) -> None:
+    """Record why :func:`resolve_session` found nobody."""
+    if current_session_hash(request) is None:
+        note_decision(request, "missing")
+    else:
+        note_decision(request, "session_invalid" if transport_ok(request) else "https_required")
 
 
 # ── dependencies ─────────────────────────────────────────────────────────────────────
@@ -327,14 +378,19 @@ def ws_user_guard(request: Request, conn: Db,
     """The signed-in, active user; mutating requests also pass the Origin + CSRF checks."""
     resolved = resolve_session(conn, request)
     if resolved is None:
+        note_no_session(request)
         raise WorkspaceError("auth_required", "sign in to continue", 401)
     row, user = resolved
     if request.method in MUTATING_METHODS:
+        if not _same_origin(request):
+            note_decision(request, "origin")
         check_same_origin(request)
         sent = request.headers.get(CSRF_HEADER, "")
         if not sent or not hmac.compare_digest(sent.encode("utf-8"),
                                                str(row["csrf_token"]).encode("utf-8")):
+            note_decision(request, "csrf")
             raise WorkspaceError("csrf_failed", "missing or wrong CSRF token", 403)
+    note_decision(request, "session", ok=True)
     return user
 
 

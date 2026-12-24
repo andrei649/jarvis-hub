@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from agents.core.browser_broker import MAX_ARTIFACT_BYTES, BrowserBrokerError
 from agents.core.routers._component import require_component
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, audit_door, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["browser-broker"])
@@ -48,7 +48,9 @@ def _extract_ticket(request: Request, header_name: str) -> str:
     return ""
 
 
-def _broker_err(exc: BrowserBrokerError):
+def _broker_err(exc: BrowserBrokerError, request: Request | None = None, header: str = ""):
+    if request is not None and exc.status == 401:   # H512: a wrong controller token or ticket
+        audit_door(request, "browser_broker", ok=False, supplied=bool(_extract_ticket(request, header)))
     return nocache_json(
         {"ok": False, "error": exc.reason, "detail": exc.detail},
         status_code=exc.status,
@@ -338,7 +340,7 @@ async def broker_controller_heartbeat(session_id: str, request: Request):
     try:
         return nocache_json(broker.heartbeat(session_id, controller_token=token))
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -356,7 +358,7 @@ async def broker_controller_poll(session_id: str, request: Request, body: PollCo
             broker.poll_commands(session_id, controller_token=token, limit=body.limit)
         )
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -383,7 +385,7 @@ async def broker_controller_result(
             )
         )
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -399,7 +401,7 @@ async def broker_controller_detach(session_id: str, request: Request):
     try:
         return nocache_json(broker.detach_by_controller(session_id, controller_token=token))
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.put(
@@ -434,7 +436,7 @@ async def broker_artifact_upload(artifact_id: str, request: Request):
         )
         return nocache_json(res)
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-artifact-ticket")
 
 
 @router.get(
@@ -456,7 +458,7 @@ async def broker_artifact_download(artifact_id: str, request: Request):
             client_host=client_host,
         )
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-artifact-ticket")
     return Response(
         content=art["data"],
         media_type=art["mime_type"],

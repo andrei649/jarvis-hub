@@ -181,7 +181,7 @@ Set up: `export UA="X-User-Token: $JARVIS_USER_TOKEN"` and `export AA="X-Admin-T
 | SEC-032 | 429 after the limit, from a non-loopback peer | `for i in $(seq 1 130); do curl -s -o /dev/null -w "%{http_code} " $B/status; done` with **no** token | the first 120 are 200, then **429** with body `{"error":"rate limit exceeded","code":429}` and header `Retry-After: 60` (`agents/web.py:489-501`) | MAJOR | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-033 | Localhost is exempt | same loop against `http://127.0.0.1:8080/status` | 130 × 200, never 429 | MINOR | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-034 | A **valid** token is exempt | same loop against `$B` with `-H "$UA"` | 130 × 200 | MAJOR | ✅`tests/test_rate_limit_hf2.py` |
-| SEC-035 | A **wrong** token is *not* exempt (brute-force damping) | loop against `$B` with `-H "X-User-Token: wrong"` | 429 kicks in — `_request_is_authed` requires a *valid* credential (`:236`) | **BLOCKER** — otherwise token guessing is unthrottled | ✅`tests/test_rate_limit_hf2.py` |
+| SEC-035 | A **wrong** token is *not* exempt (brute-force damping) | loop against `$B` with `-H "X-User-Token: wrong"` | 429 kicks in — `_request_is_authed` requires a *valid* credential (`:236`) | **BLOCKER** — otherwise a guessing loop is never answered 429 | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-036 | Probes bypass the throttle | after triggering 429 on `/status`, immediately `curl -o /dev/null -w "%{http_code}\n" $B/readyz` and `$B/metrics` | **200** — `_PROBE_PATHS` is exempt (`:483`) so a monitor is never evicted | MAJOR | ⚠️`tests/test_rate_limit_hf2.py` |
 | SEC-037 | XFF cannot rotate buckets | while rate-limited, retry with `-H "X-Forwarded-For: 10.1.1.$RANDOM"` and `JARVIS_TRUSTED_PROXIES` **unset** | still **429** — `_client_ip` ignores XFF unless the peer is a listed proxy | **BLOCKER** | ✅`tests/test_rate_limit_hf2.py` |
 | SEC-038 | Limiter is disable-able on purpose | reboot with `JARVIS_RATE_LIMIT=0`, repeat SEC-032 | no 429 ever | MINOR | ✅`tests/test_rate_limit_hf2.py` |
@@ -578,13 +578,76 @@ Each authentication decision is written to the audit log (`GET /api/admin/audit`
 address. It never records the token, the cookie or the secret. A request that is let in again and
 again (a valid token header, the browser session, or a browser on the hub's own machine) is
 recorded once a minute for each address, tier, reason and audit log. That row shows when the
-first such request arrived, not how many followed. Every failure gets its own row. Sign-ins,
-sign-outs and token issue, rotate and revoke rows are never merged. After a failure from an
-address, the next success from that address is recorded straight away.
+first such request arrived, not how many followed. A wrong secret (`invalid`) that a page's
+guard, a sign-in, the MCP address or the `/v1` API compared gets a row each time, also when the
+answer is 429 because too many failed across the hub. These wrong secrets are counted instead, like
+the refusals in the table below:
+
+- one the per-address rate limit answered with 429 (`JARVIS_RATE_LIMIT`, 120 a minute). At that
+  limit, 400 wrong owner secrets in a minute are 120 rows, one for the first 429 and one that
+  counts the other 279;
+- one at a door where a program or another device presents a secret of its own (tier `service`,
+  listed below), a pairing code or link, and the key of a running answer (`chat`): a program
+  repeats one stale secret for days;
+- a stale guest token sent beside the right owner secret, which gains the caller nothing.
+
+A wrong owner secret beside a valid guest token is one row for tier `admin`, whether the guest's
+request is answered or the route then asks for the owner and refuses it, and it counts against the
+address's rate limit. That limit answers a wrong secret with 429; it does not cap guessing. Every
+token in a header is still compared, so that a flood does not shut out an owner behind the same
+address: the right one passes after any number of wrong ones. WebSocket upgrades have no limit.
+What keeps guessing hopeless is a long random token, and the trail shows the attempt. A header secret that is wrong
+on a page without a guard is a row too, when it comes from another device: there the rate limit is
+what compares it, so with `JARVIS_RATE_LIMIT=0` nothing does. The hub's health probes compare
+nothing and leave no row.
+Sign-ins, sign-outs and token issue, rotate and revoke rows are never merged. After a failure is
+recorded for an address, its next success is recorded straight away.
+
+Anyone could repeat the refusals in the table for nothing. They are one row a minute for each address,
+tier, reason and audit log, and the next row carries `repeated`, the number that were merged. If
+none follows, a last row is written within about two minutes, so a burst is never hidden. A hub
+that stops before then loses the count.
+
+Rows wait in a queue of 64. When it is full the hub's log says “authentication audit queue full”
+at most once a minute. A refusal that finds it full, a wrong secret too, is counted for a later
+row; when 256 different ones are already being counted, it is counted with the address `unknown`.
+A row for a request that was let in is dropped.
+
+| Reason | What was refused |
+|--------|------------------|
+| `missing` | a request with no credential |
+| `network_disabled` | a request from the network to a hub with no token set for it |
+| `csrf` | a write with a live session cookie but without its CSRF token |
+| `origin` | a request from another site, or a session cookie sent without the hub's own page behind it |
+| `https_required` | a sign-in or a session over plain HTTP from another device (H509) |
+| `session_invalid` | a session cookie whose session expired, was signed out, or never existed |
+| `throttled` | a request the per-address rate limit refused before any secret was compared; a sign-in, a pairing code or a Workspace password change refused after too many failures, also uncompared |
+| `refused` | a voice satellite turned away for something else than its secret (unknown, expired, from another address, a claim sent twice), or a pairing link made for another channel or hub |
+| `malformed` | a sign-in or a WebSocket upgrade that could not be read |
+| `no_credential` | a sign-in to, or a session cookie on, a hub where no owner secret works: none was set up, or the last one expired or was revoked |
+| `no_identity` | a company sign-in where the proxy vouched for nobody. A wrong value of the proxy's shared secret is `invalid` |
+
+`session_refresh` is a success row: use that kept a session from expiring. `surface` says which
+door it was when it was not a sign-in or a token for the hub's own pages: `mcp`, `workspace` (Nerva
+Workspace, whose own audit names the account), `websocket`, `chat` (the private key with which a
+page reads its running answer again) or `pairing` (a messenger's pairing code or link; a messenger
+gives no address, so the client is `unknown`). The doors of tier `service` have one each:
+`webhook`, `a2a`, `room_peer`, `widget`, `oauth` (the return of a provider's sign-in, with a state
+this hub did not give out), `browser_broker`, `capability`, `satellite`, `runtime` (the loopback
+bridge of the Hermes worker) and `editor` (the token that binds an editor to its session). `capability` is a capability token that this hub did not mint or that
+has expired: at the open check, and in the `x-capability-token` header when the Action Kernel is on
+(when it is off nothing compares that header). Each records its refusals; only `webhook`, `a2a`, `widget` and
+`satellite` also record who was let in. The address is the browser's when the proxy in front is
+listed in `JARVIS_TRUSTED_PROXIES`, else the proxy's. An unlisted Host name is refused before any
+sign-in decision and leaves no row here. A number that names one step the caller already began, behind
+a guard that let the caller in, is not a sign-in and leaves no row when it is wrong, for example the
+confirmation of an MCP reload, a model provider's sign-in in progress or an image's review.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SEC-223 | Repeated admissions are one row a minute, failures every time | from `$B`, call `curl -sS -H "$UA" $B/api/toolrpc/tools` 20 times within a minute; then once with a wrong user token; then once more with `$UA`; then `curl -sS -H "$AA" "$B/api/admin/audit?limit=20"` (ignore the `admin` rows from the audit read itself) | one `auth_success` row with reason `credential` for the 20 calls; one `auth_failure` row with reason `invalid`; a new `auth_success` row right after the failure; one more `auth_success` row for a call a minute later. Five wrong tokens give five `auth_failure` rows. No row contains a token | MAJOR if failures are merged or the success after a failure is missing; **BLOCKER** if a token appears in any row | ✅`tests/test_auth_audit_dedup.py` |
+| SEC-223 | Repeated admissions are one row a minute, wrong tokens every time | from `$B`, call `curl -sS -H "$UA" $B/api/toolrpc/tools` 20 times within a minute; then once with a wrong user token; then once more with `$UA`; then `curl -sS -H "$AA" "$B/api/admin/audit?limit=20"` (ignore the `admin` rows from the audit read itself) | one `auth_success` row with reason `credential` for the 20 calls; one `auth_failure` row with reason `invalid`; a new `auth_success` row right after the failure; one more `auth_success` row for a call a minute later. Five wrong tokens give five `auth_failure` rows. No row contains a token | MAJOR if wrong tokens are merged or the success after a failure is missing; **BLOCKER** if a token appears in any row | ✅`tests/test_auth_audit_dedup.py` |
+| SEC-241 | A browser's sign-ins and sessions are told apart | over HTTPS from another device: try a wrong owner secret twice, once with a letter such as `ă`, sign in, open a page, sign out everywhere from a second browser, reload the first; run `for i in $(seq 20); do curl -sS -o /dev/null -X POST -H 'Origin: https://evil.example' -H 'Content-Type: application/json' -d '{"secret":"x"}' $B/api/auth/login; done` twice, a minute apart; then read `GET /api/admin/audit` | rows `invalid` (two), `sign_in`, `session`, `session_invalid`; one `origin` row for the first 20 calls and a second with `repeated` 19. The same steps in Nerva Workspace (sign out the other devices from the profile page in place of “everywhere”) add the same rows with `surface` `workspace`, the reload included. No row holds a secret, a cookie, an email address or what was typed | MAJOR if a refusal leaves no row or a count is missing; **BLOCKER** if a secret appears in any row | ✅`tests/test_h512_every_signin_decision.py` |
+| SEC-243 | Guessing past the rate limit is in the count | with `JARVIS_RATE_LIMIT` at its default, from another device: `for i in $(seq 400); do curl -sS -o /dev/null -w '%{http_code}\n' -H "X-Admin-Token: wrong-$i" $B/api/admin/retention; done \| sort \| uniq -c`, fast enough to end within a minute; two minutes later the same with `-H "$UA"` added on `$B/api/toolrpc/tools`, 150 times; one wrong `X-Admin-Token` on `$B/api/auth/session`; wait two minutes and read `GET /api/admin/audit?limit=200` and its next pages (`&page=2`, `&page=3`) | first loop: 120 × 401 and 280 × 429; its `admin` `invalid` rows, each counted once plus its `repeated`, add up to 400. Second loop: 120 answers as for the guest alone, then 429; its `admin` `invalid` rows add up to 150, and the guest without the wrong header is still answered, as is the right owner secret. One more `admin` `invalid` row for the last call | **BLOCKER** if guesses at the owner's secret are missing from the total, counted twice, or not answered 429 past the limit | ✅`tests/test_h512_wrong_secrets_at_the_default_limit.py` |
 
 ---
 

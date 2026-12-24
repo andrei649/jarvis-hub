@@ -8,10 +8,10 @@ import logging
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_client
 
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
@@ -55,7 +55,7 @@ class PairingCodeBody(BaseModel):
 
 
 @router.post("/api/channels/pairing/request")
-async def pairing_request(body: PairingRequestBody):
+async def pairing_request(body: PairingRequestBody, request: Request = None):
     """Inbound first-contact from a sender. Authenticated by the pairing flow
     itself (not a user token); off (404) unless pairing is enabled. Records a
     pending request or auto-pairs on a correct code — never executes anything."""
@@ -64,7 +64,8 @@ async def pairing_request(body: PairingRequestBody):
         return nocache_json({"error": "pairing disabled"}, status_code=404)
     try:
         result = _get_sender_pairing().request(
-            body.channel, body.sender_id, code=body.code, name=body.name)
+            body.channel, body.sender_id, code=body.code, name=body.name,
+            client=audit_client(request) if request is not None else "")
     except ValueError:
         return nocache_json({"error": "channel and sender_id required"}, status_code=400)
     return nocache_json(result)

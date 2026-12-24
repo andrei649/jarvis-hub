@@ -51,8 +51,8 @@ from agents.core.security.taint import TaintedStr
 from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
-from agents.core.webhooks import DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES
+from agents.core.routers._deps import admin_guard, audit_door
+from agents.core.webhooks import DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES, SIGNATURE_HEADERS
 
 logger = logging.getLogger("jarvis.webhooks")
 
@@ -741,11 +741,16 @@ async def trigger_webhook(hook_id: str, request: Request):
     if hook.get("signed"):
         # H16.4: signed sources authenticate via HMAC over the raw body, under Nerva's
         # header or GitHub's own (H648).
-        if not store.verify_delivery(hook_id, raw, request.headers):
+        admitted = store.verify_delivery(hook_id, raw, request.headers)
+        audit_door(request, "webhook", ok=admitted,   # H512
+                   supplied=any(request.headers.get(name) for name in SIGNATURE_HEADERS))
+        if not admitted:
             return nocache_json({"error": "invalid or missing signature"}, status_code=401)
     else:
         token = request.headers.get("x-webhook-token") or request.query_params.get("token", "")
-        if not store.verify(hook_id, token):
+        admitted = store.verify(hook_id, token)
+        audit_door(request, "webhook", ok=admitted, supplied=bool(token))
+        if not admitted:
             return nocache_json({"error": "invalid or missing token"}, status_code=401)
     # H153 — the switch is read from the live record, after authentication: the body
     # read above can take any time, and a switch-off that lands during it must stop

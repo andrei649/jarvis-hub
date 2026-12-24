@@ -28,7 +28,11 @@ Two consequences worth knowing before you start:
   anything else is `400`. The two health addresses still answer such a name, with a bare
   verdict only ([what an unlisted name can still read](#what-a-name-the-hub-does-not-answer-to-can-still-read)).
 - Unauthenticated network clients are rate-limited (`JARVIS_RATE_LIMIT`, 120/min per
-  IP); a wrong-token attempt counts, so token guessing is throttled.
+  IP); a wrong-token attempt counts, also a wrong owner token sent beside a valid guest token, and
+  is answered 429 past the limit. The right token still passes then, so the limit does not replace
+  a long random token. The hub's audit holds each guess as a row or in a row's count;
+  a hub that stops can lose up to about two minutes of counts
+  ([test manual 08.14c](test-manual/08-security-privacy.md)).
 
 ## Do this (LAN, same Wi-Fi)
 

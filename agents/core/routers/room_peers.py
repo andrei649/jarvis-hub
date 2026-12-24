@@ -23,7 +23,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["room-peers"])
@@ -211,7 +211,7 @@ async def _peer(request: Request, path: str) -> Response:
     svc = _service(request)
     if svc is None or not svc.enabled():
         return nocache_json({"error": "room peers disabled"}, status_code=404)
-    from agents.core.room_peers import H_NONCE, H_SIG
+    from agents.core.room_peers import H_NONCE, H_PROOF, H_SIG
 
     raw = await _bounded_body(request)
     client = request.client.host if request.client else ""
@@ -219,6 +219,9 @@ async def _peer(request: Request, path: str) -> Response:
         status, body, sign = 413, {"error": "too_large"}, False
     else:
         status, body, sign = await svc.handle_peer(path, dict(request.headers), raw, client=client)
+    if status == 401:   # H512: a wrong grant, code proof or signature
+        audit_door(request, "room_peer", ok=False, supplied=any(
+            request.headers.get(name) for name in ("authorization", H_PROOF, H_SIG)))
     content = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
     if sign:

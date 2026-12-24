@@ -101,6 +101,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.auth_audit import submit_auth_event
 
 from ..persistence import JsonStore
 
@@ -425,6 +426,16 @@ def unknown_dm_ignored() -> bool:
         return True
 
 
+def _audit_code(reason: str, client: str = "") -> None:
+    """H512: a pairing code or link that was compared (``credential`` or ``invalid``), refused
+    unread (``throttled``) or made for another channel or hub (``refused``). A messenger
+    gives no address, so *client* is known only for the HTTP route; the sender's id is not
+    written."""
+    ok = reason == "credential"
+    submit_auth_event("auth_success" if ok else "auth_failure", tier="user", reason=reason,
+                      client=client, surface="pairing", merge=not ok)
+
+
 def _key(channel: str, sender_id: str) -> str:
     return f"{channel}:{sender_id}"
 
@@ -603,7 +614,7 @@ class SenderPairing(JsonStore):
 
     # ── five wrong codes close code checks for an hour (H497) ─────────────────
 
-    def _check_code(self, code: Optional[str]) -> bool:
+    def _check_code(self, code: Optional[str], client: str = "") -> bool:
         """The code check, behind the lockout: True only for the right code, checked
         while code checks are open.
 
@@ -626,6 +637,7 @@ class SenderPairing(JsonStore):
         if not self._code_hash or not code:
             return False
         if not self._admit_code_check():
+            _audit_code("throttled", client)
             return False
         matched = False
         try:
@@ -634,6 +646,7 @@ class SenderPairing(JsonStore):
             # In a ``finally`` so a compare that raises still gives its place back,
             # counted as wrong: nothing leaves here uncounted but the right code.
             self._settle_code_check(matched)
+            _audit_code("credential" if matched else "invalid", client)
         return matched
 
     def _admit_code_check(self) -> bool:
@@ -758,12 +771,13 @@ class SenderPairing(JsonStore):
         return rec
 
     def request(self, channel: str, sender_id: str, code: Optional[str] = None,
-                name: str = "") -> dict:
+                name: str = "", *, client: str = "") -> dict:
         """Inbound first-contact from a sender. Records intent; NEVER executes.
 
         Returns ``{"status": …, "allowed": bool}``. A blocked sender or an
         already-allowed sender short-circuits. A correct code auto-approves;
-        otherwise a (bounded, rate-limited) pending request is created.
+        otherwise a (bounded, rate-limited) pending request is created. *client* is
+        the address the audit names, when the caller knows one.
         """
         if not channel or not sender_id:
             raise ValueError("channel and sender_id are required")
@@ -782,10 +796,15 @@ class SenderPairing(JsonStore):
 
         # Rate-limit pairing attempts (anti-abuse) — applies to unknown/pending. A sender
         # already over the limit costs nothing more: no longer list, no file write. (H059)
+        guessing = bool(code and self._code_hash)
         if self._recent_attempts(key) > _MAX_ATTEMPTS:
+            if guessing:
+                _audit_code("throttled", client)
             return {"status": "rate_limited", "allowed": False}
         attempts = self._record_attempt(key)
         if attempts > _MAX_ATTEMPTS:
+            if guessing:
+                _audit_code("throttled", client)
             with self._lock:
                 self._save()
             return {"status": "rate_limited", "allowed": False}
@@ -795,14 +814,15 @@ class SenderPairing(JsonStore):
         # a guesser rotate ids and try the code five times per fresh id forever. Once
         # the budget is spent, code checks stop for the window and the sender is held
         # like anyone else — the owner can still approve them by hand.
-        if code and self._code_hash and self._code_guess_budget_spent():
+        if guessing and self._code_guess_budget_spent():
+            _audit_code("throttled", client)
             with self._lock:
                 self._save()
             return {"status": "rate_limited", "allowed": False}
         # A correct code is self-service approval (no owner tap needed) — unless five
         # wrong ones have closed code checks for the hour, in which case the code is
         # not looked at and the sender is held like anyone else. (H497)
-        if self._check_code(code):
+        if self._check_code(code, client):
             self._set(channel, sender_id, ALLOWED, name)
             with self._lock:
                 self._save()
@@ -1011,15 +1031,19 @@ class SenderPairing(JsonStore):
             if matched is None:
                 # Wrong, already spent, or expired all look the same from outside,
                 # on purpose: distinguishing them tells a guesser which it was.
+                _audit_code("invalid")
                 return {"ok": False, "reason": "invalid_or_expired_token"}
             entry = self._deeplinks.pop(matched)
             self._save()
         if entry.get("channel") and entry["channel"] != channel:
+            _audit_code("refused")
             return {"ok": False, "reason": "wrong_channel"}
         hub = _install_id()
         if not entry.get("hub") or not hub or entry["hub"] != hub:
+            _audit_code("refused")
             return {"ok": False, "reason": "other_install"}
         record = self.approve(channel, sender_id, name=name)
+        _audit_code("credential")
         return {"ok": True, "status": ALLOWED, "channel": channel,
                 "sender_id": sender_id, "record": record}
 

@@ -320,6 +320,11 @@ IN_HANDLER_TIER_SITES = {
     "agents/web.py:_pin_sourced_destination": (
         "tests/test_board_chat_reference_api.py::test_source_denials_and_digest_race_never_start_a_turn",),
     "agents/web.py:_request_is_authed": ("tests/test_rate_limit_hf2.py::test_request_is_authed_requires_valid_token",),
+    # H512: which header secret of a request is wrong; decides the audit row and, for an owner
+    # secret, that a valid guest token beside it does not exempt the caller from the limiter.
+    "agents/web.py:_wrong_header": (
+        "tests/test_h512_wrong_secrets_at_the_default_limit.py::"
+        "test_a_guest_who_guesses_the_owner_secret_is_counted_and_the_right_one_still_passes",),
     "agents/web.py:_mcp_identity_check": (
         "tests/test_h273e_provenance_review.py::"
         "test_the_mcp_identity_check_refuses_a_revoked_credential_as_the_guard_does",),

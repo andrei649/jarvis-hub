@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 
 from agents.core.web_helpers import nocache_json
 
@@ -162,6 +162,7 @@ async def a2a_receive_task(request: Request):
                 response.headers["Retry-After"] = "60"
             return response
         # Unknown peer or bad signature — fail closed without leaking which.
+        audit_door(request, "a2a", ok=False, supplied=bool(signature))   # H512
         return nocache_json({"error": "rejected"}, status_code=401)
     except ValueError:
         if started.claim is not None:
@@ -173,6 +174,7 @@ async def a2a_receive_task(request: Request):
         raise
     if started.claim is not None:
         await asyncio.to_thread(started.claim.done, {k: receipt.get(k) for k in ("id", "status", "accepted")})
+    audit_door(request, "a2a", ok=True)
     await _audit("a2a_inbound", f"peer={peer_id} task={receipt.get('id')} status=pending bytes={len(raw)}")
     return nocache_json(receipt)
 

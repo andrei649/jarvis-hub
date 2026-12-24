@@ -12,13 +12,19 @@ Routers get `get_orch` from `core.app_state` (same sys.modules pattern), so the
 routers package has no static import back into `agents.web` at all.
 """
 
+import logging
 import sys
+import time
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
 from agents.core import own_messages
 from agents.core.host_policy import direct_loopback
+from agents.core.security.auth_audit import submit_auth_event
+
+logger = logging.getLogger(__name__)
 
 
 def _web():
@@ -35,6 +41,99 @@ async def user_guard(request: Request):
 
 async def admin_guard(request: Request):
     return await _web()._admin_guard(request)
+
+
+def audit_client(request) -> str:
+    """The address an authentication row names: what a listed proxy vouches for, else the
+    socket peer (``agents.web._client_ip``)."""
+    resolve = getattr(_web(), "_client_ip", None)
+    if callable(resolve):
+        return resolve(request)
+    return request.client.host if request.client else ""
+
+
+def audit_door(request, surface: str, *, ok: bool, supplied: bool = True, tier: str = "service",
+               reason: str = "") -> None:
+    """The row of a door that judges a secret of its own: a webhook, a peer hub, a widget (H512).
+
+    A program repeats one stale secret for days, so its refusals are one row a minute for each
+    address, with their number; its admissions are one row a minute like a page's."""
+    submit_auth_event("auth_success" if ok else "auth_failure", tier=tier,
+                      reason=reason or ("credential" if ok else "invalid" if supplied else "missing"),
+                      client=audit_client(request), surface=surface, merge=not ok)
+
+
+def audit_capability(request, broker, token: str) -> None:
+    """The row of a capability token this hub did not mint, or whose time is over (H512). A live
+    one that lacks the grant is a right secret: the refusal is the kernel's, not an
+    authentication."""
+    known = broker.get(token)
+    if known is None or time.time() >= known["expires_at"]:
+        audit_door(request, "capability", ok=False, supplied=bool(token))
+
+
+def presented_capability(request) -> str:
+    """The ``x-capability-token`` a caller names for one act, ``""`` for none (the kernel helper
+    then mints its own). The Action Kernel compares it, so a wrong one is audited when that is on."""
+    from agents.core.app_state import get_orch
+    from agents.core.kernel import kernel_enabled
+
+    token = request.headers.get("x-capability-token", "") if request is not None else ""
+    broker = getattr(get_orch(), "capabilities", None)
+    if token and broker is not None and kernel_enabled():
+        try:
+            audit_capability(request, broker, token)
+        except Exception:  # noqa: BLE001 - the kernel decides the act, with or without the row
+            logger.debug("capability check not audited", exc_info=True)
+    return token
+
+
+_ADMIN_GUARDS = frozenset({"admin_guard", "_admin_guard"})
+_USER_GUARDS = frozenset({"user_guard", "_user_guard"})
+
+
+@lru_cache(maxsize=4)
+def _route_tiers(app, _count: int) -> list:
+    """``(methods, path pattern, "admin"|"user"|"")`` for each HTTP route, in serving order."""
+    try:
+        from fastapi.routing import _iter_routes_with_context  # included routers stay wrapped
+        routes = [context or route for route, context in _iter_routes_with_context(app.routes)]
+    except ImportError:
+        routes = list(app.routes)
+    out = []
+    for route in routes:
+        methods, pattern = getattr(route, "methods", None), getattr(route, "path_regex", None)
+        if not methods or pattern is None:
+            continue
+        names, todo = set(), [getattr(route, "dependant", None)]
+        while todo:
+            node = todo.pop()
+            names.add(getattr(getattr(node, "call", None), "__name__", ""))
+            todo.extend(getattr(node, "dependencies", None) or ())
+        out.append((methods, pattern, "admin" if names & _ADMIN_GUARDS
+                    else "user" if names & _USER_GUARDS else ""))
+    return out
+
+
+def route_tier(app, request) -> str:
+    """The tier of the hub guard on the route a request is for, ``""`` when it has none. Read
+    from the route table for a request that is refused before routing; for the audit only."""
+    try:
+        path, root = request.scope["path"], (request.scope.get("root_path") or "").rstrip("/")
+        path = path[len(root):] if root and path.startswith(root + "/") else path
+        for methods, pattern, tier in _route_tiers(app, len(app.routes)):
+            if request.method in methods and pattern.match(path):
+                return tier
+    except Exception:  # noqa: BLE001 - the table is fastapi's own; the refusal stands without it
+        logger.debug("route table unavailable to the auth audit", exc_info=True)
+    return ""
+
+
+def refuse_upgrade(ws, reason: str, detail: str) -> HTTPException:
+    """The refusal of a WebSocket upgrade before its guard runs, recorded in the audit."""
+    submit_auth_event("auth_failure", tier="admin", reason=reason,
+                      client=audit_client(ws), surface="websocket")
+    return HTTPException(403, detail)
 
 
 def direct_local_owner(request: Request) -> bool:

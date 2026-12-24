@@ -26,6 +26,9 @@ API_PREFIX = "/api/workspace"
 class WorkspaceError(Exception):
     """A user-facing workspace failure: ``code`` (stable), ``message``, ``status``, ``extra``."""
 
+    #: The reason the hub's own audit records when the code alone does not say it; never sent.
+    audit_reason: str = ""
+
     def __init__(self, code: str, message: str = "", status: int = 400, **extra: Any) -> None:
         self.code = code
         self.message = message or code.replace("_", " ")

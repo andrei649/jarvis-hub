@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from agents.core.security import browser_session as bs
-from agents.core.security.auth_audit import submit_auth_event
+from agents.core.security.auth_audit import claim_failure_row, submit_auth_event
 from agents.core.web_helpers import nocache_json
 
 from ._deps import _web, admin_guard
@@ -32,17 +32,17 @@ from ._deps import _web, admin_guard
 router = APIRouter(tags=["auth"])
 
 _LOGIN_BODY_LIMIT = 8192
-#: What a sign-in answers for each ``bs.sign_in_refusal``: status, error, message.
+#: What a sign-in answers for each ``bs.sign_in_refusal``: audit reason, status, error, message.
 _REFUSALS = {
-    "origin_mismatch": (403, "csrf_failed", "cross-origin sign-in refused"),
+    "origin_mismatch": ("origin", 403, "csrf_failed", "cross-origin sign-in refused"),
     "no_owner_credential": (
-        409, "no_owner_credential",
+        "no_credential", 409, "no_owner_credential",
         "no owner secret works on this hub: none was set up, or the last one expired or was "
         "revoked. On the machine it runs on, mint one with scripts/token_recover.py rotate admin; "
         "a hub that never had one also takes JARVIS_ADMIN_TOKEN and a restart, and a browser on "
         "that machine is already its owner"),
     "https_required": (
-        403, "https_required",
+        "https_required", 403, "https_required",
         "browser sign-in from another device needs HTTPS: over plain HTTP the session cookie "
         "would be sent to every service on this host. Put the hub behind HTTPS (and the name you "
         "open in JARVIS_ALLOWED_HOSTS), or set JARVIS_ALLOW_INSECURE_SIGNIN=1 to accept "
@@ -59,7 +59,15 @@ def _refuse(status: int, error: str, message: str, **extra: Any) -> JSONResponse
 
 
 def _client(request: Request) -> str:
-    return request.client.host if request.client else ""
+    """The browser's address: what a listed proxy vouches for, else the socket peer."""
+    return _web()._client_ip(request)
+
+
+def _refuse_sign_in(request: Request, reason: str, status: int, error: str,
+                    message: str) -> JSONResponse:
+    """Refuse before the secret is checked, and record why (H512)."""
+    submit_auth_event("auth_failure", tier="admin", reason=reason, client=_client(request))
+    return _refuse(status, error, message)
 
 
 def _loopback(request: Request) -> bool:
@@ -106,10 +114,20 @@ async def auth_session(request: Request):
     refusal = _refusal(request)
     guest = web._live_credential("user")[1]
     session = None
-    if not refusal and bs.cookie_present(request):
-        state, found = await asyncio.to_thread(
-            bs.session_state, request, web._owner_credential_hash_valid, touch=True)
-        session = found if state != bs.NONE else None
+    if bs.cookie_present(request):
+        if refusal:
+            why = _REFUSALS[refusal][0]
+        else:
+            state, session = await asyncio.to_thread(
+                bs.session_state, request, web._owner_credential_hash_valid, touch=True,
+                audit_client=_client(request))
+            why = bs.AUDIT_REASONS.get(state, "")
+        if session:
+            submit_auth_event("auth_success", tier="admin", reason="session",
+                              client=_client(request))
+        elif why:
+            claim_failure_row(request)   # the rate limiter looked at this cookie too
+            submit_auth_event("auth_failure", tier="admin", reason=why, client=_client(request))
     payload = _session_payload(session)
     payload["capabilities"] = {"password": not refusal, "session": not refusal,
                                "token": guest or web._live_credential("admin")[1]}
@@ -136,23 +154,24 @@ async def auth_login(request: Request):
     client = _client(request)
     refusal = _refusal(request)
     if refusal:
-        return _refuse(*_REFUSALS[refusal])
+        return _refuse_sign_in(request, *_REFUSALS[refusal])
     if not bs.is_json(request):
-        return _refuse(415, "unsupported_media_type", "send application/json")
+        return _refuse_sign_in(request, "malformed", 415, "unsupported_media_type",
+                               "send application/json")
     raw = await request.body()
     if len(raw) > _LOGIN_BODY_LIMIT:
-        return _refuse(413, "too_large", "sign-in body too large")
+        return _refuse_sign_in(request, "malformed", 413, "too_large", "sign-in body too large")
     try:
         body = json.loads(raw or b"{}")
     except (ValueError, RecursionError):   # nested past the parser's stack, within the cap
-        return _refuse(422, "invalid_request", "body must be JSON")
+        return _refuse_sign_in(request, "malformed", 422, "invalid_request", "body must be JSON")
     secret = body.get("secret") if isinstance(body, dict) else None
     if not isinstance(secret, str) or not secret.strip() or len(secret) > bs.MAX_SECRET_LENGTH:
-        return _refuse(422, "invalid_request", "secret is required")
+        return _refuse_sign_in(request, "malformed", 422, "invalid_request", "secret is required")
     secret = secret.strip()
     loopback = _loopback(request)
     store = bs.get_session_store()
-    ip = web._client_ip(request) or client
+    ip = client
     attempt, global_wait = None, None
     if not bs.on_this_machine(request, loopback=loopback):
         try:
@@ -200,13 +219,17 @@ async def auth_logout(request: Request):
     Needs no other credential — it can only end the session it is shown — but a
     cross-origin request is refused so another site cannot sign the owner out."""
     if not bs.same_origin(request):
-        return _refuse(403, "csrf_failed", "cross-origin sign-out refused")
+        return _refuse_sign_in(request, "origin", 403, "csrf_failed",
+                               "cross-origin sign-out refused")
     token = bs.cookie_token(request)
     revoked = False
     if token:
         revoked = await asyncio.to_thread(bs.get_session_store().revoke, bs.token_hash(token))
-    if revoked:
-        submit_auth_event("auth_success", tier="admin", reason="sign_out", client=_client(request))
+        if not revoked:
+            claim_failure_row(request)
+        submit_auth_event("auth_success" if revoked else "auth_failure", tier="admin",
+                          reason="sign_out" if revoked else "session_invalid",
+                          client=_client(request))
     response = nocache_json({"signed_in": False, "revoked": revoked})
     bs.clear_session_cookies(response, request)
     return response

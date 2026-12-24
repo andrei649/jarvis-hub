@@ -25,7 +25,7 @@ from agents.core import hub_gateway_updates as updates
 from agents.core import ssh_config_hosts
 from agents.core.app_state import get_orch
 from agents.core.hub_gateways import LOCAL_ID, GatewayError, address, registry
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, presented_capability
 from agents.core.security.browser_session import same_origin
 from agents.core.web_helpers import nocache_json
 
@@ -144,7 +144,7 @@ async def _may_issue(request: Request, label: str) -> None:
         raise links.stop_refusal()
     denied = _admin_kernel_denial(
         get_orch(), "admin.capability_issue", "admin:capability_issue",
-        {"caps": [f"gateway:{label[:60]}"]}, request.headers.get("x-capability-token", ""))
+        {"caps": [f"gateway:{label[:60]}"]}, presented_capability(request))
     if denied is not None:
         raise GatewayError("kernel_denied", "This hub's safety controls refuse new access now.", 403)
 
@@ -159,7 +159,7 @@ async def _may_control(request: Request, action: str, where: str) -> None:
     denied = _admin_kernel_denial(
         get_orch(), "host.control", "host:control",
         {"provider": "gateway", "action": action, "target": where},
-        request.headers.get("x-capability-token", ""))
+        presented_capability(request))
     if denied is not None:
         raise GatewayError("kernel_denied", "This hub's safety controls refuse that now.", 403)
 

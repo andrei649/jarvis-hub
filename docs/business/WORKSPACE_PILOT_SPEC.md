@@ -869,6 +869,16 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   send nothing else, and a non-ASCII login stored earlier fails as `smtp_failed reason=auth_failed`.
   Outgoing email counts as configured when `host` and `from_address` are set; an empty `host` turns it
   off. An unreadable stored password (`SecretStoreError`) → `409 smtp_password_unreadable`.
+- **The hub's own trail (H512).** Each sign-in, sign-out, session refresh, refused invite or reset
+  link (`/invites/lookup` too) and guard decision, and what `GET /session` finds when it is sent a
+  cookie (`session`, `session_invalid`, `https_required`), is also recorded in the hub's audit (`GET /api/admin/audit`, `surface: "workspace"`, tier `user`): the reason and the
+  address, never the email, what was typed or a token (`auth.sign_in_decision`,
+  `auth.note_decision`). Best effort: it never delays or changes the answer, and when 64 rows
+  are waiting a refusal is counted for a later row and any other row is dropped, with a warning in
+  the log. A wrong password,
+  setup code, link or proxy secret (`invalid`) and each sign-in and sign-out are a row each time. Identical admissions,
+  and identical refusals for any other reason, are one row a minute per address; the refusals carry
+  a count, so one address cannot fill the trail by asking again. The account and the exact cause are only in the Workspace trail below.
 - **Audit.** Key = env `JARVIS_AUDIT_KEY`, else a persisted 32-byte key at
   `(JARVIS_KEY_DIR or ~/.config/jarvis)/workspace_audit.key` (0600, created atomically) — always keyed.
   **Key guard (v3.2, review OPS2-01).** The key file is created only while the trail is empty. A
