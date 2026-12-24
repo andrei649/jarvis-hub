@@ -34,7 +34,7 @@ class ImageTurn:
     def begin(self):
         """The conversation's lease is held: rows saved from here on can be this turn's. Returns
         the refusal to answer with when the chat was paused while the question waited for the
-        lease (H060); None when it may run."""
+        lease (H060) or the conversation is at another hub (H085); None when it may run."""
         refused = self.paused()
         if refused is not None:
             return refused
@@ -130,6 +130,15 @@ def _paused(orch, request, session, actor):
                         headers={"Cache-Control": "no-store"})
 
 
+def _elsewhere(orch, session):
+    """H085: the refusal of an image question in a conversation that went to another hub. Asked only once the
+    lease is held, where the asker is known to be the owner: it names the other hub."""
+    moves = getattr(orch, "session_moves", None)
+    said = moves.refusal(session or getattr(orch, "session_id", None)) if moves is not None else ""
+    return JSONResponse({"error": said, "reason": "conversation_elsewhere"}, status_code=409,
+                        headers={"Cache-Control": "no-store"}) if said else None
+
+
 async def respond(request, work, *, session, question, agent, saves):
     """Run *work* (an ``ImageTurn`` in, a JSON response out) for one image question.
 
@@ -144,14 +153,18 @@ async def respond(request, work, *, session, question, agent, saves):
     refused = paused()
     if refused is not None:
         return refused
+
+    def not_now():
+        return _elsewhere(orch, session) or paused()
+
     if "x-nerva-reconnect" not in request.headers:
-        return await work(ImageTurn(request, paused=paused))
+        return await work(ImageTurn(request, paused=not_now))
     session = session or getattr(orch, "session_id", None)
     if orch is None or not session or not actor:
-        return await work(ImageTurn(request, paused=paused))
+        return await work(ImageTurn(request, paused=not_now))
     binding = chat_reconnect.Binding(orch, session, request, question=question, agent=agent, saves=saves)
     instance = (binding.sessions[session] or (None, None))[1]
-    source = _events(ImageTurn(request, binding, paused), work, actor,
+    source = _events(ImageTurn(request, binding, not_now), work, actor,
                      turn_id_from(request.headers.get(TURN_ID_HEADER)), session, agent, instance, agent=agent)
     if binding.bound() and chat_reconnect.make_room():
         return chat_reconnect.start(request, source, binding)

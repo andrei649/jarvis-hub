@@ -3074,10 +3074,11 @@ class Orchestrator:
         return link if link is not None and not self._is_command(text) else None
 
     def _conversation_elsewhere(self, text: str, session_id: str | None) -> str:
-        """H085: why this conversation takes no message here, when it went to another hub. A command still works."""
+        """H085: why this conversation takes no message here, when it went to another hub. A command still
+        works, unless it is a message to the model itself (``/plan``, a bundle)."""
         moves = getattr(self, "session_moves", None)
         said = moves.refusal(session_id or getattr(self, "session_id", None)) if moves is not None else ""
-        return "" if said and self._is_command(text) else said
+        return "" if said and self._is_command(text) and not held_input.waits(self, text) else said
 
     @staticmethod
     def _channel_session_change(text: str, *, reset: bool):

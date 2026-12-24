@@ -79,7 +79,8 @@ With "hand conversations over to this hub" (`--allow sessions`) the invited hub 
 **Remote Members → pick a conversation → hand over** (`nerva rooms hand-over <link id> <conversation id>`). It goes on at the
 other hub with everything that was said, up to the newest hundred messages, without the credentials in it.
 
-It is in one place at a time. While it is there, the hub it left refuses a message in it and says where it is. **take back**
+It is in one place at a time. While it is there, the hub it left refuses a message in it and says where it is, also
+a question about an image and a command that asks the model, such as `/plan`. Commands such as `/status` work. **take back**
 (`nerva rooms take-back <conversation id>`) closes it there and brings it home as a new conversation with what was said
 meanwhile; the old one goes to the archive.
 
