@@ -63,7 +63,10 @@ class ManagedSigningKeyStore:
         if not self.path.exists():
             return "missing"
         try:
-            ManagedSigningKeyStore(self.root, max_versions=self._max_versions).active_identity()
+            fresh = ManagedSigningKeyStore(self.root, max_versions=self._max_versions)
+            if opened := vars(self).get("_cipher"):
+                fresh._cipher = opened      # the one this process signs with; the next start opens its own
+            fresh.active_identity()
         except SigningError as exc:
             return str(exc.__cause__ or exc)
         return None
