@@ -18,6 +18,7 @@ from agents.core.tls_trust import verify_for
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
 from . import cloud_ledger, data_handling
+from .base import ENDPOINT_FAILURE_PREFIX
 from .data_handling import DataHandlingRefused
 from .egress import _record, llm_async_client, mark_custom_request
 from .providers import DEFAULT_REGISTRY
@@ -53,6 +54,10 @@ class _PlanTransport(httpx.AsyncBaseTransport):
             if (send is None or send.used or send.backend is not self.backend or send.task is not asyncio.current_task()
                     or request.method != "POST" or str(request.url) != ENDPOINT or request.content != send.body):
                 raise DataHandlingRefused("ChatGPT plan request changed before dispatch")
+            self.backend._require_turn(self.backend.model)
+            check_physical_destination(request)
+            # H366: only for a message that may go. Every check then runs again, after the wait.
+            await chatgpt_connection.renew_for_chat(self.backend.model, self.backend.generation)
             await data_handling.check_physical_request(request)
             self.backend._require_turn(self.backend.model)
             check_physical_destination(request)
@@ -71,7 +76,10 @@ class _PlanTransport(httpx.AsyncBaseTransport):
         entry = physical_transport_entry(request)
         show_wire_request(wire)
         try:
-            return await self.inner.handle_async_request(wire)
+            response = await self.inner.handle_async_request(wire)
+            if response.status_code == 401:
+                chatgpt_connection.access_refused(token)
+            return response
         finally:
             # Keep the token off the client-level request, response hooks and diagnostics.
             wire.headers.pop("authorization", None)
@@ -91,7 +99,7 @@ class ChatGPTPlanBackend(ResponsesBackend):
     supports_tools = False
     streams_tool_turns = False
     auth_pool = None                    # the plan signs in with one account, never with a list of keys
-    error = "[OpenAI Responses error: ChatGPT plan request could not be completed]"
+    error = f"{ENDPOINT_FAILURE_PREFIX}{_PROVIDER}]"
 
     def __init__(self, model, generation, *, transport=None):
         if not isinstance(model, str) or not model or not isinstance(generation, str) or not generation:

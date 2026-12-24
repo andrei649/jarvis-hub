@@ -1,4 +1,5 @@
 """Normal text and streamed ChatGPT-plan wire contracts, entirely on MockTransport."""
+import asyncio
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ def fixture(monkeypatch):
             raise chatgpt_connection.ConnectionError("connection_changed", 409)
         return "synthetic-plan-bearer"
     monkeypatch.setattr(chatgpt_connection, "access_for_chat", access)
+    monkeypatch.setattr(chatgpt_connection, "renew_for_chat", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(chatgpt_connection, "selected_chat_generation",
                         lambda model: GENERATION if model == MODEL else None)
     # The monitor normally resolves host names to classify them. This fixture has no DNS.

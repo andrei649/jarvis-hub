@@ -3,7 +3,7 @@ import { apiGet, apiPost } from '../api/client';
 import { guardFlags, guardRefusal, type GuardFlags, type GuardRefusal } from '../selection-guard';
 
 type Model = { slug: string; display_name: string };
-type Status = { connected: boolean; selected_model?: string };
+type Status = { connected: boolean; selected_model?: string; account?: string; ended?: boolean };
 
 const PATH = '/api/admin/chatgpt-plan';
 const AUTH_ORIGIN = 'https://auth.openai.com';
@@ -30,11 +30,29 @@ function useRomanian(): boolean {
   return romanian;
 }
 
+const CLAUDE_TERMS = 'https://code.claude.com/docs/en/legal-and-compliance';
+
+/** Why there is no sign-in for the other plan people have. */
+export function ClaudePlanNote() {
+  const ro = useRomanian();
+  return (
+    <li aria-label={ro ? 'plan Claude, indisponibil' : 'Claude plan, not available'}
+      style={{ borderBottom: '1px solid var(--panel-line)', padding: '7px 0' }}>
+      <strong>{ro ? 'Plan Claude (Pro, Max)' : 'Claude plan (Pro, Max)'}</strong>{' '}
+      {ro ? 'Nu poate fi folosit aici: Anthropic nu permite altor aplicații să ofere conectarea la Claude.ai sau să folosească un plan Claude. Folosește o cheie API Anthropic.'
+        : 'Cannot be used here: Anthropic does not permit other apps to offer Claude.ai sign-in or to use a Claude plan. Use an Anthropic API key.'}{' '}
+      <a href={CLAUDE_TERMS} target="_blank" rel="noopener noreferrer">{ro ? 'Regula Anthropic' : 'Anthropic’s rule'}</a>
+    </li>
+  );
+}
+
 /** *onChanged*: the page around this row shows which model is in use. */
 export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
   const ro = useRomanian();
   const [connected, setConnected] = useState<boolean | null>(null);
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  const [account, setAccount] = useState('');
+  const [ended, setEnded] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [models, setModels] = useState<Model[] | null>(null);
   const [choice, setChoice] = useState<Model | null>(null);
@@ -45,13 +63,17 @@ export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
   const sequence = useRef(0);
   const choiceTrigger = useRef<HTMLButtonElement | null>(null);
 
+  const take = (result: Status) => {
+    setConnected(result.connected === true);
+    setSelectedModel(result.connected && typeof result.selected_model === 'string' ? result.selected_model : null);
+    setAccount(typeof result.account === 'string' ? result.account : '');
+    setEnded(result.connected !== true && result.ended === true);
+  };
+
   useEffect(() => {
     const ticket = ++sequence.current;
     apiGet<Status>(PATH, { admin: true })
-      .then(result => { if (ticket === sequence.current) {
-        setConnected(result.connected === true);
-        setSelectedModel(result.connected && typeof result.selected_model === 'string' ? result.selected_model : null);
-      } })
+      .then(result => { if (ticket === sequence.current) take(result); })
       .catch(() => { if (ticket === sequence.current) setMessage(ro ? 'Starea conexiunii nu este disponibilă.' : 'Connection status unavailable.'); });
     return () => { sequence.current++; };
   // The first status read belongs to this mount; language changes do not repeat it.
@@ -64,10 +86,8 @@ export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
     try {
       const result = await apiGet<Status>(PATH, { admin: true });
       if (ticket !== sequence.current) return;
-      const nowConnected = result.connected === true;
-      setConnected(nowConnected); setUrl(null);
-      setSelectedModel(nowConnected && typeof result.selected_model === 'string' ? result.selected_model : null);
-      if (!nowConnected) { setModels(null); setChoice(null); setConsent(null); }
+      take(result); setUrl(null);
+      if (result.connected !== true) { setModels(null); setChoice(null); setConsent(null); }
     } catch {
       if (ticket === sequence.current) setMessage(ro ? 'Starea conexiunii nu este disponibilă.' : 'Connection status unavailable.');
     } finally { if (ticket === sequence.current) setBusy(false); }
@@ -152,8 +172,7 @@ export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
     try {
       await apiPost('/api/admin/chatgpt-plan/disconnect', {}, { admin: true });
       if (ticket === sequence.current) {
-        setConnected(false);
-        setSelectedModel(null);
+        take({ connected: false });
         onChanged?.();
         setMessage(ro ? 'Conexiunea ChatGPT a fost eliminată local din acest hub.'
           : 'ChatGPT connection removed from this hub locally.');
@@ -171,9 +190,13 @@ export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
         <span>{ro ? 'conectare cont · fără cheie API' : 'account connection · no API key'}</span>
         <span>{connected === null ? (ro ? 'se verifică…' : 'checking…')
           : connected ? (ro ? 'conectat' : 'connected') : (ro ? 'neconectat' : 'not connected')}</span>
+        {account && <span>{account}</span>}
         {connected && selectedModel && <span>{ro ? `Selectat pentru conversații: ${selectedModel}`
           : `Selected for chat: ${selectedModel}`}</span>}
       </div>
+      {ended && <div role="alert" style={{ marginTop: 6 }}>{ro
+        ? 'ChatGPT a încheiat această conectare. Conectează-te din nou, apoi alege modelul pentru conversații.'
+        : 'ChatGPT ended this sign-in. Sign in again, then choose the model for chat.'}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
         {!connected && <button className="tool-btn" disabled={busy && !url} onClick={() => void connect()}>
           {ro ? 'Continuă cu ChatGPT' : 'Continue with ChatGPT'}</button>}

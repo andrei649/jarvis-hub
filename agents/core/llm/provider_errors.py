@@ -259,6 +259,9 @@ def _without_status(exc: BaseException) -> str:
 
     if _stopped_here(exc):
         return "not_sent"
+    kind = getattr(exc, "failure_kind", "")      # H366: the sign-in's own refusals name theirs
+    if kind in FAILURE_KINDS:
+        return kind
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)):
         return "unreachable"
     # A read that ended says nothing was refused and nothing was too long: the other side was

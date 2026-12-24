@@ -64,7 +64,17 @@ export const FAILURE_RO: Record<string, readonly [string, string]> = {
   no_model: ['Niciun model nu a putut prelua mesajul.', 'Pornește LM Studio sau Ollama, ori alege un model din cloud în Setări.'],
 };
 
+/** The ChatGPT plan is signed in to and has no key: its own words for the two codes that name one. */
+const SIGN_IN_RO: Record<string, readonly [string, string]> = {
+  auth: ['Conectarea ta la ChatGPT s-a încheiat.', 'Conectează-te din nou din Consolă > Start > Integrări > Plan ChatGPT, apoi alege din nou modelul.'],
+  refused: ['Planul ChatGPT nu a acceptat conectarea ta.', 'Întreabă din nou: Nerva reînnoiește întâi conectarea. Dacă refuzul rămâne, conectează-te din nou din Consolă > Start > Integrări > Plan ChatGPT; poate că planul sau spațiul de lucru nu permite folosirea în alte aplicații.'],
+  rate_limited: ['Limita planului tău ChatGPT este atinsă deocamdată.', 'ChatGPT arată cât s-a folosit la Setări > Utilizare (chatgpt.com/settings/usage). Întreabă din nou mai târziu sau alege alt model.'],
+};
+
 function shown(failure: TurnFailure, lang?: string): readonly [string, string] {
+  const signIn = lang === 'ro' && failure.provider === 'chatgpt-plan'
+    ? SIGN_IN_RO[failure.code === 'auth' && failure.status ? 'refused' : failure.code] : undefined;
+  if (signIn) return signIn;
   const ro = lang === 'ro' ? FAILURE_RO[failure.code] : undefined;
   if (!ro) return [`${failure.title}.`, failure.action];
   const who = failure.provider ?? (failure.source === 'local' ? 'Modelul local' : 'Furnizorul modelului');

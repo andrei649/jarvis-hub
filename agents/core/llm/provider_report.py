@@ -275,8 +275,9 @@ async def _plan_row(profile: ProviderProfile) -> dict:
 
     async def ask() -> dict:
         try:
-            if not (await asyncio.to_thread(chatgpt_connection.status))["connected"]:
-                return {"verdict": "not_configured"}
+            state = await asyncio.to_thread(chatgpt_connection.status)
+            if not state["connected"]:
+                return {"verdict": "auth_failed" if state.get("ended") else "not_configured"}
             return {"verdict": "ok", "models": len((await chatgpt_connection.models())["models"])}
         except chatgpt_connection.ConnectionError as exc:
             return {"verdict": _PLAN_VERDICTS.get(exc.reason, "not_checkable"), "reason": exc.reason}

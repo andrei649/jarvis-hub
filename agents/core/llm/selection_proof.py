@@ -88,6 +88,7 @@ class Route:
     keys: tuple[str, ...] = field(default=(), repr=False)
     key_kind: str = "key"      # "key" | "sign-in" | "none"
     comparable: bool = True    # whether ``keys`` is what the request's key must be one of
+    sign_in: str = field(default="", repr=False)    # which sign-in this is; its access token changes by the hour
     problem: str = ""          # why it cannot answer, "" when it can
     when: str = ""
     used: bool = False         # whether some chat can take it
@@ -142,7 +143,8 @@ def _hint(value: str) -> str | None:
 
 
 def _fingerprint(route: Route) -> str:
-    material = json.dumps([route.provider, route.model, route.address, route.key_name, sorted(route.keys), route.behind])
+    material = json.dumps([route.provider, route.model, route.address, route.key_name, sorted(route.keys), route.behind,
+                           route.sign_in])
     return hmac.new(_SALT, material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -247,7 +249,18 @@ def _compatible(router: Any, provider: str) -> Route:
         route.key_name = "its saved key" if runtime.endpoint.auth_type != "none" else ""
         route.key_kind = "key" if runtime.endpoint.auth_type != "none" else "none"
     elif provider == "chatgpt-plan":
-        route.key_kind, route.key_name, route.comparable = "sign-in", "your ChatGPT sign-in", False
+        from agents.core import chatgpt_connection
+
+        account, route.sign_in, _access = chatgpt_connection.signed_in()
+        route.key_kind = "sign-in"
+        route.key_name = f"your ChatGPT sign-in{f' ({account})' if account else ''}"
+        # The router keeps its adapter after the sign-in has ended, and no chat can use it then.
+        try:
+            covered = chatgpt_connection.selected_chat_generation(model)
+        except chatgpt_connection.ConnectionError:
+            covered = None
+        if covered is None or covered != getattr(backend, "generation", None):
+            backend = None
     elif getattr(backend, "_selected_provider_runtime", None) is not None:
         # Only the package's own runtime may read its key; the wire shows that one was sent.
         route.key_name, route.comparable = "the key saved for its package", False
@@ -260,7 +273,8 @@ def _compatible(router: Any, provider: str) -> Route:
         route.problem = (
             "It is chosen, but the endpoint, its key or your consent for it is not usable. Activate it again below."
             if provider.startswith("custom") else
-            "It is chosen, but you are not signed in, or the sign-in no longer covers this model."
+            "It is chosen, but you are not signed in, or the sign-in no longer covers this model. Sign in, or choose "
+            "the model again, on the ChatGPT plan row below."
             if provider == "chatgpt-plan" else
             "It is chosen, but no model is set for it." if not model else
             f"It is chosen, but no key is set ({route.key_name})." if not route.keys else
@@ -583,8 +597,14 @@ class _Seen:
     matches: bool
 
 
-def _look(request: Any, keys: tuple[str, ...]) -> _Seen:
+def _look(request: Any, route: Route) -> _Seen:
     from agents.core.turn_usage import _wire_model
+
+    keys = route.keys
+    if route.key_kind == "sign-in":          # read as the request leaves: the send may have renewed it
+        from agents.core.chatgpt_connection import signed_in
+
+        keys = signed_in()[2:]
 
     presented = ""
     for name in _KEY_HEADERS:
@@ -807,7 +827,7 @@ async def _call(router: Any, route: Route, system: str) -> _Call:
                 with cloud_dispatch(disclosure), data_handling.physical_request_scope(check), \
                         model_usage_scope(model=route.model, route=route.route, agent_id=METER_NAME), \
                         text_usage_scope(counted.append), \
-                        watching(lambda request: seen.append(_look(request, route.keys))):
+                        watching(lambda request: seen.append(_look(request, route))):
                     answer = await route.backend.generate(route.model, MESSAGE, system=system,
                                                           max_tokens=MAX_TOKENS)
         except data_handling.DataHandlingRefused as exc:
@@ -843,12 +863,15 @@ def _verdict(route: Route, seen: list[_Seen], failed: str, failure: Any) -> dict
         return says("other_model", f"The request asked for {last.model}, not for {route.model}.")
     if route.key_kind != "none" and not last.carried:
         return says("no_key", f"The request to {route.host} carried no key.")
+    if route.key_kind == "sign-in" and not last.matches:
+        return says("other_key", f"The request to {route.host} carried a sign-in that is not the one saved now "
+                                 f"({route.key_name}). Restart the hub, then check again.")
     if route.key_kind == "key" and route.comparable and not last.matches:
         return says("other_key", f"The request to {route.host} carried a key that is not the one saved now "
                                  f"({route.key_name}). Restart the hub, then check again.")
     carried = {"key": f"with {route.key_name}" if route.key_name.startswith(("its", "the")) else
                f"with the saved key ({route.key_name})",
-               "sign-in": "with your ChatGPT sign-in", "none": "with no key"}[route.key_kind]
+               "sign-in": f"with {route.key_name}", "none": "with no key"}[route.key_kind]
     left = f"The request for {route.model} went to {route.host} {carried}"
     if not failed and not route.chosen:
         return says("other_selected", f"{left}, and {route.name} answered, but this is not what you chose. {route.behind}")

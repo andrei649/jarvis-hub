@@ -162,6 +162,20 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   the line and "connect" appears, without a restart. They are stored like a key and "remove your
   app" takes them out. A stored sign-in that can no longer be read shows as "damaged sign-in":
   connect again, or disconnect to remove it.
+- **Your ChatGPT plan instead of API credits.** On the **ChatGPT plan** row press "Continue with
+  ChatGPT", allow it on OpenAI's page, then choose a model. Your messages in the desktop chat are
+  then answered with the allowance of your Plus or Pro plan. The row names the account, and "send a
+  test message" proves that the request carries that account's sign-in and no key.
+  OpenAI's access lasts an hour: Nerva renews it when you write, and each renewal is a row in the
+  audit log. If you are offline the message fails and the sign-in stays; if you removed Nerva in
+  ChatGPT's settings, or did not use it for 30 days, the row says that the sign-in has ended. No
+  other model answers in its place, except from a fallback list you made yourself. The plan answers text in your own desktop chat: tools,
+  Telegram, scheduled jobs and guests need a key or a local model, and Frigga, Ultron and Howard
+  stay local.
+- **A Claude plan cannot be used.** Anthropic's [rule](https://code.claude.com/docs/en/legal-and-compliance)
+  (read on 24 December 2026): it "does not permit third-party developers to offer Claude.ai login into
+  their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on
+  behalf of their users". Claude therefore needs an Anthropic API key here.
 - **Local servers.** Set where LM Studio and Ollama listen; it is used at once, here and in the
   Admin settings. Accepted are this machine and names or addresses Nerva knows as your own network
   (`192.168.…`, one-word names, `.local`, `.lan`). For another one that is yours, such as

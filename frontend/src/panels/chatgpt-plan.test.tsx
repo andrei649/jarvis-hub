@@ -2,6 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { IntegrationsPanel } from './integrations';
+import { TurnFailureNote, type TurnFailure } from '../turn-failure';
 
 const AUTH_URL = 'https://auth.openai.com/api/accounts/authorize?state=synthetic';
 const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body });
@@ -232,5 +233,40 @@ describe('ChatGPT plan in Integrations', () => {
     render(<IntegrationsPanel />);
     const card = await screen.findByRole('listitem', { name: /ChatGPT plan/i });
     expect(await within(card).findByText('Selected for chat: gpt-synthetic')).toBeTruthy();
+  });
+
+  it('names the connected account, says when ChatGPT ended the sign-in, and starts the next one from there', async () => {
+    let status: Record<string, unknown> = { connected: true, account: 'owner@example.invalid', selected_model: 'first' };
+    hub(() => reply(status));
+    render(<IntegrationsPanel />);
+    const card = await screen.findByRole('listitem', { name: /ChatGPT plan/i });
+    expect(await within(card).findByText('owner@example.invalid')).toBeTruthy();
+    expect(within(card).queryByRole('alert')).toBeNull();
+    status = { connected: false, account: 'owner@example.invalid', ended: true };
+    fireEvent.click(within(card).getByRole('button', { name: /Refresh connection/i }));
+    expect((await within(card).findByRole('alert')).textContent).toMatch(/ended this sign-in.*sign in again/i);
+    expect(within(card).getByRole('button', { name: 'Continue with ChatGPT' })).toBeTruthy();
+    expect(within(card).queryByText(/Selected for chat/)).toBeNull();
+  });
+
+  it('says why there is no sign-in for a Claude plan, with the rule and what to use instead', async () => {
+    hub(() => reply({ connected: false }));
+    render(<IntegrationsPanel />);
+    const row = await screen.findByRole('listitem', { name: 'Claude plan, not available' });
+    expect(row.textContent).toMatch(/Anthropic does not permit other apps.*Use an Anthropic API key/);
+    expect(within(row).getByRole('link').getAttribute('href')).toBe('https://code.claude.com/docs/en/legal-and-compliance');
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('tells a chat that lost the sign-in to sign in again, never to replace a key, in both languages', () => {
+    const failure: TurnFailure = { code: 'auth', source: 'provider', title: 'Your ChatGPT sign-in has ended', action: 'Sign in again.',
+      provider: 'chatgpt-plan', model: 'first', status: null, retryable: false, retry_after: null, billing_url: null };
+    const { rerender, container } = render(<TurnFailureNote failure={failure} lang="en" />);
+    expect(container.textContent).toContain('Your ChatGPT sign-in has ended. Sign in again.');
+    rerender(<TurnFailureNote failure={failure} lang="ro" />);
+    expect(container.textContent).toMatch(/Conectează-te din nou/);
+    expect(container.textContent).not.toMatch(/Înlocuiește cheia/);
+    rerender(<TurnFailureNote failure={{ ...failure, status: 401 }} lang="ro" />);
+    expect(container.textContent).toMatch(/Nerva reînnoiește întâi conectarea/);
   });
 });

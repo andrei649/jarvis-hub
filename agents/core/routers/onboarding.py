@@ -469,8 +469,8 @@ def _starter_outcomes(
         }
 
     model_setup = (
-        "Start a local model, or connect an API account. ChatGPT Plus and Claude Pro "
-        "subscriptions do not include API access."
+        "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. "
+        "Anthropic does not let other apps use a Claude plan: Claude needs an API key."
     )
     google_ready = plugin_live.get("gmail", False) and plugin_live.get(
         "google-calendar", False

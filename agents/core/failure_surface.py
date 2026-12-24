@@ -97,6 +97,18 @@ _LOCAL_ACTIONS: Final = {
     "overloaded": "Wait for its other work to end, then ask again.",
     "model_not_found": "Download or load the model there, or choose another one.",
 }
+#: H366 — where the ChatGPT plan's account is, instead of the words for a saved key.
+_SIGN_IN = {
+    "auth": ("Your ChatGPT sign-in has ended",
+             "Sign in again under Console > Start > Integrations > ChatGPT plan, then choose the model again."),
+    # Refused by an answer of the provider, not while renewing: the next message renews first.
+    "refused": ("{who} did not accept your sign-in",
+                "Ask again: Nerva renews the sign-in first. If it stays refused, sign in again under Console > Start > "
+                "Integrations > ChatGPT plan; your plan or its workspace may also not allow use in other apps."),
+    "rate_limited": ("Your ChatGPT plan's limit is reached for now",
+                     "ChatGPT shows what is used under Settings > Usage (chatgpt.com/settings/usage). Ask again later, "
+                     "or choose another model."),
+}
 _MODEL = re.compile(r"[\w./:@+-]{1,128}")
 #: The longest wait worth naming in seconds; longer ones are said in minutes.
 _LONG_WAIT = 120
@@ -132,10 +144,12 @@ def error_surface(failure: Any, *, owner: bool = True) -> dict:
     model = failure.model if failure.model and _MODEL.fullmatch(failure.model) else None
     who = _provider_name(failure.provider) if owner else "The model provider"
     named = f"the model {model}" if owner and model else "the model"
-    title = _TITLES[code].format(who=who, model=named)
+    refused = code == "auth" and failure.status is not None
+    own = _SIGN_IN.get("refused" if refused else code) if owner and failure.provider == "chatgpt-plan" else None
+    title = (own[0] if own else _TITLES[code]).format(who=who, model=named)
     wait = failure.retry_in if code == "rate_limited" and failure.retry_in else None
     action = (_wait_words(wait) if wait else
-              (_LOCAL_ACTIONS.get(code) if local else None) or _ACTIONS[code])
+              own[1] if own else (_LOCAL_ACTIONS.get(code) if local else None) or _ACTIONS[code])
     return {
         "code": code, "source": source, "title": title, "action": action,
         "provider": failure.provider if owner and source != "gateway" else None,
