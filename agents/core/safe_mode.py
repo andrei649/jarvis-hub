@@ -234,6 +234,20 @@ def stricter(key: str, owner, shipped):
     return order[min(owner_rank, order.index(shipped))]
 
 
+def served(key: str, value) -> tuple[bool, object]:
+    """Whether a hub in safe mode has the setting *key* at all when its value is *value*,
+    and the value it has: what :func:`override_settings` does to one setting, whether or not
+    safe mode is on here (a view of a normal hub names it)."""
+    if key in FORCED_SETTINGS:
+        return True, stricter(key, value, shipped_default(key))
+    if key in UNSEEDED_SETTINGS:
+        return False, None
+    if key in ABSENT_SETTINGS:
+        kept = stricter_overrides(value)
+        return bool(kept), kept or None
+    return True, value
+
+
 def override_settings(flat: dict) -> dict:
     """H490 — the runtime settings as safe mode serves them: every loosening key at the
     stricter of its value and its shipped default, every unseeded one absent. A copy;

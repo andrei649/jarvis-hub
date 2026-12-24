@@ -696,6 +696,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/platform_commands.py",
         # H507: an owner's off for the code-pattern warnings reads as on in safe mode.
         "agents/core/code_guidance.py",
+        # H248: `--explain` names what a hub in safe mode uses instead of the value in effect.
+        "agents/core/config_resolve.py",
         "agents/core/heartbeat.py",
         # Saved Chat work stays dormant. The owner can still inspect or clear it.
         "agents/core/session_background.py",

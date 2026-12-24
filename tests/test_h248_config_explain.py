@@ -434,6 +434,47 @@ def test_the_record_of_the_pins_is_written_only_when_it_changes_and_never_holds_
     assert SECRET not in json.dumps(config_resolve.explain(f"{category}.{key}"))
 
 
+def test_a_running_hub_records_its_pins_again_when_the_store_lost_the_record(managed, monkeypatch):
+    """A settings store that was put back from a copy, or lost its record, under a running hub gets
+    the pins in force again at the next load. A record the hub cannot fill is not rewritten on
+    every load."""
+    hub = _hub()
+    _edit_pins(managed, "llm:\n  cloud_fallback: never\n")
+    hub.load_runtime_settings()
+    copy = settings_db.DB_PATH.with_name("copy.db")
+
+    def meta(sql: str, *args) -> None:
+        conn = settings_db.get_conn()
+        with conn:
+            conn.execute(sql, args)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+
+    def put_back_an_older_copy() -> None:
+        meta("UPDATE settings_meta SET value=? WHERE key='pins_in_force'",
+             json.dumps({"llm.cloud_fallback": {"source": str(managed / "config.yaml"), "value": "on-demand"}}))
+        copy.write_bytes(settings_db.DB_PATH.read_bytes())
+        for path in settings_db.DB_PATH.parent.glob(settings_db.DB_PATH.name + "-*"):
+            path.unlink()
+        os.replace(copy, settings_db.DB_PATH)
+
+    for lose in (lambda: meta("DELETE FROM settings_meta WHERE key='pins_in_force'"),
+                 lambda: meta("UPDATE settings_meta SET value='{' WHERE key='pins_in_force'"),
+                 put_back_an_older_copy):
+        lose()
+        hub.load_runtime_settings()
+        assert settings_db._recorded_pins()["llm.cloud_fallback"].value == "never"
+
+    writes = []
+    real = settings_db._write_pin_record
+    monkeypatch.setattr(settings_db, "_write_pin_record", lambda *a: (writes.append(a), real(*a)))
+    monkeypatch.setattr(settings_db, "_pin_entry", lambda *a: 1 / 0)         # nothing can be encrypted
+    meta("DELETE FROM settings_meta WHERE key='pins_in_force'")
+    for _ in range(3):
+        hub.load_runtime_settings()
+    assert len(writes) == 1 and settings_db._recorded_pins() == {}
+
+
 def test_a_posture_gives_every_reader_the_forced_value(managed):
     """The selected posture forces a value for every reader; the administrator's pin beats it,
     removing the pin while the hub runs hands the setting back to the posture, and deselecting
@@ -529,3 +570,73 @@ def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart
     home.write_text("# NERVA_OLLAMA_URL removed\n", encoding="utf-8")     # the owner removes it
     start()
     agree(None, None)
+
+
+def _loose_values() -> dict[str, object]:
+    """For each setting safe mode tightens, a value looser than the one that ships."""
+    from agents.core import safe_mode
+
+    out: dict[str, object] = {}
+    for name, rule in safe_mode.FORCED_SETTINGS.items():
+        shipped = safe_mode.shipped_default(name)
+        if rule == "subset":
+            out[name] = [*shipped, "h248_extra_tool"]
+        elif isinstance(rule, tuple):
+            out[name] = rule[-1]
+        else:
+            out[name] = not shipped if isinstance(shipped, bool) else shipped + 1
+    return out
+
+
+def test_explain_names_what_a_hub_in_safe_mode_uses_instead(managed, monkeypatch):
+    """A hub started in safe mode takes the stricter value of some settings. --explain says which
+    value that is, for every setting where it differs, and it is the one such a hub has."""
+    from agents.core import safe_mode
+
+    for name in (*safe_mode.FORCED_SETTINGS, *safe_mode.ABSENT_SETTINGS):       # as shipped: nothing to say
+        assert "safe_mode" not in config_resolve.explain(name), name
+    loose = _loose_values()
+    monkeypatch.setattr(settings_db, "validate_category", lambda *a, **k: [])      # no limit of a kind here
+    for name, value in loose.items():
+        settings_db.put_category(name.split(".")[0], {name.split(".", 1)[1]: value})
+    settings_db.put_category("autonomy", {"agent_modes": {"jarvis": "auto", "friday": "ask"}})
+    names = [*loose, "autonomy.agent_modes", "memory.recall_enabled", "llm.tool_loop_max_iterations"]
+    normal = {name: config_resolve.explain(name) for name in names}
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
+    hub = _hub()
+    hub.load_runtime_settings()
+    differs = set()
+    for name, view in normal.items():
+        inside = hub._runtime_settings.get(name)
+        assert view.get("safe_mode", {"value": view["value"]}) == {"value": inside}, name
+        if "safe_mode" in view:
+            assert inside != view["value"], name
+            differs.add(name)
+    assert {"llm.cloud_fallback", "product.posture", "autonomy.agent_modes", "llm.guest_tools"} <= differs
+    assert "memory.recall_enabled" in differs                    # the posture forced it, and safe mode turns that off
+    assert "llm.tool_loop_max_iterations" not in differs
+    monkeypatch.delenv("JARVIS_SAFE_MODE")
+    code, out, err = _run(["config", "get", "llm.cloud_fallback", "--explain"])
+    shipped = safe_mode.shipped_default("llm.cloud_fallback")
+    assert code == EXIT_OK and f"a hub started in safe mode uses {json.dumps(shipped)}" in out, out + err
+
+
+def test_the_safe_mode_line_never_shows_what_a_reference_stands_for(managed, monkeypatch):
+    monkeypatch.setenv("H248_TOOLS", "h248_hidden_tool")
+    settings_db.put_category("llm", {"guest_tools": ["${env:H248_TOOLS}"]})
+    assert settings_db.get_value("llm", "guest_tools") == ["h248_hidden_tool"]
+    view = config_resolve.explain("llm.guest_tools")
+    assert view["safe_mode"] == {} and "h248_hidden_tool" not in json.dumps(view)
+    code, out, _ = _run(["config", "get", "llm.guest_tools", "--explain"])
+    assert code == EXIT_OK and "a hub started in safe mode uses a stricter value" in out, out
+
+
+def test_a_setting_safe_mode_drops_is_said_to_be_left_out(managed):
+    settings_db.get_category("learning")
+    conn = settings_db.get_conn()                    # no declaration: only a store from elsewhere has the row
+    with conn:
+        conn.execute("INSERT INTO settings (category, key, value) VALUES ('learning', 'auto_promote', 'true')")
+    conn.close()
+    assert config_resolve.explain("learning.auto_promote")["safe_mode"] == {"left_out": True}
+    code, out, _ = _run(["config", "get", "learning.auto_promote", "--explain"])
+    assert code == EXIT_OK and "a hub started in safe mode leaves it out" in out, out

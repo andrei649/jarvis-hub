@@ -127,7 +127,33 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
         result["expands"] = True
     if overlay:                         # what the owner saved, back in effect with the posture off
         result["saved"] = _masked(row.get("value"), secret)
+    if row is not None:
+        inside = _in_safe_mode(category, key, row, secret)
+        if inside is not None:
+            result["safe_mode"] = inside
     return result
+
+
+def _in_safe_mode(category: str, key: str, row: Mapping[str, Any], secret: bool) -> dict[str, Any] | None:
+    """What a hub started in safe mode uses instead of the value in effect (H490), or None when it
+    uses the same: ``{"value": …}``, ``{"left_out": True}`` for a setting it does not read, and
+    ``{}`` when a reference supplies the value, which a view does not show."""
+    from agents.core import safe_mode, settings_db
+
+    if not row.get("overlay") and f"{category}.{key}" not in {
+            *safe_mode.FORCED_SETTINGS, *safe_mode.UNSEEDED_SETTINGS, *safe_mode.ABSENT_SETTINGS}:
+        return None                             # nothing else changes, and a map asks for many
+    used = settings_db.get_value(category, key, row.get("value"))
+    # safe mode turns the posture off: what counts there is the saved value (a pin beats both)
+    base = settings_db._interpolated(category, key, row.get("value")) if row.get("overlay") else used
+    present, inside = safe_mode.served(f"{category}.{key}", base)
+    if not present:
+        return {"left_out": True} if used not in (None, {}) else None
+    if inside == used:
+        return None
+    if base != row.get("value") and inside != base:
+        return {}
+    return {"value": _masked(row.get("value") if inside == base else inside, secret)}
 
 
 def explain_env(name: str, environ: Mapping[str, str]) -> dict[str, Any] | None:

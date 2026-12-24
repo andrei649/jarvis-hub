@@ -1123,30 +1123,35 @@ _REFERENCED_PINS: dict[tuple[str, str], bool] = {}
 # record names. The owner can write the store: the record is what the hub said, not the
 # administrator's word, and a hub never prefers it to a pin it read itself.
 _PIN_RECORD = "pins_in_force"
-_pin_record_written: tuple[str, str] | None = None
+_pin_record_written: tuple | None = None
 
 
-def _recorded_pins() -> dict[str, _Pin]:
-    """The pins this profile's hub recorded, as ``{"category.key": pin}``; {} without a record."""
+def _pin_record() -> dict[str, Any] | None:
+    """The record as the store holds it; None when there is none that can be read."""
     try:
         if not DB_PATH.exists():
-            return {}
+            return None
         conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
         try:
             row = conn.execute("SELECT value FROM settings_meta WHERE key=?", (_PIN_RECORD,)).fetchone()
         finally:
             conn.close()
-        entries = json.loads(row[0]) if row is not None else {}
+        entries = json.loads(row[0]) if row is not None else None
     except (OSError, sqlite3.Error, ValueError, TypeError):
-        return {}                                       # an older store, or nothing readable
+        return None                                     # an older store, or nothing readable
+    return entries if isinstance(entries, dict) else None
+
+
+def _recorded_pins() -> dict[str, _Pin]:
+    """The pins this profile's hub recorded, as ``{"category.key": pin}``; {} without a record."""
     out: dict[str, _Pin] = {}
-    for name, entry in entries.items() if isinstance(entries, dict) else ():
+    for name, entry in (_pin_record() or {}).items():
         if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
             continue
         try:
             value = (json.loads(_get_field_cipher().decrypt_value(entry["sealed"])) if "sealed" in entry
                      else entry["value"])
-        except Exception:  # noqa: BLE001 — a lost key or a damaged entry records nothing
+        except Exception:  # noqa: BLE001  # nosec B112 — a lost key or a damaged entry records nothing
             continue
         out[name] = _Pin(value, entry["source"], bool(entry.get("referenced")), True)
     return out
@@ -1209,10 +1214,12 @@ def record_pins_in_force() -> None:
                 pins[name] = _Pin(_LAST_VALID_PIN[(category, key)], pin.source, _REFERENCED_PINS.get((category, key), False), True)
             elif name in recorded and recorded[name].source == pin.source:
                 pins[name] = recorded[name]
-        # Compared as a digest: this process writes a given record once, so two hubs that
-        # kept different pins do not write over each other on every load.
-        mark = (_db_path_key(), hashlib.sha256(repr(sorted(pins.items())).encode()).hexdigest())
-        if pins != recorded and _pin_record_written != mark:
+        # Compared as a digest: this process writes a given record once into a given file, so
+        # two hubs that kept different pins do not write over each other on every load. A
+        # store put back from a copy is another file, and one without a record gets it again.
+        at = DB_PATH.stat()
+        mark = (_db_path_key(), at.st_dev, at.st_ino, hashlib.sha256(repr(sorted(pins.items())).encode()).hexdigest())
+        if pins != recorded and (_pin_record_written != mark or _pin_record() is None):
             _write_pin_record(pins)
             _pin_record_written = mark
     except Exception:  # noqa: BLE001 — a record that cannot be written changes nothing in the hub

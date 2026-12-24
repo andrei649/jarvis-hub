@@ -323,8 +323,9 @@ readers in the hub and a new `nerva` command settle on one value within 30 s:
 - While the managed configuration has any problem, the hub uses no model fallback and
   `nerva config fallbacks` says so, whatever `llm.local_fallbacks` shows.
 - The command shows a `${env:NAME}` reference as written, never what it stands for.
-- Safe mode is left out: a hub started in it uses stricter limits for some settings, which the
-  command does not show.
+- A hub started in safe mode uses stricter limits for some settings and no posture. The command and
+  the Settings page show the value without safe mode, and where the two differ, `--explain` adds what
+  a hub in safe mode uses.
 
 An environment value, such as a provider key or `NERVA_HARDENED`, can be set in five places.
 The first place that sets it wins:

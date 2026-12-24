@@ -3068,6 +3068,12 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     if "saved" in view:
         ctx.say(f"  saved: {json.dumps(view['saved'], ensure_ascii=False)}, not in effect while the selected posture "
                 "forces the value")
+    if "safe_mode" in view:
+        inside = view["safe_mode"]
+        ctx.say("  a hub started in safe mode "
+                + ("leaves it out and uses what the code does without it" if inside.get("left_out") else
+                   f"uses {json.dumps(inside['value'], ensure_ascii=False)}" if "value" in inside else
+                   "uses a stricter value"))
     if view.get("note"):
         ctx.say(f"  note: {view['note']}")
     return EXIT_OK
