@@ -2,7 +2,10 @@
    a search across every category, per-category reset, and moving a configuration to
    another box as JSON.
 
-   - Search matches a setting's category.key and its label, across all categories.
+   - Search matches a setting's category.key and its label, across all categories; the words
+     may come in any order and without diacritics.
+   - A setting has an address of its own (H207: `#setting=memory.context_engine`), so another
+     page can say "this is off" and lead to the field.
    - Reset puts one category back to its declared values. It asks first (a second
      click), since the owner's values in that category are gone once it runs.
    H259 — the reset shows what it would change before its second step (the hub's dry
@@ -24,6 +27,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
+import { pageHref } from '../hud-routing';
 // `note` is also every component's own status-string state here, so the kit's style is noteS.
 import { codeS, inpS, mono, note as noteS, refusalReason } from '../panel-kit';
 import { refusedWhy } from './retention';
@@ -36,12 +40,29 @@ export const RESEED_PATH = '/api/admin/settings/reseed';
 export const RESETS_PATH = '/api/admin/settings/resets';
 export const UNDO_PATH = '/api/admin/settings/undo';
 
-/** Whether a setting matches the search text: its category.key or its label. */
+const folded = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** Whether a setting matches the search text: each of its words is in the category.key or the label. */
 export function settingMatches(cat: string, it: any, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return `${cat}.${it?.key ?? ''}`.toLowerCase().includes(q)
-    || String(it?.label ?? '').toLowerCase().includes(q);
+  const text = folded(`${cat}.${it?.key ?? ''} ${it?.label ?? ''}`);
+  return folded(query).split(/\s+/).every((word) => text.includes(word));
+}
+
+/** The setting a page address names ('#setting=memory.context_engine'), or ''. */
+export function linkedSetting(hash: string = window.location.hash): string {
+  if (hash === '#daily-cloud-limit') return 'llm.daily_cost_cap_usd';
+  const name = new URLSearchParams(hash.slice(1)).get('setting') ?? '';
+  return /^\w+\.\w+$/.test(name) ? name : '';
+}
+
+/** The address of one setting's field. */
+export const settingHref = (name: string): string => `${pageHref('/v2/console/settings')}#setting=${name}`;
+
+/** Of the values a save sent, the ones the hub stored: not those it left out and named. */
+export function storedKeys(cat: string, sent: Record<string, any>, answer: any): string[] {
+  const left = new Set(['skipped', 'managed', 'unchanged', 'gated'].flatMap((name) =>
+    Array.isArray(answer?.[name]) ? answer[name].map(String) : []));
+  return Object.keys(sent).map((key) => `${cat}.${key}`).filter((name) => !left.has(name) && !left.has(name.slice(cat.length + 1)));
 }
 
 /** The hub's refusal as a list: an import's 422 carries every reason in `details`. */

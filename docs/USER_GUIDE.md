@@ -298,6 +298,16 @@ Settings & secrets (encrypted at rest), the **security audit log** (verifiable),
 outbound calls), **capability readiness** (`/api/metrics/capabilities`), **north-star +
 guardrail** metrics (`/api/metrics/north-star`), APM, and the **kill-switch**.
 
+### Find and change a setting
+
+- **Search every setting** by any words of its name or description, in any order, with or
+  without diacritics.
+- The name of a setting is a link to its own field. An address that ends in
+  `#setting=memory.context_engine` opens the page with that field found, marked and ready to edit.
+- **Save** sends only what you changed and names it when the hub has stored it. An edit that
+  comes back to the stored value is no change. Nothing is saved while you type: several settings
+  decide what Nerva may do, so a change is always a step of its own.
+
 ### Settings → Configuration
 
 One box that changes any value by its name, and the map of where everything is:

@@ -41,7 +41,7 @@ import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, Chec
 import { SessionsPanel } from './panels/sessions';
 import { OpsActionLog } from './panels/ops-action-log';
 import { OwnerConfig } from './panels/owner-config';
-import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, settingMatches, shown as shownSetting } from './panels/settings-tools';
+import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, linkedSetting, settingHref, settingMatches, shown as shownSetting, storedKeys } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
@@ -3709,6 +3709,7 @@ export function SettingsPanel() {
     .map((m: any) => m.id) : [];
   const [dirty, setDirty] = useState<Record<string, any>>({});
   const [saved, setSaved] = useState(null);
+  const [savedKeys, setSavedKeys] = useState<string[]>([]);      // H207: what the last save changed, by name
   const [refused, setRefused] = useState<string[]>([]);
   // H262 — the categories a save sent to Approvals instead (a retention write that deletes
   // deeper than approved: 202, its retention keys queued, the rest written).
@@ -3718,7 +3719,24 @@ export function SettingsPanel() {
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
-  const [query, setQuery] = useState(() => window.location.hash === '#daily-cloud-limit' ? 'llm.daily_cost_cap_usd' : '');
+  // H207 — the page address may name one setting: it is searched for, marked and focused.
+  const [linked, setLinked] = useState(() => linkedSetting());
+  const [query, setQuery] = useState(linked);
+  useEffect(() => {
+    const onHash = () => {
+      const name = linkedSetting();
+      if (name) { setLinked(name); setQuery(name); setBillingView(false); setOwnerView(false); }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const linkedRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = d ? linkedRow.current : null;
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'center' });
+    row.querySelector<HTMLElement>('input, select, textarea')?.focus({ preventScroll: true });
+  }, [linked, !d]);
   const cats = d && typeof d === 'object' ? d : {};
   const shownCats = Object.entries(cats)
     .map(([cat, items]: [string, any]) => [cat, (items || []).filter((it) => settingMatches(cat, it, query))] as [string, any[]])
@@ -3733,7 +3751,15 @@ export function SettingsPanel() {
   // H259: a reset (one category or all) or an undo re-reads the list of resets.
   const [resetTick, setResetTick] = useState(0);
   const afterReset = (cats: string[]) => { dropDirty(cats); setResetTick((n) => n + 1); setRetentionTick((n) => n + 1); reload(); };
-  const setVal = (cat, key, v) => setDirty((p) => ({ ...p, [cat]: { ...(p[cat] || {}), [key]: v } }));
+  const setVal = (cat, key, v) => setDirty((p) => {
+    // An edit that comes back to the stored value is no change, so nothing is sent for it.
+    const stored = (cats[cat] || []).find((it) => it.key === key);
+    const rest = { ...(p[cat] || {}), [key]: v };
+    if (stored && JSON.stringify(stored.value) === JSON.stringify(v)) delete rest[key];
+    const next = { ...p, [cat]: rest };
+    if (!Object.keys(rest).length) delete next[cat];
+    return next;
+  });
   const valOf = (cat, it) => (dirty[cat] && it.key in dirty[cat]) ? dirty[cat][it.key] : it.value;
   const nDirty = Object.values(dirty).reduce((a, o) => a + Object.keys(o).length, 0);
   // H378 — a model choice the hub's selection guards ask about (a very expensive model, a
@@ -3743,7 +3769,7 @@ export function SettingsPanel() {
   const saveGuarded = (cat: string, values: Record<string, any>) => (flags: GuardFlags) =>
     apiPut('/api/admin/settings/' + cat, { values, ...flags }, { admin: true })
       .then((r: any) => {
-        setSaved((r && r.updated) || 0); setRefused([]);
+        setSaved((r && r.updated) || 0); setSavedKeys(storedKeys(cat, values, r)); setRefused([]);
         setSent(sentFor(cat, r)); setRetentionTick((n) => n + 1);
         setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]);
         setDirty((p) => {                            // drop what was saved; a later edit stays
@@ -3764,12 +3790,14 @@ export function SettingsPanel() {
     const why: string[] = [];
     const queued: string[] = [];
     const restart: string[] = [];
+    const stored: string[] = [];
     // H262: the ungated one of retention / memory first, one at a time (saveOrder).
     const retentionOn = (cats.retention || []).some((it: any) => it && it.key === 'enabled' && it.value === true);
     for (const cat of saveOrder(Object.keys(dirty), retentionOn)) {
       try {
         const r: any = await apiPut('/api/admin/settings/' + cat, { values: dirty[cat] }, { admin: true });
         n += (r && r.updated) || 0;
+        stored.push(...storedKeys(cat, dirty[cat], r));
         queued.push(...sentFor(cat, r));
         restart.push(...arr(r, 'restart_required'));
       }
@@ -3778,7 +3806,7 @@ export function SettingsPanel() {
         guard.catchGuard(saveGuarded(cat, dirty[cat]), (e) => why.push(`${cat}: ${refusedWhy(e, 'not saved')}`))(err);
       }
     }
-    setSaved(n); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setDirty(kept); setRetentionTick((t) => t + 1); reload();
+    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setDirty(kept); setRetentionTick((t) => t + 1); reload();
   };
   return <>
     <div role="tablist" aria-label="Settings sections" style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
@@ -3802,8 +3830,11 @@ export function SettingsPanel() {
           {cat === 'retention' && <RetentionBanner refresh={retentionTick} />}
           {cat === 'voice' && <VoiceCommands />}
           {(items || []).map((it) => (
-            <Row key={it.key}>
-              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%' }} title={it.key}>{it.label || it.key}</span>
+            <div key={it.key} ref={linked === `${cat}.${it.key}` ? linkedRow : undefined} data-linked={linked === `${cat}.${it.key}` || undefined}
+              style={linked === `${cat}.${it.key}` ? { outline: '1px solid var(--cyan)', outlineOffset: 2 } : undefined}>
+            <Row>
+              <a href={settingHref(`${cat}.${it.key}`)} title={`${cat}.${it.key}`}
+                style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', flex: '0 0 46%', textDecoration: 'none' }}>{it.label || it.key}</a>
               {costs[`${cat}.${it.key}`] && (
                 <a href={docHref('flags', costs[`${cat}.${it.key}`])} target="_blank" rel="noopener noreferrer"
                   style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }} title="what flipping this costs (FLAGS.md)">cost ↗</a>
@@ -3834,12 +3865,14 @@ export function SettingsPanel() {
                     cat === 'voice' && it.key === 'tts_voice' ? voiceChoices
                       : cat === 'llm' && it.key === 'howard_model' ? howardChoices : undefined)}</span>}
             </Row>
+            </div>
           ))}
         </div>
       ))}
     </div>
     {nDirty > 0 && <button className="tool-btn" style={{ marginTop: 8 }} onClick={save}>💾 save {nDirty} change{nDirty === 1 ? '' : 's'}{nHidden ? ` (${nHidden} hidden by the search)` : ''}</button>}
     {saved != null && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginLeft: 8 }}>updated {saved}</span>}
+    {saved != null && savedKeys.length > 0 && <span data-testid="saved-keys" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginLeft: 6 }}>{savedKeys.join(', ')}</span>}
     {atRestart.length > 0 && <div data-testid="restart-required" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
       restart the hub to apply: {atRestart.join(', ')}</div>}
     {refused.map((r) => <div key={r} role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 4 }}>not saved · {r}</div>)}

@@ -1001,3 +1001,4 @@ tokens each offered tool's definition costs, and the whole offer.
 2026-12-24 coach cards: the desktop Coach panel makes a question card from a fact, grades a typed answer, and exports and imports the deck with its due dates (`POST /api/coach/card`, `POST /api/coach/answer`). mobile: frozen, 2026-11-25.
 
 2026-12-24 (SW-03): desktop Chat attaches .txt, .md and .csv files, offers **Ask again** and Model setup under a question no model answered, and names the attachments an encrypted draft copy could not keep. mobile: frozen, 2026-11-25.
+**2026-12-24 (H207):** the desktop **Settings** page finds a field by any words of its name, opens at the one its address names (`#setting=category.key`) and names what a save stored. mobile: frozen, 2026-11-25.
