@@ -98,6 +98,9 @@ w moa set pair --proposers local,local-deep --aggregator local-deep --offline
 w moa activate pair --offline
 w moa delete pair --offline
 h sync skill Weather --enable
+h sync skill Weather --org --enable
+h sync org-join Team --author Desk --folder @base  < an-example-key-of-the-team
+h sync org-join Team --author Desk --url https://hub.example.com --token  < an-example-key-of-the-team|a-token
 r pets show --state idle --protocol ascii
 - pets render --pet nerva-orb --state idle --protocol ascii  # no pet is installed; it draws one
 r pets doctor

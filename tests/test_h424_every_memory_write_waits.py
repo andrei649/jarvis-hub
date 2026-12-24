@@ -978,6 +978,7 @@ NOT_MEMORY = {
     "agents/core/room_tool_log.py: log",                                   # what tools did in a room
     "agents/core/routers/key_pools.py: key_pools",
     "agents/core/routers/mcp.py: watched",
+    "agents/core/e2e_sync.py: self._org_skills",                           # folder names shared with the organisation
     "agents/core/skills/package_scan.py: store",                           # what a scan found and what followed
     "agents/core/_blender_export_child.py: bpy.data.objects",
     "agents/core/acquisition/runtime.py: bindings",
