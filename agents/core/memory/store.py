@@ -315,8 +315,9 @@ def leave_out_broken_index(copy: Path) -> bool:
     broken; whether it did. The facts are whole without it and the next open makes it again, so a
     backup made meanwhile passes its check instead of failing over words made from the facts."""
     with contextlib.closing(sqlite3.connect(str(copy))) as conn:
-        known = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"memory", "memory_fts"} <= known:
+        known = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
+        # Only an index as this store makes it: another program's store may use the same names.
+        if "memory" not in known or "using fts5(seg," not in (known.get("memory_fts") or "").lower():
             return False
         try:
             conn.execute("INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')")
@@ -791,14 +792,14 @@ class MemoryStore:
         return await loop.run_in_executor(None, self.search_bm25_sync, query, limit)
 
     @staticmethod
-    def _fts_word_expression(query: str) -> str | None:
+    def _words(query: str) -> list[str]:
         import re
 
-        tokens = [tok for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2]
-        if not tokens:
-            return None
-        escaped = ['"' + tok.replace('"', '""') + '"' for tok in tokens[:16]]
-        return " OR ".join(escaped)
+        return [tok for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2][:16]
+
+    @classmethod
+    def _fts_word_expression(cls, query: str) -> str | None:
+        return " OR ".join('"' + tok.replace('"', '""') + '"' for tok in cls._words(query)) or None
 
     def search_bm25_sync(self, query: str, limit: int = 10) -> list[dict]:
         """Rank matching facts in ``memory_fts`` by SQLite FTS5 BM25 score."""
@@ -844,6 +845,17 @@ class MemoryStore:
                     " ORDER BY updated_at DESC LIMIT ?",
                     (pattern, pattern, limit),
                 ).fetchall()
+                words = [] if rows or self._fts else self._words(query)
+                if len(words) > 1:
+                    # H693: only the index answers for words that do not stand together. Without it
+                    # the facts are asked for each word, and the one with most of them comes first.
+                    held = " + ".join(["(value LIKE ? OR key LIKE ?)"] * len(words))
+                    asked = [f"%{word}%" for word in words for _ in ("value", "key")]
+                    rows = conn.execute(
+                        f"SELECT * FROM memory WHERE ({held}) > 0"  # nosec B608 - fixed text; values bound
+                        f" ORDER BY ({held}) DESC, updated_at DESC, id DESC LIMIT ?",
+                        (*asked, *asked, limit),
+                    ).fetchall()
                 return [dict(r) for r in rows]
 
     def _search_sync(self, query: str, limit: int) -> list[dict]:

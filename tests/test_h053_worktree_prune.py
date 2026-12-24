@@ -692,6 +692,25 @@ async def test_files_that_git_status_does_not_mention_keep_a_merged_tree(owned, 
     assert not (owned / "archive").exists()
 
 
+async def test_a_marked_file_whose_name_git_cannot_print_back_keeps_the_tree(owned, monkeypatch):
+    """A name that is not UTF-8 cannot be looked up on disk, so the file counts as one that is there."""
+    repo = _repo(owned)
+    tree = _tree(repo, "quiet")
+    _git(tree, "update-index", "--assume-unchanged", "app.py")
+    (tree / "app.py").write_bytes(b"my own words\n")
+    real = worktrees.run_git
+
+    def unprintable(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        if args[0] == "ls-files":
+            result.stdout = result.stdout.replace("app.py", "app\ufffd.py")
+        return result
+
+    monkeypatch.setattr(worktrees, "run_git", unprintable)
+    assert "keep (files_hidden_from_git)" in _tree_line(await _prune(repo, "prune --apply"), "quiet")
+    assert (tree / "app.py").read_bytes() == b"my own words\n"
+
+
 async def test_a_branch_whose_remote_copy_is_gone_unnoticed_is_never_deleted_with_its_tree(owned):
     repo, remote = _with_remote(owned)
     tree = _tree(repo, "pushed")

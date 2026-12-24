@@ -31,7 +31,7 @@ tracked file, a commit that no remote-tracking ref (or, with no remote, the trun
 a lock, a protected branch (``main``, ``master``, ``trunk``, ``develop``, ``release/*``,
 or the primary checkout's own branch), or a live binding (a running child, a session that
 is using it) is kept, and the classification says which rule kept it. Removal is the
-non-force ``git worktree remove``; a generated branch is then deleted with the safe
+non-force ``git worktree remove``; a generated branch that is merged is then deleted with the safe
 ``git branch -d``, which itself refuses an unmerged branch.
 
 **Scratch is archived, never deleted.** Untracked files in an otherwise clean tree are
@@ -421,7 +421,8 @@ def tree_state(path: Path | str, *, base: str | None = None) -> dict[str, Any]:
 def hidden_files(path: Path | str) -> list[str]:
     """H053 — what is on disk in the tree and ``git status`` does not report: a tracked file git was
     told to leave alone (``--assume-unchanged``, ``--skip-worktree``), and what lies in a submodule's
-    folder. git's own removal deletes both without a word."""
+    folder. git's own removal deletes both without a word. A name that is not UTF-8 cannot be looked
+    up here and counts as there."""
     listed = run_git(path, "ls-files", "-z", "-s", "-v", limit=GIT_INDEX_OUTPUT)
     if listed.returncode:
         raise RuntimeError("git ls-files failed")
@@ -432,7 +433,9 @@ def hidden_files(path: Path | str) -> list[str]:
         if not name or (tag == "H" and mode != "160000"):
             continue
         place = Path(path) / name
-        if mode == "160000":
+        if "\ufffd" in name:
+            found.append(name)
+        elif mode == "160000":
             if place.is_dir() and any(place.iterdir()):
                 found.append(name)
         elif (tag.islower() or tag == "S") and os.path.lexists(place):

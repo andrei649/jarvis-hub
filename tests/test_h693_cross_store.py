@@ -308,6 +308,29 @@ def test_a_backup_made_while_the_facts_index_is_damaged_verifies_and_restores_ev
     assert len(restored.search_bm25_sync("screws", 100)) == 40 and restored._fts is True
 
 
+def test_a_store_of_another_program_is_backed_up_as_it_is(profile, tmp_path):
+    """Its tables may bear the names of the facts store's; they are the owner's data all the same."""
+    (profile / "notes").mkdir()
+    _run(profile / "notes" / "memory.db", "CREATE TABLE memory (id INTEGER PRIMARY KEY)",
+         "CREATE TABLE memory_fts (words)", "INSERT INTO memory_fts VALUES ('only here')")
+    made = backup.create_backup(source_root=str(profile), out_dir=str(tmp_path / "out"), encrypt=False)
+    assert backup.restore_backup(made["archive"], str(tmp_path / "restored"))["ok"]
+    with closing(sqlite3.connect(tmp_path / "restored" / "notes" / "memory.db")) as conn:
+        assert conn.execute("SELECT words FROM memory_fts").fetchall() == [("only here",)]
+
+
+def test_a_search_for_several_words_still_finds_the_fact_without_the_index(profile):
+    facts = store.MemoryStore()
+    asyncio.run(facts.upsert("home", "roof", "repaired in March"))
+    assert [row["key"] for row in facts.search_bm25_sync("boiler March")] == ["boiler", "roof"]
+    _run(profile / "memory.db", "DELETE FROM memory_fts")
+    for search in (facts.search_bm25_sync, facts._search_sync):
+        found = search("boiler March", 5)
+        assert [row["key"] for row in found] == ["boiler", "roof"], "the fact with most of the words comes first"
+        assert set(found[0]) == set(asyncio.run(facts.get("home", "boiler")))
+    assert facts._fts is False and facts.search_bm25_sync("chimney sweep") == []
+
+
 def test_erasing_everything_is_not_refused_by_a_damaged_facts_index(profile):
     for broken in sorted(BROKEN):
         asyncio.run(store.MemoryStore().upsert("home", "boiler", FACT))
