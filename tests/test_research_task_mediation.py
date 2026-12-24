@@ -451,3 +451,17 @@ async def test_an_observer_alert_with_an_unprintable_detail_is_kept(rig):
                                            detail="\x00\x7f"), Signal("ram", healthy=False)]]
     assert (await rig.observer.observe())["submitted"] == 2
     assert sorted(task.title for task in rig.queue.list()) == ["disk", "ram"]
+
+
+@pytest.mark.asyncio
+async def test_half_an_emoji_in_a_subject_or_a_web_result_does_not_cost_the_notice(rig):
+    rig.mail = [{"id": "m1", "from": "ops", "subject": "urgent \ud83d"}]
+    assert (await rig.watcher.observe())["submitted"] == 1
+    rig.rows = [taint.mark({"url": "https://example.com/a", "title": "cut \ud83d",
+                            "snippet": "cut \ud83d"}, source="websearch")]
+    assert (await rig.scout.scan(enabled=True))["proposed"] == 1
+    tasks = rig.by_kind()
+    assert tasks["monitor.alert"][0].title.endswith("'urgent ?'")
+    (finding,) = tasks["tech_scout.finding"]
+    assert (finding.title, finding.payload["rationale"]) == ("\U0001f52d cut ?", "cut ?")
+    assert (await rig.scout.scan(enabled=True, force=True))["new_findings"] == 0

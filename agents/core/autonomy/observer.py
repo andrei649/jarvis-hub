@@ -210,13 +210,19 @@ class ServiceProbe:
 _MAX_TITLE_CHARS = 512
 
 
+def storable_text(text: str) -> str:
+    """*text* with half of a cut emoji (a lone surrogate) replaced by ``?``; neither the queue
+    nor a receipt can hold one."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def notice_title(text: str, fallback: str = "", *, prefix: str = "") -> str:
     """One line of *text* (or *fallback* when nothing is left of it) after *prefix*.
 
     Mail subjects and page titles come from outside: a line break, an edge space or an
     endless line would make the receipt, and with it the notice, impossible to issue."""
     def line(value: str) -> str:
-        return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", storable_text(value)).strip()
 
     title = (prefix + (line(text) or line(fallback))).strip()
     return title if len(title) <= _MAX_TITLE_CHARS else title[:_MAX_TITLE_CHARS - 1].rstrip() + "…"

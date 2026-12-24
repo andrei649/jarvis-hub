@@ -35,7 +35,7 @@ from collections.abc import Awaitable, Callable
 from agents.core.persistence import JsonStore
 from agents.core.plugins.web_providers import PolicyBlock
 
-from .observer import notice_title
+from .observer import notice_title, storable_text
 from .policy import RiskTier
 
 logger = logging.getLogger("jarvis.autonomy.tech_scout")
@@ -172,8 +172,8 @@ class TechScout:
                 if proposed >= self.max_new_per_scan:
                     capped += 1
                     continue
-                title = str(result.get("title") or url)[:200]
-                snippet = str(result.get("snippet") or "")[:400]
+                title = storable_text(str(result.get("title") or url))[:200]
+                snippet = storable_text(str(result.get("snippet") or ""))[:400]
                 try:
                     await self.worker.submit(
                         agent=self.agent,

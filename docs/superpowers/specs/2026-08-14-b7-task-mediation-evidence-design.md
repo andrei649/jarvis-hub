@@ -164,7 +164,10 @@ The notices the hub files on its own are admitted by exact kind: `monitor.alert`
 `tech_scout.finding`. Running one only records it: no web search and no model turn. A scout
 finding carries web text, so it waits for the owner. Any other `monitor.*` kind is refused.
 A health or event alert that the kernel denied (an engaged kill switch, for example) is not
-filed again while its condition lasts; the refusal is logged and counted.
+filed again while its condition lasts; the refusal is logged and counted. The kernel's loop
+breaker counts these notices too: more than ten of one kind within 60 seconds (many services
+down and many urgent mails at once) open it, and it then refuses every new governed task,
+further notices included, until an administrator resets it.
 
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who

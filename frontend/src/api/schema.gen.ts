@@ -15472,6 +15472,12 @@ export interface paths {
         /**
          * Get Session Transcript
          * @description Preview or download retained user/assistant text with secret redaction.
+         *
+         *     One page of at most 100 messages: the newest, or those from message number ``from_turn``
+         *     on. ``earlier_turns`` counts the messages before the page (absent at the start of the
+         *     chat); ``next_turn`` is where the next page starts (absent at its end). A ``transfer`` is
+         *     never a page: it holds the messages the chat still loads, and is refused when those are
+         *     more than a copy may hold.
          */
         get: operations["get_session_transcript_sessions__session_id__transcript_get"];
         put?: never;
@@ -49646,6 +49652,7 @@ export interface operations {
                 references?: boolean;
                 transfer?: boolean;
                 read_state?: boolean;
+                from_turn?: number | null;
             };
             header?: never;
             path: {
