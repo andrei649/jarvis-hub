@@ -219,7 +219,7 @@ def test_postures_over_the_live_registry_match_the_snapshot(tmp_path, monkeypatc
     )
     gated = {t["name"] for t in _live_registry(str(tmp_path)) if t["gated"]}
     assert gated == {"desktop_run", "terminal_run", "file_write", "file_patch", "file_delete",
-                     "image_generate", "speak", "video_generate"}
+                     "image_generate", "skill_run", "speak", "video_generate"}
     for key, names in snap["postures"].items():
         if key != "operator/owner":
             assert not gated & set(names), f"{key} offers actuation by default: {names}"
@@ -361,8 +361,10 @@ def test_coordinator_resolves_from_the_turn_principal_and_the_agent_config(tmp_p
     token = bind_turn_principal(Principal(channel="web", admin=True))
     try:
         offered, decision = runtime._profiled("jarvis", registry)
-        # The board is registered but disabled by default, including for the owner.
-        assert [t["name"] for t in offered] == [n for n in all_names if not n.startswith("kanban_")]
+        # The board is registered but disabled by default, including for the owner. This double has
+        # no sandbox that a skill's script could run in (H342).
+        assert [t["name"] for t in offered] == [n for n in all_names if not n.startswith("kanban_") and n != "skill_run"]
+        assert "skill_run" in decision.withheld
         assert {n for n in all_names if n.startswith("kanban_")} <= set(decision.withheld)
         assert (decision.surface, decision.principal) == ("operator", "owner")
         offered, decision = runtime._profiled("friday", registry)

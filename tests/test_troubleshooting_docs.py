@@ -146,6 +146,7 @@ NOT_SETTINGS = {
     "category.key": None,  # the placeholder in the intro
     "scheduler.timezone": ("agents/core/autonomy/jobs_health.py", '"timezone"'),  # jobs doctor output
     "health.state": ("agents/core/channels/reconnect.py", '"state"'),  # a channel row in /status
+    "outcome.failure": ("agents/web.py", "failure: NotRequired[TurnFailure]"),  # a field of a chat answer
 }
 
 
