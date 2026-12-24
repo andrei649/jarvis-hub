@@ -475,7 +475,7 @@ those are the two most valuable cases in this whole section.
 | PGE-116 | Every Console panel loads or degrades honestly | click all 30 panels in order, watching the console + Network | each shows data, `No data yet.`, `Loading…`, or `⚠ <error>` — never a blank pane and never seeded numbers. Panels needing admin must say so | MAJOR | ⚠️ |
 | PGE-117 | Systems panel degraded | open ▦→ or the SYSTEMS toggle with Qdrant/Neo4j/n8n **down** | memory / plugins / learning / security / bench / oauth / oracle sections show placeholders; failures land in the browser console only (`systems.js:712-762` all `console.error`) — judge whether the *user* can tell a section failed | MAJOR | ❌ |
 | PGE-118 | Observability panel | open it after traffic | traces from `GET /api/traces`; the clear action calls `POST /api/traces/clear` (**admin**) — with no admin token it must surface an error, not silently no-op | MINOR | ❌ |
-| PGE-119 | Workflows panel | list, then run a pipeline | `GET /api/workflows` (open) lists; `POST /api/workflows/run` (user) runs; the trace overlay populates | MINOR | ⚠️ |
+| PGE-119 | Workflows panel | list, then run a pipeline | `GET /api/workflows` (user) lists; `POST /api/workflows/run` (user) runs; the trace overlay populates | MINOR | ⚠️ |
 | PGE-120 | **Plugin toggle reports success on a 401** | set `JARVIS_ADMIN_TOKEN`; open the SYSTEMS panel; click a plugin's enable/disable toggle; watch DevTools Network **and** the console | `PUT /plugins/{id}/toggle` is **admin**-tier but `app.js:402` calls plain `fetch` with no admin header, and only `.catch()`es network errors — a `401` body still parses as JSON, so the handler logs `plugin toggled: {...}` and dispatches `jarvis:plugins_updated`. **FAIL (MAJOR)** if the UI reports/implies success while the Network tab shows `401` and `GET /plugins` shows the plugin unchanged | MAJOR | ❌ |
 | PGE-121 | Kill-Switch panel (legacy) | Console → Security → Kill-Switch, nothing halted | `✓ Operational` in the `ok` style; `GET /api/security/kill-switch` returns `{"global":false,"halted":{}}`. Engage → `⛔ HALTED — autonomous actions blocked` + a `Pre` block of the halted map. This is the *correct* derivation (`tools.js:340`) — the reference reading for the PGE-125 divergence row | **BLOCKER** | ❌ |
 | PGE-122 | Audit panel | Console → Security → Audit & Intent | `✓ chain verified` or `⚠ chain unverified` from `GET /api/security/audit/intent`; entries render `actor · action — why`; `No audited actions yet.` on a fresh install | MAJOR | ⚠️ |
@@ -497,18 +497,18 @@ finding even when one of them is right — because the owner cannot know which. 
 | PGE-125 | `GET /api/security/kill-switch` (open) | `tools.js` KillSwitchPanel | Trust › Emergency stop (`KillSwitchPanel` in `frontend/src/gap.tsx`) and the masthead button | the boolean, and the words: legacy `✓ Operational` ↔ v2 `ARMED · operational`; legacy `⛔ HALTED` ↔ v2 `ENGAGED · all agents halted`. **This is R7.** | **BLOCKER** | ⚠️ |
 | PGE-126 | `GET /api/health/components` (open) | HealthPanel | the verdict on Home, which names a component that did not start | the same component list and failed set | MAJOR | ⚠️ |
 | PGE-127 | `GET /api/quality` (open) | QualityPanel | Observe › Overview | rolling average + threshold | MAJOR | ⚠️ |
-| PGE-128 | `GET /api/review/queue` (open) | ReviewPanel | Observe › Review | queue length + item ids | MAJOR | ⚠️ |
+| PGE-128 | `GET /api/review/queue` (user) | ReviewPanel | Observe › Review | queue length + item ids | MAJOR | ⚠️ |
 | PGE-129 | `GET /api/actions/pending` (user) | ActionsPanel | Work › Decisions | the same pending action ids and the same approve/reject outcome | **BLOCKER** | ⚠️ |
 | PGE-130 | `GET /api/analytics/cost` (open) | CostPanel | Home › Usage and cost | per-agent cost and the monthly projection | MAJOR | ⚠️ |
 | PGE-131 | `GET /api/security/governance` (open) | TrustScorecardPanel | Trust › Governance | pass/fail verdict + the three sub-scores | MAJOR | ⚠️ |
-| PGE-132 | `GET /api/security/audit/intent` (open) | AuditPanel | Trust › Overview | chain-verified verdict and entry count | MAJOR | ⚠️ |
+| PGE-132 | `GET /api/security/audit/intent` (user) | AuditPanel | Trust › Overview | chain-verified verdict and entry count | MAJOR | ⚠️ |
 | PGE-133 | `GET /api/notes` (user) | NotesPanel | Memory › Notes | the note body, and that "Rewrite with AI" writes the same store | MAJOR | ⚠️ |
 | PGE-134 | `GET /api/rooms` (user) | RoomsPanel | Connect › Rooms | the same room list and the same history for one room | MAJOR | ⚠️ |
 | PGE-135 | `GET /api/secrets/broker` (admin) | SecretsPanel | Trust › Secrets | the same **names** and, critically, **no plaintext values** on either | **BLOCKER** | ⚠️ |
 | PGE-136 | `GET /api/admin/widgets` (admin) | WidgetsPanel | Connect › Overview | the same token list | MAJOR | ✅tests/test_h10_1_chat_widget.py |
 | PGE-137 | `GET /api/webhooks` (admin) | WebhooksPanel | Connect › Webhooks | the same webhook ids | MINOR | ⚠️ |
 | PGE-138 | `GET /api/kg/facts/as-of` (user) | KGPanel | Memory › Knowledge graph | the same facts for the same `?date=` | MAJOR | ⚠️ |
-| PGE-139 | `GET /api/eval/datasets` (open) | EvalPanel | Observe › Evaluation | the same dataset names | MINOR | ⚠️ |
+| PGE-139 | `GET /api/eval/datasets` (user) | EvalPanel | Observe › Evaluation | the same dataset names | MINOR | ⚠️ |
 | PGE-140 | `POST /api/autonomy/preview` (user) | DryRunPanel | Work › Decisions → `preview` on a task of that kind | **identical** irreversibility verdict for the same `kind` — a `delete_file` must read IRREVERSIBLE in both | **BLOCKER** | ✅ |
 | PGE-141 | `POST /api/schedule/parse` (user) | SchedulePanel | Work › Schedule | the same cron for `"every weekday at 7am"` **and** for `"în fiecare luni la 9"` | MINOR | ✅ |
 | PGE-142 | `GET /status` `loaded_model` (open) | ⚙ version + SYSTEM `MODEL` row | **Model** in the running head | the same model name — and cross-check against LM Studio's own UI (**R4**) | MAJOR | ✅tests/test_llm_control_status_model.py |

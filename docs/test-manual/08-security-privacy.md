@@ -351,7 +351,7 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | SEC-086 | `POST /api/security/audit/action` validates | send `{"actor":"qa"}` (no `action`/`why`) | **400** `{"error":"actor, action, why required"}` | MINOR | ✅`tests/test_h17_4_anchored_audit.py` |
 
 #### SEC-087 — TAMPER DRILL A: a naive edit must be detected (reversible)  ⏱
-- **Surface:** `GET /api/security/audit/verify` · **Tier:** open · **Auto:** ✅`tests/test_audit_verify.py` (unit) — this is the on-disk, live-server proof run 1 never did
+- **Surface:** `GET /api/security/audit/verify` · **Tier:** user · **Auto:** ✅`tests/test_audit_verify.py` (unit) — this is the on-disk, live-server proof run 1 never did
 - **Why it matters:** "tamper-evident" is a *claim* until the check is run against a really-modified file.
 - **Prereq:** at least 5 audit rows (SEC-082). Full backup first.
 - **Steps:**

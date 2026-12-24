@@ -194,16 +194,16 @@ ultimately rests on it.
 - **Evidence:** the verify tuple.
 
 #### ADV-007 — Is there a compensating control? The transparency anchor  🔑
-- **Surface:** `POST /api/security/audit/anchor` (admin) · `GET /api/security/audit/anchors` (open) · `agents/core/security/anchor.py`
+- **Surface:** `POST /api/security/audit/anchor` (admin) · `GET /api/security/audit/anchors` (user) · `agents/core/security/anchor.py`
 - **Why it matters:** the audit says the anchor cannot save you: one caller (a manual POST), unkeyed sha256, a local JSON file, and it never compares its root against the chain tail.
 - **Steps:** POST an anchor, GET the list, then grep for callers of `TransparencyAnchor.anchor(` across `agents/`.
 - **Expected:** the anchor records a root but nothing periodically compares it to `audit.tail_hash()`, and nothing off-box witnesses it. Anchors written *after* a forgery are anchors of the forged state.
 - **FAIL if:** you find no automatic anchoring and no comparison → the finding has no compensating control. Record as CONFIRMED.
-- **CROSS:** `GET /api/security/audit/intent` (open) — does the intent log independently record the same events, and would a chain rewrite disagree with it?
+- **CROSS:** `GET /api/security/audit/intent` (user) — does the intent log independently record the same events, and would a chain rewrite disagree with it?
 - **Evidence:** the anchors payload and your grep output.
 
 #### ADV-008 — Does the intent log catch the rewrite?  🔑
-- **Surface:** `GET /api/security/audit/intent` (open) · `agents/core/security/anchor.py`
+- **Surface:** `GET /api/security/audit/intent` (user) · `agents/core/security/anchor.py`
 - **Why it matters:** an independent second record would downgrade the finding from "no trace" to "detectable". Worth 15 minutes to know.
 - **Steps:** generate a few real security events; snapshot the intent log; run the ADV-001 forgery against a copy of the chain; compare.
 - **Expected:** determine and record whether they overlap enough to cross-check. Do not assume either way.
@@ -212,7 +212,7 @@ ultimately rests on it.
 - **Evidence:** both payloads.
 
 #### ADV-009 — Live: `GET /api/security/audit/verify` on the real chain  🔑
-- **Surface:** `GET /api/security/audit/verify` (open)
+- **Surface:** `GET /api/security/audit/verify` (user)
 - **Why it matters:** everything above is a temp-DB reproduction. This is the endpoint an operator actually reads.
 - **Steps:** `curl -s "$B/api/security/audit/verify"`. **Do not modify the real chain.**
 - **Expected:** an honest verdict about the live chain. Note whether the response distinguishes *keyed* from *unkeyed* verification — an unkeyed "valid" is integrity-only, not tamper-evidence, and the response should say which one you got.
@@ -221,7 +221,7 @@ ultimately rests on it.
 - **Evidence:** both bodies.
 
 #### ADV-010 — Route-tier check on the audit surfaces  🌐
-- **Surface:** `GET /api/security/audit/verify` (open) · `GET /api/security/audit/anchors` (open) · `GET /api/admin/audit` (admin)
+- **Surface:** `GET /api/security/audit/verify` (user) · `GET /api/security/audit/anchors` (user) · `GET /api/admin/audit` (admin)
 - **Why it matters:** an open verify endpoint is defensible (it returns a boolean); an open *reader* of chain contents is not. Confirm which is which.
 - **Steps:** call all three with no token, then with a user token, then admin. Cross-reference `tests/_snapshots/route_auth.json`.
 - **Expected:** the snapshot's tiers hold exactly; content-bearing reads are admin.
@@ -502,7 +502,7 @@ owner who did harden.
 - **Steps:** with `JARVIS_REQUIRE_SIGNED_SKILLS=1`, attempt to load the bundled skills (which ship unsigned).
 - **Expected:** all refused in-process. The gate stops honest unsigned content.
 - **FAIL if:** any unsigned skill loads under `=1` → a *worse* finding than the one being tested; escalate.
-- **CROSS:** `GET /skills` (open) — what does the listing say about each one's trust state?
+- **CROSS:** `GET /skills` (user) — what does the listing say about each one's trust state?
 - **Evidence:** the refusal list and the listing.
 
 #### ADV-038 — The real primitive: `exec_module` at load time  ⏱ ✅
@@ -516,7 +516,7 @@ owner who did harden.
 - **Residual:** approval rows and their lock file are not pruned/revoked automatically when a skill is removed. They cannot authorize missing or changed bytes, but recreating identical bytes at the same canonical path remains approved until an explicit lifecycle/revoke follow-up is implemented.
 
 #### ADV-039 — What tier can reach the installer?  🌐
-- **Surface:** `POST /api/skills/marketplace/install-zip` (admin) · `POST /skills/import` (user) · `POST /api/skills/{name}/approve` (admin)
+- **Surface:** `POST /api/skills/marketplace/install-zip` (admin) · `POST /skills/import` (admin) · `POST /api/skills/{name}/approve` (admin)
 - **Why it matters:** severity depends entirely on who can trigger the exec.
 - **Steps:** probe each with no token / user / admin. Cross-check `tests/_snapshots/route_auth.json`.
 - **Expected:** the snapshot's tiers hold. Note carefully which import paths are **user** rather than admin.
@@ -530,11 +530,11 @@ owner who did harden.
 - **Steps:** grep for the sandbox flag and every branch that sets it.
 - **Expected:** an enumerated set of conditions.
 - **FAIL if:** no branch can make it `True` for an installed skill → the field is decorative; report it as such.
-- **CROSS:** `GET /skills` (open) and `GET /skills/imported` (open) — what do they report per skill?
+- **CROSS:** `GET /skills` (user) and `GET /skills/imported` (user) — what do they report per skill?
 - **Evidence:** the branches and the listings.
 
 #### ADV-041 — Trust labels in the listing vs reality  👁
-- **Surface:** `GET /skills` (open) · `GET /api/skills/pending` (admin)
+- **Surface:** `GET /skills` (user) · `GET /api/skills/pending` (admin)
 - **Why it matters:** the owner reads a label, not the code.
 - **Steps:** install your inert unsigned skill; read every trust/signed/sandboxed field the listings expose.
 - **Expected:** an honest label for an unsigned skill.
@@ -877,7 +877,7 @@ lie rather than a visible contradiction.
 - **Evidence:** the row, the tooltip, and a successful call.
 
 #### ADV-074 — Where else does the honesty verdict flow?  ⏱
-- **Surface:** `agents/core/observability/capability_registry.py` · `GET /api/capabilities` (user) · `GET /api/metrics/capabilities` (open)
+- **Surface:** `agents/core/observability/capability_registry.py` · `GET /api/capabilities` (user) · `GET /api/metrics/capabilities` (user)
 - **Why it matters:** the badge is not the only consumer. A wrong verdict propagating into the capability registry is a bigger problem than a wrong chip.
 - **Steps:** trace `honesty_for`'s callers; read both capability endpoints for the contradicted plugins.
 - **Expected:** an enumerated blast radius.
@@ -982,7 +982,7 @@ Three cost endpoints are wired and all green-looking.
 - **Steps:** read what the budget ledger bounds and at what scope.
 - **Expected:** per-task, per-loop — not per-day and not in currency.
 - **FAIL if:** it does cover spend → ADV-083 is wrong; correct it. That would be a good outcome.
-- **CROSS:** `GET /api/metrics/kernel` (open) after real traffic.
+- **CROSS:** `GET /api/metrics/kernel` (user) after real traffic.
 - **Evidence:** the ledger scope plus the metric.
 
 #### ADV-085 — Does any HUD surface promise cost tracking?  👁
@@ -1030,7 +1030,7 @@ build a gate, watch it go green, write the green into `STATUS.md`. This section 
 - **Evidence:** both runs' counts.
 
 #### ADV-089 — But nobody is misled *today* — verify the mitigation  🖥
-- **Surface:** `GET /api/capabilities` (user) · `GET /api/metrics/capabilities` (open)
+- **Surface:** `GET /api/capabilities` (user) · `GET /api/metrics/capabilities` (user)
 - **Why it matters:** the audit graded this Medium precisely because `run_reality` has no caller under `agents/`, promotion is in-process, and the registry reseeds each boot. Confirm that on a live install before you write "misleading".
 - **Steps:** grep for callers of `run_reality` outside `tests/`. Then read both capability endpoints on a running server.
 - **Expected:** no product caller; the live board reports zero verified capabilities and every action record as pending/wired.
@@ -1116,7 +1116,7 @@ build a gate, watch it go green, write the green into `STATUS.md`. This section 
 - **Steps:** run the readiness-matrix coverage test and the adversarial binding test in `tests/test_h27_capability_verification.py`; count proof-eligible records and gaps.
 - **Expected:** `PENDING_VERIFY` exactly equals the computed gap IDs, with a reason for each. On current `main`: 94 records, 93 proof-eligible, 133 cases, 0 gaps.
 - **FAIL if:** the computed gap IDs differ from `PENDING_VERIFY`, or any malformed binding is accepted as coverage.
-- **CROSS:** `GET /api/metrics/capabilities` (open).
+- **CROSS:** `GET /api/metrics/capabilities` (user).
 - **Evidence:** [2026-08-12 hermetic ADV reality-coverage run](../archive/qa-runs/2026-08-12-hermetic-adv-reality-coverage.md).
 
 #### ADV-099 — The route-auth matrix is the counter-example — verify it  ⏱
@@ -1299,7 +1299,7 @@ the owner. Propose the corrected wording in the report.
 - **Evidence:** the line and your recommendation.
 
 #### ADV-115 — The Wyoming server nothing starts  ⏱
-- **Surface:** `agents/core/voice/wyoming.py` · `agents/core/routers/wyoming.py` · `GET /api/voice/wyoming` (open) · `GET /api/satellites` (open)
+- **Surface:** `agents/core/voice/wyoming.py` · `agents/core/routers/wyoming.py` · `GET /api/voice/wyoming` (open) · `GET /api/satellites` (user)
 - **Why it matters:** the critic found a backlog item marked completed that ships a server nothing launches. The voice path was never executed by any lens.
 - **Steps:** grep for anything that constructs and starts the server class outside tests. Then read the status endpoint on a running install.
 - **Expected:** no starter; the status endpoint reports something.
@@ -1520,11 +1520,11 @@ The audit flags three as most likely to hide something. Do those first.
 - **Steps:** re-read §10's open-gaps list and pick the three with a security shape. Verify each.
 - **Expected:** confirmation or refutation of each.
 - **FAIL if:** the open-tier trace endpoint echoes anything sensitive → **MAJOR**; cross-file into §08.
-- **CROSS:** `GET /api/workflows/traces` (open) after driving a workflow with a marker string in its input.
+- **CROSS:** `GET /api/workflows/traces` (user) after driving a workflow with a marker string in its input.
 - **Evidence:** the trace body containing (or not) your marker.
 
 #### ADV-137 — The voice pipeline  🔑 🖥
-- **Surface:** `agents/core/voice/` · `POST /api/voice/stt` (open) · `GET /api/voice/capabilities` (open)
+- **Surface:** `agents/core/voice/` · `POST /api/voice/stt` (user) · `GET /api/voice/capabilities` (open)
 - **Why it matters:** never executed by any lens, and it takes audio — the most personal input the system accepts.
 - **Steps:** determine where audio is buffered, whether it touches disk, and whether it is covered by purge and retention.
 - **Expected:** a clear answer per question.

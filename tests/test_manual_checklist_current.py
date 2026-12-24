@@ -599,6 +599,62 @@ def test_every_method_and_path_an_active_step_names_go_together(name: str) -> No
     assert used == {key for key in _REFUSED_PAIRS if key[0] == name}
 
 
+_TYPED_TIER = re.compile(
+    rf"`({_METHODS}) (/[^` ]*)[^`]*`\s*[,(\u2014-]*\s*\(?\**(open|user|admin)\b")
+_TIER_FIELD = re.compile(r"Tier:\**\s*\**(open|user|admin)\b")
+
+
+@pytest.mark.parametrize("name", DOCS)
+def test_the_tier_typed_beside_a_route_is_the_tier_the_hub_asks_for(name: str) -> None:
+    """A step that calls a guarded route "open" sends the tester without a credential, to a 401 that is no finding."""
+    tiers = {(m, lint.norm_route(p)): tier for (m, p), tier in (
+        (route.split(" ", 1), tier) for route, tier in lint.AUTH.items())}
+    wrong = []
+    for number, line in _lines(name):
+        typed = _TYPED_TIER.findall(line)
+        routes = re.findall(rf"`({_METHODS}) (/[^` ]*)", line)
+        if len(routes) == 1 and (field := _TIER_FIELD.search(line)):
+            typed.append((*routes[0], field[1]))
+        for method, path, tier in typed:
+            real = tiers.get((method, lint.norm_route(path.split("?")[0])), tier)
+            if real != tier:
+                wrong.append(f"{name}:{number} {method} {path} is {real}, typed {tier}")
+    assert not wrong, "\n".join(wrong)
+
+
+# Words of a case that asks the tester to see the defect itself.
+_ASKS_FOR_THE_DEFECT = re.compile(
+    r"known (?:bug|gap)|current, wrong|expected-current|bugs? to confirm|hard-coded|"
+    r"never reads|is (?:\w+ )?\*\*open(?: tier)?\*\*|expect \*\*blank|There is none|there is no way")
+
+
+def _case_texts(chapter: str) -> dict[str, str]:
+    """The text of every case still to run: its table row, or its heading with what follows it."""
+    texts: dict[str, str] = {}
+    under = None
+    for line in _active(chapter).split("## Open gaps")[0].split("\n"):
+        if m := _CASE_AT.match(line):
+            under = m[1] if line.startswith("#") else None
+            texts.setdefault(m[1], line)
+        elif line.startswith("#"):
+            under = None
+        elif under:
+            texts[under] += "\n" + line
+    return texts
+
+
+@pytest.mark.parametrize("name", CHAPTERS)
+def test_a_case_does_not_ask_for_a_defect_its_own_chapter_records_as_fixed(name: str) -> None:
+    cases = _case_texts(name)
+    gaps = _active(name).partition("## Open gaps")[2]
+    stale = set()
+    for gap in re.split(r"\n(?=\d+\. |- \*\*)", gaps):
+        if re.search(r"\*\*(?:FIXED|CLOSED)\b", gap):
+            stale |= {case for case in re.findall(r"\b[A-Z]{3}-\d{3}[a-z]?\b", gap)
+                      if _ASKS_FOR_THE_DEFECT.search(cases.get(case, ""))}
+    assert not stale, f"{name}: fixed, and still asked for: {sorted(stale)}"
+
+
 _SOURCE_FILE = re.compile(r"(?<![\w/.<>*{}$-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:tsx?|mjs|cjs|css|html|py|sh|ps1|bat|toml|rs))\b")
 
 # Source names in the steps that are not files of the repository.

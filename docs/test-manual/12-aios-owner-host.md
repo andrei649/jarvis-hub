@@ -110,7 +110,7 @@ names containing people, and every `{{secret:*}}` value.
 - **Evidence:** both curl outputs + a screenshot of each card state.
 
 #### AIO-002 — Pre-flight: baseline the governance counters  🖥
-- **Surface:** `GET /api/metrics/kernel` (open) · `GET /api/metrics/north-star` (open) · `GET /api/admin/audit` (admin)
+- **Surface:** `GET /api/metrics/kernel` (user) · `GET /api/metrics/north-star` (open) · `GET /api/admin/audit` (admin)
 - **Why it matters:** "ungoverned_actions == 0" is only checkable as a *delta*. Capture the before.
 - **Steps:** Record, verbatim, before the first proof: `GET /api/metrics/kernel` → `total`, `by_verdict`, `by_kind`; `GET /api/metrics/north-star` → `raw`, `interrupt_budget`; `GET /api/admin/audit` → newest entry id.
 - **Expected:** `/api/metrics/kernel` is a live in-memory tally that resets on restart (`agents/core/kernel/metrics.py:1-13`) — it is **empty until `JARVIS_ACTION_KERNEL` is set and actions are mediated**. An empty snapshot with the kernel off is honest; an empty snapshot *after* a successful actuation with the kernel on is a **BLOCKER** (it means something actuated outside the kernel).

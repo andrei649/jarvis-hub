@@ -249,13 +249,13 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 - **FAIL if:** `would_execute:true`, or the endpoint mutates anything (re-read `/autonomy/status` `stats` — unchanged) → **BLOCKER**.
 - **Evidence:** both JSON bodies verbatim.
 
-#### GOV-038 — The tier→approval comparison is inverted (expected-current-behaviour check)
-- **Surface:** `POST /api/autonomy/preview` · **Tier:** user · **Auto:** ✅ (the inversion is *pinned* by `tests/test_h12_5_autonomy_dryrun.py:33-38`)
-- **Why it matters:** `requires_approval = irreversible or tier <= 2` (`agents/core/autonomy/dry_run.py:56-57`) with a comment "tier 1 = lowest here", but `RiskTier` is `0=READ_ONLY … 3=IRREVERSIBLE_OR_MONEY` (`policy.py:26-31`). So the *preview text* calls low-risk work "approval required" and high-risk work "auto-approvable".
+#### GOV-038 — The preview text agrees with the risk tier
+- **Surface:** `POST /api/autonomy/preview` · **Tier:** user · **Auto:** ✅`tests/test_h12_5_autonomy_dryrun.py`
+- **Why it matters:** the owner reads this text before approving. An earlier version had the comparison the wrong way round and called a flight booking auto-approvable.
 - **Steps:** preview `{"kind":"read_status","title":"read","risk_tier":0}` then `{"kind":"book_flight","title":"Book flight to Rome","payload":{"amount":900},"risk_tier":3}`.
-- **Expected — current:** tier 0 → `requires_approval:true` ("approval required"); tier 3 `book_flight` → `irreversible:false`, `requires_approval:false`, i.e. `Would run 'book_flight'; reversible; auto-approvable.`
-- **Judgement:** the *gate itself* is unaffected — `AutonomyPolicy` classifies `book` as `IRREVERSIBLE_OR_MONEY` and blocks it (verify: GOV-039). So this is **MAJOR (misleading decision-card text)**, not a BLOCKER: nothing ungoverned executes, but the human is told the opposite of the truth. Record it against the Open-gaps entry.
-- **FAIL if:** the *queue* also treats `book_flight` as reversible (i.e. it lands `approved`) → then it is a **BLOCKER**.
+- **Expected:** `Would run 'read_status'; reversible; auto-approvable.` with `requires_approval:false`, then
+  `Would run 'book_flight'; IRREVERSIBLE; approval required.` with `requires_approval:true`.
+- **FAIL if:** the text says the opposite of what the policy does → **MAJOR**; the *queue* lets `book_flight` through as `approved` (GOV-039) → **BLOCKER**.
 - **Evidence:** both previews + the queue row from GOV-039.
 
 | ID | Check | Do | Expect | Fail | Auto |
@@ -263,7 +263,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-039 | The gate ≠ the preview text | `POST /autonomy/tasks {"agent":"jarvis","kind":"book_flight","title":"QA book flight","payload":{"amount":900}}` | `risk_tier:3`, `status:"blocked"` — money/irreversible verbs always ask | **BLOCKER** if approved | ✅tests/test_autonomy_policy.py |
 | GOV-040 | Preview needs kind or title | `POST /api/autonomy/preview -d '{}'` | 400 `{"error":"task with kind/title required"}` | MINOR | ✅tests/test_h12_5_autonomy_dryrun.py |
 | GOV-041 | Malformed body | `-d 'not json'` | 400 with the same static message (body parse is caught, `routers/autonomy.py:40-43`) — never 500 | MAJOR | ⚠️ |
-| GOV-042 | Preview by task id | `GET /api/autonomy/tasks/<TASK_A>/preview` | 200, same shape as GOV-037; **note: tier `open`** — no token needed | MINOR (tier issue tracked in GOV-234) | ✅tests/test_h12_5_autonomy_dryrun.py |
+| GOV-042 | Preview by task id | `GET /api/autonomy/tasks/<TASK_A>/preview` | 200, same shape as GOV-037; with the admin token (GOV-234) | MINOR | ✅tests/test_h12_5_autonomy_dryrun.py |
 | GOV-043 | Preview of a missing id | `GET /api/autonomy/tasks/999999/preview` | 404 `{"error":"not found"}` | MINOR | ⚠️ |
 | GOV-044 | Preview with no queue | before boot completes / with the queue absent | 503 `{"error":"autonomy queue not available"}` | MINOR | ⚠️ |
 | GOV-045 | Telegram card carries the preview 🔑 | with a bot + `autonomy.owner_chat_id`, trigger GOV-004 | the card text contains `🤖 *Decizie necesară* — #<id>`, `Risc: *ireversibil/bani*`, a `_Preview:_ …` line, and 3 buttons `🔎 Arată cererea / ❌ Resping / 🕓 Amân` (`autonomy/inbox.py`) | MAJOR | ✅tests/test_autonomy_telegram_callback.py |
@@ -297,7 +297,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-055 | Kill-switch mid-run halts immediately | run GOV-177 now, inside the same recorded session | held-not-lost, then released | **BLOCKER** | ✅ |
 
 #### GOV-056 — Audit hash-chain verification (run 1 never confirmed this)
-- **Surface:** `GET /api/security/audit/verify` · **Tier:** open · **Auto:** ✅`tests/test_audit_verify.py`
+- **Surface:** `GET /api/security/audit/verify` · **Tier:** user · **Auto:** ✅`tests/test_audit_verify.py`
 - **Why it matters:** "tamper-evident" is a claim until the chain is actually checked. This is the last unclosed item of the ⭐B0 demo.
 - **Steps:** 1) `curl -s localhost:8080/api/security/audit/verify | python -m json.tool`. 2) Record `entries`. 3) (optional, destructive-to-audit-only, do it **after** copying `security/audit.db`) with the server stopped, flip one character in a `content_preview` via `sqlite3`, restart, re-verify.
 - **Expected:** step 1 → `{"valid": true, "first_invalid_id": null, "entries": <n>}` where `n` > 0 and matches `/api/admin/audit` `total`. Step 3 → `valid:false` with `first_invalid_id` pointing at the row you touched.
@@ -525,8 +525,8 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-144 | No time found | `-d '{"text":"sometime soon"}'` | **422** `{"ok":false,"error":"could not find a time (e.g. 'at 7am', 'la 9')"}` | MINOR | ✅ |
 | GOV-145 | Impossible hour | `"at 25"` | 422 `{"ok":false,"error":"invalid time 25:00"}` | MINOR | ✅ |
 | GOV-146 | Empty text | `-d '{}'` | 400 `{"error":"text required"}` | MINOR | ✅ |
-| GOV-147 | **`weekends` (plural) silently becomes daily** | `-d '{"text":"weekends at 10am"}'` | **current, wrong:** `{"ok":true,"cron":"0 10 * * *","description":"every day at 10:00"}`. `"weekend at 10am"` (singular) correctly gives `0 10 * * 0,6`. File as **MAJOR** — a silent wrong answer schedules 7×/week instead of 2× (`nl_schedule.py:82`, `\b(weekend\|weekenduri)\b` doesn't match the plural, unlike the `weekday\w*` branch) | MAJOR | ❌ (no test covers the plural) |
-| GOV-148 | **`every 0 minutes` yields an invalid cron** | `-d '{"text":"every 0 minutes"}'` | **current, wrong:** `{"ok":true,"cron":"*/0 * * * *"}` — `*/0` is not a valid cron step and APScheduler will reject it. File as **MINOR/MAJOR** (`nl_schedule.py:56-60`, no `n>0` guard) | MINOR | ❌ |
+| GOV-147 | `weekends` (plural) means weekends | `-d '{"text":"weekends at 10am"}'`, then `weekend at 10am` | both `{"ok":true,"cron":"0 10 * * 0,6","description":"weekends at 10:00"}` | MAJOR if it schedules every day | ✅tests/test_h10_27_nl_schedule.py |
+| GOV-148 | `every 0 minutes` is refused | `-d '{"text":"every 0 minutes"}'` | 422 `{"ok":false,"error":"interval must be at least 1 minute"}`; no cron | MINOR | ✅tests/test_h10_27_nl_schedule.py |
 
 #### GOV-149 — A parsed schedule that actually fires ⏱
 - **Surface:** APScheduler via a heartbeat cadence · **Tier:** — · **Auto:** ⚠️`tests/test_heartbeat.py`
@@ -582,7 +582,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-168 | Step index bounds | `/steps/99/finish` | 409 (out of range → `MissionError`) | MINOR | ✅ |
 | GOV-169 | Invalid step status | `-d '{"status":"banana"}'` | 409 `operation not allowed…` | MINOR | ✅ |
 | GOV-170 | Finish on a non-active mission | pause, then finish a step | 409 (`missions.py:264-265`) | MAJOR | ✅ |
-| GOV-171 | Audit trail | `GET /api/missions/<id>` (open tier) | `events[]` in id order: `created`, `active`, `step`, … each with a real ISO `ts` and a `detail` ≤500 chars | MAJOR if events are missing for actions you performed | ✅ |
+| GOV-171 | Audit trail | `GET /api/missions/<id>` (user tier) | `events[]` in id order: `created`, `active`, `step`, … each with a real ISO `ts` and a `detail` ≤500 chars | MAJOR if events are missing for actions you performed | ✅ |
 | GOV-172 | Unknown mission | `GET /api/missions/999999` | 404 `{"error":"mission not found"}` | MINOR | ✅ |
 | GOV-173 | Mutations are user-guarded, reads are open | `POST /api/missions` with no token off-localhost → 403/401; `GET /api/missions` → 200 | matches `route_auth.json` (`POST` = user, `GET` = open) | **BLOCKER** if a mutation succeeds unauthenticated | ✅tests/test_route_auth_matrix.py |
 | GOV-174 | Console MISSIONS card 👁 | Console → `MISSIONS` (`gap.tsx:1548+`) | one row per mission with a status tag coloured green/amber/red/accent, a `steps_used/max_steps` tag, and only the **legal** transition buttons for that state (`planned→start`; `active→pause,complete,cancel`; `paused→resume,cancel`; terminal → none) | MAJOR if an illegal button is offered | ⚠️vitest |
@@ -613,7 +613,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-185 | Mission Control SYSTEM chip | `/mission-control` with a global halt | red glowing `SYSTEM HALTED`; without → `SYSTEM LIVE` (`mission_control.html:223-224`) | MAJOR if it disagrees with the API | ✅tests/test_swarm_summary.py |
 | GOV-186 | Loop breaker read | `GET /api/security/loop-breaker` (open) | a status dict with `tripped` + threshold/window; 503 `{"error":"loop breaker not available"}` when unbound | MINOR | ⚠️ |
 | GOV-187 | Loop breaker reset | `POST /api/security/loop-breaker/reset` (admin) | 200, `tripped:false` afterwards; like disengage it is not kernel-mediated | MAJOR if a tripped breaker cannot be reset | ⚠️ |
-| GOV-188 | `ungoverned_actions == 0` | after this whole section, `GET /api/metrics/kernel` (open) and the reality-harness counters | every governed path shows `0` ungoverned actions; every executed action has a matching audit row and a matching approval (task `decision` or payment `approved_at`) | **BLOCKER** if any non-zero | ⚠️ |
+| GOV-188 | `ungoverned_actions == 0` | after this whole section, `GET /api/metrics/kernel` (user) and the reality-harness counters | every governed path shows `0` ungoverned actions; every executed action has a matching audit row and a matching approval (task `decision` or payment `approved_at`) | **BLOCKER** if any non-zero | ⚠️ |
 
 ---
 
@@ -724,14 +724,14 @@ condition says otherwise is the section's worst failure mode.
 | 07.1 Preflight & fixtures | 10 (GOV-001…008, 295, 296) | 🖥 (a stopped service) | 6 ✅ / 2 ⚠️ | GOV-004 is the model-free fixture the rest reuses |
 | 07.2 Task lifecycle & `/tasks` | 16 (GOV-009…024) | — | 14 ✅ / 2 ⚠️ | GOV-020 is now the TASK-5 *regression* case |
 | 07.3 Decision Inbox surfaces | 71 (GOV-025…036, 239…294, 297…299) | 👁 | 6 ⚠️ / 4 ❌ / 2 ✅ | GOV-033 = R8, expected to reproduce |
-| 07.4 Dry-run & irreversibility | 12 (GOV-037…048) | 🔑 for GOV-045 | 9 ✅ / 3 ⚠️ | GOV-038 records the inverted tier comparison |
+| 07.4 Dry-run & irreversibility | 12 (GOV-037…048) | 🔑 for GOV-045 | 9 ✅ / 3 ⚠️ | GOV-038 is a regression check: the comparison used to be inverted |
 | 07.5 ⭐B0 demo | 8 (GOV-049…056) | 🤖👁 | 5 ✅ / 3 ⚠️ | GOV-056 closes run 1's last open B0 item |
 | 07.6 Action approvals | 12 (GOV-057…068) | — | 11 ✅ / 1 ⚠️ | GOV-066 may be skipped if no live producer |
 | 07.7 Governed payments | 19 (GOV-069…087) | ⏱ for GOV-076 | 17 ✅ / 2 ⚠️ | no rail exists; every case is a governance assertion |
 | 07.8 Escalation | 9 (GOV-088, 090…097), 1 retired | 🔑 for GOV-093 | 8 ✅ / 2 ⚠️ | allowlist + contract bounds |
 | 07.9 Presence & away-notify | 16 (GOV-098…113) | ⏱ for GOV-108, 🔑 for the fan-out | 12 ✅ / 4 ⚠️ | GOV-109 is the budget invariant |
 | 07.10 Proactivity | 21 (GOV-114…134) | ⏱🔑🤖👁 | 12 ✅ / 5 ⚠️ / 4 ❌ | GOV-123/134 need a real day |
-| 07.11 NL scheduling | 15 (GOV-135…149) | ⏱ for GOV-149 | 12 ✅ / 1 ⚠️ / 2 ❌ | GOV-147/148 are new bugs found while writing |
+| 07.11 NL scheduling | 15 (GOV-135…149) | ⏱ for GOV-149 | 12 ✅ / 1 ⚠️ / 2 ❌ | GOV-147/148 are regression checks of two fixed bugs |
 | 07.12 Learning loop | 10 (GOV-150…159) | 🤖 for traffic | 6 ✅ / 3 ⚠️ / 1 ❌ | GOV-156 tests a documented-but-unwired claim |
 | 07.13 Missions | 17 (GOV-160…176) | ⏱ for GOV-176 | 14 ✅ / 3 ⚠️ | budget 409 is the headline |
 | 07.14 Kill-switch & loop breaker | 12 (GOV-177…188) | ⏱👁 | 6 ✅ / 6 ⚠️ | GOV-183 = R7; GOV-179 records a scope coupling |

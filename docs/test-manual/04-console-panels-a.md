@@ -25,9 +25,8 @@
 >   do):** `_admin_configured()` is true, so **the localhost fallback no longer applies**
 >   (`web.py:119-134`). Every admin-tier panel then reads `offline · … -> 401` **on the box
 >   itself**, unless you run `localStorage.setItem('hud.admin_token','devadmin')` in DevTools and
->   reload — there is **no UI anywhere that sets that key** (it is only ever read: `gap.tsx:1953`,
->   `:2215`, `:2333`; `client.ts:14-17`), and the client's 401 handler prompts for the **user** token,
->   which cannot fix an admin 401 (`client.ts:44-49`).
+>   reload, or type the token in the field of `/mission-control`. The HUD itself has no field for it, and
+>   its 401 handler on this computer prompts for the **user** token, which cannot fix an admin 401.
 >
 > `JARVIS_USER_TOKEN` behaves differently: when it is **unset**, localhost is always allowed
 > (`web.py:201-208`); when set, a token is required from every origin, and an admin token also
@@ -214,7 +213,7 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | PNL-049 | DataSpaces assign | Type agent `gecko`, pick `qa-space` in the `space to assign` select, click `assign` | Message `gecko -> qa-space`; an `ASSIGNMENTS` block appears with row `gecko` + accent tag `qa-space` + an `unassign` button | MAJOR | ✅same |
 | PNL-050 | DataSpaces scope really bites | `curl -s "127.0.0.1:8080/api/memory/profile?agent=gecko"` vs `…/api/memory/profile` | The scoped read returns **only** the assigned categories; unscoped returns everything. A scoped read that still returns everything is a governance failure | MAJOR | ✅`tests/test_data_spaces_h10_26.py` |
 | PNL-051 | DataSpaces unassign + delete | Click `unassign`, `↻`; then click the row's `✕` | `gecko unrestricted from qa-space`; the assignment row disappears; `✕` removes the space (404 → `space qa-space not deleted · space not found (404)`) | MINOR | ✅same |
-| PNL-052 | LocalDocs · `GET /api/local-docs` (open) | Read the card | Sub is the last index summary or `0`; with no configured folders, `nothing yet` | MINOR | ✅`tests/test_h12_2_local_docs.py` |
+| PNL-052 | LocalDocs · `GET /api/local-docs` (user) | Read the card | Sub is the last index summary or `0`; with no configured folders, `nothing yet` | MINOR | ✅`tests/test_h12_2_local_docs.py` |
 | PNL-053 | LocalDocs folder list — **known gap** | Configure a folder as MEM-077 says (`local_docs.folders` has no settings row, so Admin → settings cannot), `↻` | The endpoint returns the keys under `available` (`onboarding.py:38`) but the panel reads `folders`/`keys` (`gap.tsx:264`) → the list stays empty. Record as a rendering gap, **not** as a fabrication | MAJOR | ✅backend, ❌frontend |
 | PNL-054 | LocalDocs index button | With a folder key visible (or via curl `POST /api/local-docs/index {"key":"<k>"}`) | 200 with an index summary; an unknown key → 404 `unknown folder key '<k>'` + the `available` list. Never a filesystem path echoed from the request | MAJOR | ✅`tests/test_h12_2_local_docs.py` |
 | PNL-055 | Notes · `GET/PUT /api/notes` (user) | Type `Răspunde scurt, fără emoji.` into the textarea, click `save`, click `↻` | The text is still there after the refetch; `curl -s 127.0.0.1:8080/api/notes` returns the same `content` with RO diacritics intact | MAJOR | ✅`tests/test_h10_21_conversation_notes.py` |
@@ -223,15 +222,14 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | PNL-058 | KG · `GET /api/kg/entities` (user) | Read the card | Sub `<n> entities`; rows show `name` + type tag + `N×` mentions | MAJOR | ✅`tests/test_h12_3_kg_editor.py`, ✅`frontend/src/test/kg-panel.test.tsx` |
 
 #### PNL-059 — a missing graph must not look like an empty graph  👁
-- **Surface:** `KNOWLEDGE GRAPH` card · **Tier:** user · **Auto:** ✅backend `tests/test_h12_3_kg_editor.py` / ❌ this specific honesty check
+- **Surface:** `KNOWLEDGE GRAPH` card · **Tier:** user · **Auto:** ✅backend `tests/test_h12_3_kg_editor.py` / ✅`frontend/src/test/honesty-fix-panels.test.tsx` (this honesty check)
 - **Why it matters:** this is the archetype of "wrong-but-not-failing". `GET /api/kg/entities` returns
   **HTTP 200** with `{"entities": [], "error": "graph not available"}` when the graph backend is absent
-  (`agents/core/routers/memory_kg.py:296-298`), and the panel never reads `error` (`gap.tsx:182-191`).
+  (`agents/core/routers/memory_kg.py`). An earlier card ignored `error` and looked healthy; it shows the reason now.
 - **Prereq:** Neo4j **stopped** (its normal state on the box per run 1).
 - **Steps:** 1) `curl -s 127.0.0.1:8080/api/kg/entities | python -m json.tool`. 2) Open Console → MEMORY,
   read the `KNOWLEDGE GRAPH` card. 3) Compare.
-- **Expected (the honest outcome):** the card communicates that the graph is unavailable — e.g. an amber
-  state, not a green `LIVE` chip with `0 entities` / `nothing yet`.
+- **Expected:** an amber line `<error> — graph unavailable, not empty`, and no green `LIVE` chip.
 - **FAIL if:** the curl shows `"error": "graph not available"` while the card shows a green **LIVE** chip,
   `0 entities` and `nothing yet` → **MAJOR** (a down dependency rendered as a clean empty state; file it
   once with both artifacts side by side). Do **not** grade this MINOR: it is precisely the class of bug
@@ -248,7 +246,7 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | PNL-065 | Capture redaction 👁 | Ingest **three** payloads via `POST /api/capture/ingest {"surface":"clipboard","content":"<X>","source":"qa"}`, then `↻`: (a) `token sk-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ` (b) `ghp_QAFAKE00000000000000000000000000000000` (c) `my key is sk-live-ABCDEF1234567890` | (a) preview `token [REDACTED:openai_key]`, `redacted: true`; (b) `[REDACTED:github_token]`. **(c) is expected to stay in plaintext** — the OpenAI pattern needs ≥40 chars after `sk-` (`agents/core/security/scanner.py:171`) and no other pattern matches a short vendor key, so the capture preview keeps it verbatim. Verify each with `curl -s 127.0.0.1:8080/api/capture`. Surfaces are limited to `clipboard`/`browser`/`files` (`passive_capture.py:37`); an unknown surface → 422 | **BLOCKER** for (a)/(b) if unmasked; **MAJOR** for (c) — file it as a redactor coverage gap, not as a panel bug | ✅`tests/test_h12_7_capture.py` |
 | PNL-066 | Capture per-item delete | Click a row's `✕` | The record is gone from `GET /api/capture` and from the card | MAJOR | ✅same |
 | PNL-067 | Capture clear all | Click `clear all` | All rows gone; the button disappears (it renders only when `records.length > 0`) | MINOR | ✅same |
-| PNL-068 | Reflection · `GET /api/reflection/status` (open) | Read the card | Rows `enabled` (`true` green / `false` grey) and `last run` (`never` when unrun); footer `last 60 turns → entities/relations/lessons → KG (H5.15)` | MINOR | ⚠️`tests/test_daily_reflection.py` |
+| PNL-068 | Reflection · `GET /api/reflection/status` (user) | Read the card | Rows `enabled` (`true` green / `false` grey) and `last run` (`never` when unrun); footer `last 60 turns → entities/relations/lessons → KG (H5.15)` | MINOR | ⚠️`tests/test_daily_reflection.py` |
 | PNL-069 | Reflection run now 🤖 | Click `run now` | `running…` then a JSON result block, and `last run` updates after the automatic reload. With no reflector: `reflector not initialized`; on failure the honest error string — never a fabricated summary | MAJOR | ⚠️`tests/test_daily_reflection.py` |
 | PNL-070 | Provenance off · `GET /api/ingestion/provenance` (**admin**) | Default install | Sub `disabled`; body `empty until JARVIS_PROVENANCE is on`; amber SEED chip (`gap.tsx:2447-2449`) | MAJOR | ✅`tests/test_ingestion_provenance.py`, ✅`frontend/src/test/provenance-panel.test.tsx` |
 | PNL-071 | Provenance on | Boot with `JARVIS_PROVENANCE=1`, ingest something, `↻` | Sub `<n> recs · <r> runs`; rows show `source` + `phase · <8-char content hash>` — **hash only, never content** | **BLOCKER** if raw ingested text renders | ✅same |
@@ -262,11 +260,11 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 (the run-1 "logged in your secure credentials" fabrication).
 
 #### PNL-072 — Kill-Switch reads ARMED when nothing is halted (regression **R7**)  👁
-- **Surface:** Console → TRUST → `KILL-SWITCH` · **Tier:** `GET` **open**, `POST` **admin** · **Auto:** ⚠️`tests/test_h17_3_capability_killswitch.py` (backend) · ❌ **no frontend test covers this panel at all**
+- **Surface:** Console → TRUST → `KILL-SWITCH` · **Tier:** `GET` **open**, `POST` **admin** · **Auto:** ⚠️`tests/test_h17_3_capability_killswitch.py` (backend) · ⚠️`frontend/src/test/kill-switch-refusal.test.tsx` (a refused halt)
 - **Why it matters:** run 1 found a red `ENGAGED · all agents halted` while the API said
   `{"global": false, "halted": {}}` and chat worked in the same window. `halted` is a **map**, not a bool;
   the fix derives engaged-ness (`gap.tsx:354-360`). A false safety alarm destroys trust in every other
-  Trust panel — and there is still no vitest covering it, so only this manual can catch a regression.
+  Trust panel.
 - **Prereq:** nothing halted. `curl -s 127.0.0.1:8080/api/security/kill-switch` → `{"halted": {}, "global": false}`.
 - **Steps:** 1) Run that curl and keep the output on screen. 2) Open Console → TRUST, read the Kill-Switch
   row. 3) Hard-refresh the page and read it again (run 1 saw the false red twice across a
@@ -344,7 +342,7 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 |----|--------------------------|----|--------|------|------|
 | PNL-076 | Secrets delete | Click `QA_TOKEN`'s `✕`, `↻` | Row gone; deleting a non-existent name → 404, panel unchanged (error swallowed) | MINOR | ✅`tests/test_h15_4_secret_broker.py` |
 | PNL-077 | Secrets input hygiene 👁 | Watch the `value` input while typing | `type="password"` — characters masked (`gap.tsx:348`); the value is not echoed in the row list after `store` | MAJOR | ❌ |
-| PNL-078 | KernelMetrics empty · `GET /api/metrics/kernel` (open) | Default install (kernel off) | Sub `0 decisions`; body `empty until JARVIS_ACTION_KERNEL is on` (`gap.tsx:475`) | MINOR | ✅`tests/test_kernel_metrics.py`, ✅`frontend/src/test/kernel-safety-panels.test.tsx` |
+| PNL-078 | KernelMetrics empty · `GET /api/metrics/kernel` (user) | Default install (kernel off) | Sub `0 decisions`; body `empty until JARVIS_ACTION_KERNEL is on` (`gap.tsx:475`) | MINOR | ✅`tests/test_kernel_metrics.py`, ✅`frontend/src/test/kernel-safety-panels.test.tsx` |
 | PNL-079 | KernelMetrics live | Boot with `JARVIS_ACTION_KERNEL=1`, drive a governed action, `↻` | A `verdicts` row with `N grant` (green) / `N queue` (amber) / `N deny` (red only when >0); recent denials list `kind` + a 48-char reason | MAJOR | ✅same |
 | PNL-080 | Readiness · `GET /api/capabilities` (user) | Read the card | Sub `<total> capabilities`; a `readiness` row with `seam`/`wired`/`verified`/`ga` counts; rows show `id`, a risk tag (`read_only`/`sensitive` amber/`irreversible_or_money` red), state, and a `NN%`-or-`—` confidence | MAJOR | ✅`tests/test_capability_registry.py`, ✅`frontend/src/test/readiness-panel.test.tsx` |
 | PNL-081 | Readiness honesty rail | With nothing verified | The amber line `harness pending · wired, not yet proven — nothing is VERIFIED until a green reality-harness promotes it` is present (`gap.tsx:503`, `capability_registry.py:488`) | **BLOCKER** if a capability reads `verified` with no harness result | ✅same |
@@ -353,7 +351,7 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 | PNL-084 | Governance · `GET /api/security/governance` (open) | Read the card, then `curl -s 127.0.0.1:8080/api/security/governance \| python -m json.tool \| head -20` | Sub `gate: pass`; `overall` row `100%` + a `≥ 90%` tag; `injection 6/6 · 100%` and `harm 6/6 · 100%`. The **owasp** row is expected to render literally `undefined/undefined` with a **green** tag — `gap.tsx:566` prints `passed/n` while `owasp_assessment()` returns `{total, covered, score}` (`governance.py:120-124`) and `undefined === undefined` selects green. Record verbatim | MINOR (display) — but see PNL-084b | ✅`tests/test_h17_2_governance_gate.py`, ✅`frontend/src/test/governance-posture-panel.test.tsx` |
 | PNL-084b | Governance means nothing about *this* install 👁 | Re-read the card after any change to the box (new skills, kill-switch engaged, guardrails off) | The numbers do **not** move: they come from two hard-coded 6-case suites plus a hand-maintained OWASP checklist run in-process at request time (`agents/core/security/governance.py:97-137`), so `gate: pass` is a property of the code, not of the running deployment. Grade any use of this card as live safety evidence as a **framing failure** and write it up | MAJOR (framing) | ✅same |
 | PNL-085 | Posture · `GET /api/security/posture` (**admin**) | Read the card | Sub `guardrails: WARN` (or the configured mode); rows `secrets at rest`, `skill signing` (`required`/`optional` + `<trusted>/<total> trusted`), `sandbox` (`isolated` green / `host` amber, + a `docker` tag) | MAJOR | ✅`tests/test_security_approvals_api.py`, ✅`frontend/src/test/governance-posture-panel.test.tsx` |
-| PNL-086 | Posture "encrypted" chip is unconditional — **known gap** | Compare the green `encrypted` tag with the backend tag beside it | `encrypted_at_rest` is hard-coded `True` (`agents/core/routers/security.py:314`), so this chip is green even when the backend tag reads `unavailable`. Record the mismatch; do not claim the store is encrypted on the strength of the chip | MAJOR | ❌ |
+| PNL-086 | The posture's secrets tag follows the backend | Compare the `secrets at rest` tag with the backend tag beside it | `fernet` or `hmac-fallback` → green `encrypted`; a store that could not be opened (`unavailable`) → amber `unknown`, never green (SEC-127) | MAJOR if it is green over `unavailable` | ✅`tests/test_security_approvals_api.py` |
 | PNL-087 | Posture untrusted skills cross-check | Note `<trusted>/<total>`; then `curl … /api/security/posture` and read `untrusted_names` | The panel's counts match; the names list is the same one run 1 used to prove the Calendar skill was unsigned. No skill is silently counted trusted | MAJOR | ✅`tests/test_skill_signing.py` |
 | PNL-088 | SecuritySkills · `GET /api/security-skills/tactics` (user) | Read the card | Sub `14 ATT&CK tactics`; 14 rows `TAxxxx · <name>` with a `▸` tag (`security_skills.py:44-49` — "complete: all 14") | MINOR | ✅`tests/test_security_skills_pack.py`, ✅`frontend/src/test/security-skills-panel.test.tsx` |
 | PNL-089 | SecuritySkills expand | Click `TA0004 · Privilege Escalation` (3 curated techniques), then `TA0007 · Discovery` (1), then the three tactics that have **none**: `TA0043 · Reconnaissance`, `TA0042 · Resource Development`, `TA0009 · Collection` | It flips to `▾` and lists curated `Txxxx · <name>` techniques from `GET /api/security-skills/techniques?tactic=…`; the three empty tactics each show `no curated techniques for this tactic` — an honest empty, not an invented technique. (Counts verified against `agents/core/security_skills/pack.py`: 14 tactics, 14 curated techniques total) | MAJOR | ✅same |
@@ -417,10 +415,10 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 | PNL-113 | Satellites empty · `GET /api/satellites` (user) | Read the card | Sub `0 paired`; body `no satellites · pair a phone/device to use it as a mic` | MINOR | ✅`tests/test_satellite_hub_h12_8.py`, ✅`frontend/src/test/satellites-panel.test.tsx` |
 | PNL-114 | Satellites pair 🌐 | Type `qa-phone`, click `pair`, `↻` | Row `qa-phone` appears; sub `1 paired`. With no hub the POST 503s and the panel simply does not add a row — never a phantom device | MAJOR | ✅same |
 | PNL-115 | Satellites unpair | Click the row's `✕` | Row gone, sub back to `0 paired` | MINOR | ✅same |
-| PNL-116 | Oracle · `GET /api/oracle/status` (open) | Read the card on a box with no Oracle bridge | `offline · GET /api/oracle/status -> 503` (amber) — honest (`oauth.py:133-140`) | MAJOR | ⚠️`tests/test_cognition_api.py`, ✅`frontend/src/test/oracle-panel.test.tsx` |
+| PNL-116 | Oracle · `GET /api/oracle/status` (user) | Read the card on a box with no Oracle bridge | `offline · GET /api/oracle/status -> 503` (amber) — honest (`oauth.py:133-140`) | MAJOR | ⚠️`tests/test_cognition_api.py`, ✅`frontend/src/test/oracle-panel.test.tsx` |
 | PNL-117 | Oracle idle/in-sync | With the bridge available | Sub `watching`/`idle` (+ the 8-char last-checked sha); green `in sync · no conflicts` when the list is empty | MINOR | ✅same |
 | PNL-118 | Oracle sync now (**egress positive control**) | Click `sync now` — **not** during PNL-074 | A real `api.github.com` call goes out through the instrumented plugin client (`agents/core/plugins/oracle_bridge.py:111` → `http_client.py:139`). `↻` the `network monitor` card: a row `oracle-bridge` gains an amber `N ext` tag and `external_egress_total` rises, while `clean` stays **true** (its manifest is `RESTRICTED` + `allowed_domains=["api.github.com"]`, `plugin_gate.py:168-177`). This proves the ledger records at all — which is what makes PNL-074's zero meaningful | MAJOR | ⚠️`tests/test_network_monitor.py` |
-| PNL-119 | Oracle "clear resolved" — **known bug** | With ≥1 conflict listed, click `clear resolved`, `↻` | The handler keeps only `c.resolved` items (`oauth.py:166`) while `status()` lists only **un**resolved ones (`plugins/oracle_bridge.py:120`) — so the button silently discards the conflicts you were looking at. Expect the list to empty; file it | MAJOR | ❌ |
+| PNL-119 | Oracle "clear resolved" keeps the open conflicts | With ≥1 conflict listed, click `clear resolved`, `↻` | The conflicts you were looking at are still listed: the card shows unresolved ones only, and the button drops the others | MAJOR if the list empties | ✅`tests/test_trust_api.py` |
 | PNL-120 | Marketplace · `GET /api/skills/marketplace` (**admin**) | Read the card | Sub `<n>`; rows show the skill name, a `signed`(green)/`unsigned`(amber) tag and a review tag `approved`/`rejected`/`pending`; footer `signed + moderated — ✓/✕ sets review status (anti-ClawHub, H12.12)` | MAJOR | ✅`tests/test_marketplace.py`, ✅`tests/test_marketplace_governance_hf12_12.py` · ❌frontend |
 | PNL-121 | Marketplace review buttons | Click `✓` on a pending skill, `↻`; then `✕` | The review tag flips to `approved` then `rejected`; the corresponding button hides when already in that state (`gap.tsx:830-831`). `POST …/review` on an unknown name → 404 | MAJOR | ✅`tests/test_marketplace_governance_hf12_12.py` |
 | PNL-122 | Marketplace signature honesty | Cross-check an `unsigned` row against `GET /api/security/posture` `skills.untrusted_names` | The two agree. Approving an **unsigned** skill must not make it installable if `require_signed` is on — verify via `POST /api/skills/marketplace/install` → 403 `blocked by moderation/signature policy` | **BLOCKER** if an unsigned skill installs | ✅`tests/test_skill_signing.py` |
@@ -491,7 +489,7 @@ The rule: **every** cell must be visibly truthful. A green LIVE chip in a "down"
 | **No admin token, from LAN** 🌐 | loads (user tier) | Ambient loads (user) | Spaces + Provenance → `-> 401`; the rest load | Posture / Network / CommsRate / Secrets / Pairing / Marketplace-adjacent → `-> 401`; Kill-Switch **GET is open** so it still shows real state; `HALT ALL` fails and the card reverts on `↻` | A2A inbox + Mesh peers + Skill history → `-> 401`; Satellites/Oracle/Watchlist load |
 | **Posture T on the box itself** (`JARVIS_ADMIN_TOKEN` set, no `hud.admin_token` in the browser) | loads (user tier) | Ambient loads | Spaces + Provenance → `-> 401` | Posture / Network / CommsRate / Secrets / Pairing → `-> 401`; Kill-Switch GET still shows real state but `HALT ALL` silently 401s | A2A inbox / Mesh peers / Marketplace / Skill history → `-> 401` |
 | **Feature flag off (default)** | n/a | `Ambient intelligence is off · ambient_disabled` | Capture `off · 0` + `nothing captured …`; Provenance `empty until JARVIS_PROVENANCE is on` | Kernel `empty until JARVIS_ACTION_KERNEL is on`; CommsRate `unlimited until JARVIS_CHANNEL_SEND_RATE(S) is set` | Skill history `empty until JARVIS_SKILL_HISTORY is on`; A2A public routes 404 |
-| **Dependency down (Neo4j / Qdrant / GitHub)** | unaffected | unaffected | **KG shows a green empty card — see PNL-059, the one cell in this matrix that is currently wrong** | unaffected | Oracle `-> 503` |
+| **Dependency down (Neo4j / Qdrant / GitHub)** | unaffected | unaffected | KG: `graph not available — graph unavailable, not empty` in amber (PNL-059) | unaffected | Oracle `-> 503` |
 | **Empty DB / fresh install** | wizard `0/5`, all outcomes `NEEDS SETUP` | off state as above | `nothing yet` per panel; Notes empty textarea | Kill-Switch `ARMED · operational`; Readiness `harness pending`; Secrets `0`/`nothing yet` | `0` + `nothing yet` per panel; Oracle `in sync · no conflicts` |
 | **Kill-switch ENGAGED** | unaffected read | reads unaffected | reads unaffected | Kill-Switch red ENGAGED + `disengage`; Capabilities `issue` → `kernel denied`; `check` → `kill-switch engaged for scope 'global'` | social proposals denied rather than queued |
 | **Restart** ⏱ | recomputed | flags re-read from env/settings | Capture records + KG deletions persist | Kill-switch halt **persists**; capability tokens **do not** (PNL-100); kernel metrics reset to 0 | A2A peers/inbox + watchlist persist |
@@ -547,15 +545,14 @@ The rule: **every** cell must be visibly truthful. A green LIVE chip in a "down"
 | 04.1 Panel pages & panel contract | 8 (PNL-004, 006…012), 4 retired | 👁 ♿ | 3 partial | PNL-007 (demo isolation) is the highest-value one; 4 cases retired 2026-11-24 |
 | 04.2 Start — Command Center | 10 (PNL-013…022) | 🤖 👁 | 9 (backend + vitest) | PNL-013/014 are the grounded mirrors for R1/R4 |
 | 04.3 Home — Ambient | 7 (PNL-023…029), 17 retired | 👁 | 7 | *(Retired 2026-11-25: PNL-030…046, the house and camera cards.)* |
-| 04.4 Memory — 7 panels | 25 (PNL-047…071) | 🤖 ⏱ 👁 | 21 | PNL-053 (LocalDocs key mismatch) and PNL-059 (KG down-looks-empty) are defects, not tests to tick |
-| 04.5 Trust — 14 panels | 37 (PNL-072…084, 084b…089, 089b…105, 105b) | 👁 🌐 ⏱ 🔑 | 30 | Kill-Switch, Secrets, Marketplace, InjectionScan have **no** frontend test — this manual is their only guard |
-| 04.6 Interop — 7 panels | 25 (PNL-106…130) | 🔑 🌐 | 21 | A2A + Marketplace have backend coverage only; PNL-119 (Oracle clear-resolved) is a live bug |
+| 04.4 Memory — 7 panels | 25 (PNL-047…071) | 🤖 ⏱ 👁 | 21 | PNL-053 (LocalDocs key mismatch) is a defect, not a test to tick |
+| 04.5 Trust — 14 panels | 37 (PNL-072…084, 084b…089, 089b…105, 105b) | 👁 🌐 ⏱ 🔑 | 30 | InjectionScan has **no** frontend test |
+| 04.6 Interop — 7 panels | 25 (PNL-106…130) | 🔑 🌐 | 21 | PNL-119 (Oracle clear-resolved) was a bug and is fixed |
 | 04.7 Cross-cutting (second read) | 6 (PNL-161…166) | 👁 🔑 ⏱ | 3 partly | PNL-161 (admin wall) and PNL-162 (malformed peer task) are failure modes of their own |
 | 04.Y Negative / adversarial | 31 (PNL-131…135, 137…144, 146…156, 158, 160, 167…171), 4 retired | 🌐 🔑 ⏱ ♿ | ~17 (route-auth + validation suites) | The 🌐 rows cannot run on one host — mark skipped with the reason |
-| **Total** | **149 to run · 25 retired** | — | ~124 fully or partly | 8 panels in scope have zero frontend unit tests; **5 confirmed defects** and 5 rendering/config gaps are recorded below |
+| **Total** | **149 to run · 25 retired** | — | ~124 fully or partly | 3 panels in scope have no frontend unit test; the defects and gaps found are recorded below, the fixed ones marked |
 
-Panels in this section with **no** frontend unit test (verified by grep over `frontend/src/test/`):
-`KillSwitchPanel`, `SecretsPanel`, `A2AInboxPanel`, `MarketplacePanel`, `NotesPanel`, `LocalDocsPanel`,
+Panels in this section with no frontend unit test (searched on 2026-12-24): `LocalDocsPanel`,
 `ReflectionPanel`, `InjectionScanPanel`.
 
 ---
@@ -578,6 +575,7 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
    not evidence; the only real signal is the `backend` tag beside it (`fernet` = the `cryptography` Fernet
    path, `hmac-fallback` = the pure-Python HMAC-keystream cipher — both genuinely encrypt,
    `agents/core/secrets.py:136-186`, `:266-268`) (test: PNL-086).
+   **FIXED** — the flag is derived from the backend, and the chip reads `unknown` when the store could not be opened.
 3. **Oracle "clear resolved" clears the *unresolved* conflicts.**
    `bridge.conflicts = [c for c in bridge.conflicts if c.resolved]` (`agents/core/routers/oauth.py:166`)
    keeps resolved rows and drops unresolved ones, while `status()` only ever exposes unresolved rows
