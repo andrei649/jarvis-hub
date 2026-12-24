@@ -57,10 +57,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
-from agents.core import profile_endpoint
+from agents.core import process_start_fix, profile_endpoint
 from agents.core.kanban.chat_sources import BoardReference, BoardSource
 
 logger = logging.getLogger("jarvis.web")
+
+# A hub that is told to stop while it starts a program must not hang there (Python 3.12, CPython gh-103847).
+process_start_fix.apply()
 
 DEV_MODE = env_flag("DEV_MODE")
 
