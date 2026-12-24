@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import secrets
 import shutil
 import threading
 import time
@@ -244,7 +245,8 @@ class LocalHostTransport:
         caller) starts the child in its own session, and a timeout or a cancellation kills
         that whole process group, so nothing the child started outlives it. ``background``
         (H302) takes the started program over, in a group of its own and with one pipe for all
-        its output, and what it answers is the result; no time limit of a command applies to it."""
+        its output, and what it answers is the result; no time limit of a command applies to it. It
+        is told the ``mark`` in the program's environment, by which what it started is known later."""
         if stdin_data is not None and (not isinstance(stdin_data, bytes) or checkpoint_intent is not None):
             return {"ok": False, "reason": "invalid_stdin"}
         if background is not None and (checkpoint_intent is not None or stdin_data is not None):
@@ -412,6 +414,9 @@ class LocalHostTransport:
 
         from agents.core.security import child_network
 
+        from .processes import MARK
+
+        mark = secrets.token_hex(16)
         try:
             proc, network = await child_network.start(
                 self.network_label, argv_list, spawn=self._spawn,
@@ -419,7 +424,7 @@ class LocalHostTransport:
                 stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 cwd=str(workdir),
-                env=env,
+                env=env if background is None else {**env, MARK: mark},
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
         except child_network.ChildNetworkRefused as refusal:
@@ -460,7 +465,7 @@ class LocalHostTransport:
             raise asyncio.CancelledError
         if background is not None:
             return {"ok": True, "cwd": str(workdir), "argv_sha256": fingerprint,
-                    **await background(proc, cwd=str(workdir), network=network)}
+                    **await background(proc, cwd=str(workdir), network=network, mark=mark)}
 
         from .output_capture import OutputCapture
         capture = OutputCapture()

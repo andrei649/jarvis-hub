@@ -5,14 +5,15 @@ every command crosses: the hardline floor, the target's policy, a card a person 
 and the kernel. A standing rule, a reviewing model or a grant never covers it, so each start is asked
 for. What is here begins once the program runs:
 
-* It has a process group of its own (on Windows a job object), and everything it started ends with it:
-  at its time limit, on a stop, on the emergency stop, when the program itself ends and when the hub
-  stops. The hub holds its output, so it could not go on without the hub. On POSIX a program that moves
-  itself into a session of its own is not followed.
+* It has a session of its own (on Windows a job object), and everything it started ends with it: at its
+  time limit, on a stop, on the emergency stop, when the program itself ends and when the hub stops. On
+  POSIX a program that moves itself into another session is not followed.
 * Its output is masked like any stored text and kept in two pieces of :data:`LOG_BYTES`, the newest.
 * Its record says which task approved it, which chat asked and how it ended. A hub that starts again
-  after an unclean end looks for what was left running by its pid *and* its start time, ends that and
-  says so. A pid that belongs to another program by now is left alone.
+  after an unclean end looks for what was left running, ends that and says so. It knows the program by
+  its pid *and* its start time. When the program itself has ended, it knows what that started by the
+  session, whose number no other process gets while one is in it, *and* by :data:`MARK`. A pid or a
+  session that belongs to another program by now is left alone.
 
 Reading, waiting and stopping need no card: they only look at, or end, what was approved. Starting the
 same program again is a new command, and asks again.
@@ -52,6 +53,8 @@ _POLL_SECONDS = 1.0
 _DRAIN_SECONDS = 2.0
 
 RUNNING, EXITED, STOPPED, LOST = "running", "exited", "stopped", "lost"
+#: In the environment of each program, and so of all it starts: a value no other program has.
+MARK = "NERVA_BACKGROUND_PROGRAM"
 #: Why one ended that did not end by itself.
 WHY = {
     "owner": "you stopped it",
@@ -66,7 +69,9 @@ _ID = re.compile(r"proc_[0-9a-f]{4,12}")
 _READY_PATH = re.compile(r"/[!-~]{0,200}")
 _COLUMNS = ("id", "task_id", "agent", "origin", "target", "command", "cwd", "minutes", "ready_port", "ready_path", "pid",
             "start", "ns", "boot", "started_at", "ends_at", "status", "why", "exit_code", "ended_at", "ready_at",
-            "dropped", "told", "project")
+            "dropped", "told", "project", "mark")
+#: Why a program is ``lost`` whose session went on without it, and what is said of that.
+REST_ENDED, REST_LEFT = "hub_lost_rest_ended", "hub_lost_rest_left"
 #: This computer under its two names: some servers listen on the second one only.
 LOOPBACK = ("127.0.0.1", "::1")
 
@@ -79,13 +84,65 @@ class ProcessRefused(RuntimeError):
         self.reason = reason
 
 
-def _signal(pid: int, number: int) -> bool:
-    """Send *number* to the group of *pid*; whether there still is one."""
+def _pids() -> list[int]:
+    """Every process of this computer that can be seen from here; none when it cannot be asked."""
+    with contextlib.suppress(OSError):
+        if found := [int(name) for name in os.listdir("/proc") if name.isdigit()]:
+            return found
     try:
-        os.killpg(pid, number)
-    except OSError:
+        import psutil  # where there is no /proc: macOS
+
+        return psutil.pids()
+    except Exception:
+        return []
+
+
+def _session(leader: int) -> dict[int, int]:
+    """``{pid: its group}`` of what still runs in the session that *leader* began (POSIX). Where the
+    processes cannot be listed, *leader* stands for its group."""
+    from agents.core.autonomy.run_barriers import _proc_state
+
+    found: dict[int, int] = {}
+    if not (pids := _pids()):
+        with contextlib.suppress(OSError):
+            os.killpg(leader, 0)
+            found[leader] = leader
+    for pid in pids:
+        with contextlib.suppress(OSError):          # it ended meanwhile
+            if os.getsid(pid) == leader and _proc_state(pid) not in {"Z", "X"}:
+                found[pid] = os.getpgid(pid)
+    return found
+
+
+def _signal(leader: int, number: int) -> bool:
+    """Send *number* to all of the session *leader* began; whether there was somebody. 0 only asks. ``timeout``
+    and a shell with job control put what they start into groups of their own, so one group is not all."""
+    if not number:
+        return bool(_session(leader))
+    reached, seen = False, set()
+    while groups := {leader, *_session(leader).values()} - seen:       # again for one that began meanwhile
+        for group in groups:
+            with contextlib.suppress(OSError):
+                os.killpg(group, number)
+                reached = True
+        seen |= groups
+    return reached
+
+
+def _has_mark(pid: int, mark: str) -> bool:
+    """Whether *pid* was started with *mark*. False when its environment cannot be read."""
+    if not mark:
         return False
-    return True
+    try:
+        return f"{MARK}={mark}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        pass
+    try:
+        import psutil
+
+        return psutil.Process(pid).environ().get(MARK) == mark
+    except Exception:
+        return False
 
 
 async def answers(port: int, path: str = "/", *, timeout: float = 2.0) -> bool:
@@ -234,10 +291,11 @@ class Processes:
         if not known:
             conn.execute(f"CREATE TABLE IF NOT EXISTS processes ({_COLUMNS[0]} TEXT PRIMARY KEY, {', '.join(_COLUMNS[1:])})")
             conn.execute("CREATE TABLE IF NOT EXISTS asked (task_id INTEGER PRIMARY KEY, origin TEXT, at REAL, project TEXT)")
-            for table in ("processes", "asked"):   # written before a program knew its project
+            # written before a program knew its project, or had a mark
+            for table, column in (("processes", "project"), ("asked", "project"), ("processes", "mark")):
                 with one_writer(conn):
-                    if "project" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT")
+                    if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             self._ready = True
         return conn
 
@@ -308,7 +366,7 @@ class Processes:
             return conn.execute("UPDATE processes SET told=1 WHERE id=? AND told=0", (ident,)).rowcount == 1
 
     def view(self, row: Mapping) -> dict:
-        shown = {key: row[key] for key in _COLUMNS if key not in ("start", "ns", "boot", "told", "dropped", "origin")}
+        shown = {key: row[key] for key in _COLUMNS if key not in ("start", "ns", "boot", "told", "dropped", "origin", "mark")}
         shown["project"] = shown["project"] or ""
         shown["origin"] = json.loads(row["origin"]) if row["origin"] else None
         shown["said"] = said(shown, self._clock())
@@ -339,8 +397,9 @@ class Processes:
 
     async def adopt(self, proc: Any, *, command: str, cwd: str, target: str, minutes: int, task_id: int | None = None,
                     agent: str = "", ready_port: int | None = None, ready_path: str | None = None,
-                    network: Any = None) -> dict:
-        """Keep *proc*, just started in a process group of its own with one pipe for all its output.
+                    network: Any = None, mark: str = "") -> dict:
+        """Keep *proc*, just started in a session of its own with one pipe for all its output and *mark* as
+        its :data:`MARK`.
         One that cannot be recorded is ended and refused: nothing runs that nobody can find."""
         ident, now = f"proc_{secrets.token_hex(4)}", self._clock()
         try:
@@ -355,7 +414,7 @@ class Processes:
                "ready_path": ready_path or "/", "pid": proc.pid, "start": identity.get("start") or "", "ns": identity.get("ns") or "",
                "boot": identity.get("boot") or "", "started_at": now, "ends_at": now + minutes * 60, "status": RUNNING,
                "why": "", "exit_code": None, "ended_at": None, "ready_at": None, "dropped": 0, "told": 0,
-               "project": ""}
+               "project": "", "mark": mark}
 
         def record() -> None:
             row["origin"], row["project"] = self._asked(task_id)      # what `asked_in` kept
@@ -522,17 +581,32 @@ class Processes:
         left = self._rows("status='running' AND started_at<?", (self._born,))
         for row in left:
             # Its pid with the same start time is that program; another program may have the number now.
-            alive = self._probe({"target": row["pid"], **{key: row[key] for key in ("start", "ns", "boot")}}) == "alive"
-            if alive and os.name == "posix":          # on Windows the job ended it with the hub
-                _signal(row["pid"], signal.SIGTERM)
-                until = time.monotonic() + GRACE_SECONDS
-                while _signal(row["pid"], 0) and time.monotonic() < until:
-                    time.sleep(0.05)
-                _signal(row["pid"], signal.SIGKILL)
-            self._set(row["id"], status=STOPPED if alive else LOST, why="hub_lost", ended_at=self._clock())
-            logger.info("background program %s was left by an earlier hub: %s", row["id"],
-                        "ended now" if alive else "no longer running")
+            found = self._probe({"target": row["pid"], **{key: row[key] for key in ("start", "ns", "boot")}})
+            alive, why = found == "alive", "hub_lost"
+            if os.name == "posix":                    # on Windows the job ended all of it with the hub
+                # A number is not given again while a process is in its session: where another program has it
+                # ("reused"), or in another boot or namespace ("ns"), nothing of this one is left.
+                rest = _session(row["pid"]) if found in ("dead", "unknown") else {}
+                ours = any(_has_mark(pid, row["mark"]) for pid in rest)
+                alive = alive or ours and row["pid"] in rest           # its start time was not recorded, or not readable
+                if alive or ours:
+                    self._end_left(row["pid"])
+                if rest and not alive:
+                    why = REST_ENDED if ours else REST_LEFT
+            self._set(row["id"], status=STOPPED if alive else LOST, why=why, ended_at=self._clock())
+            logger.info("background program %s was left by an earlier hub: %s", row["id"], {
+                REST_ENDED: "it had ended, and what it had started was ended now",
+                REST_LEFT: "it had ended, and what still runs in its session may be of another program and was left alone",
+            }.get(why, "ended now" if alive else "no longer running"))
         return len(left)
+
+    @staticmethod
+    def _end_left(leader: int) -> None:
+        _signal(leader, signal.SIGTERM)
+        until = time.monotonic() + GRACE_SECONDS
+        while _signal(leader, 0) and time.monotonic() < until:
+            time.sleep(0.05)
+        _signal(leader, signal.SIGKILL)
 
 
 async def _exited(proc: Any) -> None:
@@ -600,7 +674,10 @@ def said(record: Mapping, now: float) -> str:
         return f"Running for {_span(max(0, now - record['started_at']))}{ready}; ends at {owner_clock.shown(record['ends_at'])} at the latest."
     lasted = f" after {_span(max(0, (record['ended_at'] or now) - record['started_at']))}"
     if status == LOST:
-        return "It ended while the hub was not running, so its exit code is not known."
+        rest = {REST_ENDED: " What it had started still ran and was ended when the hub came back.",
+                REST_LEFT: f" Programs in its session {record['pid']} still run. The hub cannot tell whether it started them, "
+                           "so it left them alone."}
+        return "It ended while the hub was not running, so its exit code is not known." + rest.get(record["why"], "")
     if status == STOPPED:
         return f"Ended{lasted}: {WHY.get(record['why'], record['why'])}."
     code = record["exit_code"]

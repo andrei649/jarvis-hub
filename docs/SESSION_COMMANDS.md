@@ -541,16 +541,17 @@ approval. Then:
   (`process` tool). Starting one again is a new command and asks again;
 - the chat that asked hears once that it ended and how;
 - it ends at its time limit (at most a day), on a stop, on `/pause`, and when the hub stops, with all it
-  started. If the hub ends uncleanly, the next start of the hub ends what was left, or on Windows the
-  system does;
+  started. If the hub ends uncleanly, the next start of the hub ends what was left, also what a program
+  started that has ended itself by then; on Windows the system does it at once. When the hub cannot tell
+  whether something was started by the program, it leaves it alone and the program's record says so;
 - its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
   programs stay.
 
 Eight run at once at most, on this computer only, and no two for the same port when their requests name
 one (`ready_port`). The same is in **Build → Automate → Background
 programs**, with `nerva processes` (`show <id> --follow` prints as it comes), and `/agents` lists the
-running ones. A program that moves itself into a session of its own (a daemon) is not followed on Linux
-and macOS: start it in the foreground instead.
+running ones. On Linux and macOS the hub does not follow a program that moves itself into a session of its
+own (a daemon), and it cannot end one that runs as another user (`sudo`): start those in the foreground instead.
 
 ## /model, /reasoning, /personality — choose what answers here (H076)
 

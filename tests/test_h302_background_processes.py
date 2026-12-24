@@ -27,7 +27,14 @@ from agents.core.environments.processes import MAX_RUNNING, Processes, ProcessRe
 from agents.core.memory import session_index
 from tests.test_d05_session_checkouts import Hub as ChatHub
 from tests.test_h066_chat_edit_permission import Model
-from tests.test_h302_process_tree import PROGRAM, alive, until
+from tests.test_h302_process_tree import (
+    PROGRAM,
+    REST_ENDED,
+    UNKNOWN_CODE,
+    alive,
+    left_by_a_hub_that_died,
+    until,
+)
 
 OWNER, USER = {"X-Admin-Token": "d05-owner"}, {"X-User-Token": "h302-user"}
 KEY = "sk-ant-" + "Zq9Walker7" * 4
@@ -125,10 +132,17 @@ def hub(tmp_path_factory):
         settings_db.put_category("llm", {"tool_loop_enabled": True, "project_dir": str(root)})
         settings_db.put_category("memory", {"session_titles": False})
         patch.setattr(session_index, "index_session", lambda *_a, **_k: None)
-        with TestClient(web.app) as client:
-            hub = Hub(client, web.orch, root, model)
-            hub.new_chat("h302")
-            yield hub
+        go = home / "go"
+        with left_by_a_hub_that_died(home / "data" / "processes", home, {
+                "goes on": [], "ended": [f"until={go}", "exit=0"]}) as left:
+            go.touch()
+            until(lambda: not alive(left["ended"][0]["pid"]))
+            still = {name: (alive(record["pid"]), alive(child)) for name, (record, child) in left.items()}
+            with TestClient(web.app) as client:
+                hub = Hub(client, web.orch, root, model)
+                hub.left, hub.left_before = left, still
+                hub.new_chat("h302")
+                yield hub
     model.stop()
     os.environ.clear()
     os.environ.update(before)
@@ -139,6 +153,21 @@ def nothing_left(hub):
     yield
     estop.disengage()
     hub.client.portal.call(hub.orch.processes.shutdown)
+
+
+# ── what the hub before this one left ────────────────────────────────────────
+
+def test_a_hub_that_starts_ends_what_the_one_before_it_left(hub):
+    """That hub was killed. Of its two programs one had ended before this hub started, the child of it had not."""
+    if os.name == "posix":                              # on Windows the job has ended them with that hub
+        assert hub.left_before == {"goes on": (True, True), "ended": (False, True)}
+    until(lambda: not any(alive(pid) for record, child in hub.left.values() for pid in (record["pid"], child)))
+    said = {name: hub.record(record["id"])["said"] for name, (record, _) in hub.left.items()}
+    if os.name == "posix":
+        assert said["goes on"].endswith(": the hub had ended without stopping it.")
+        assert said["ended"] == f"{UNKNOWN_CODE} {REST_ENDED}"
+    else:
+        assert set(said.values()) == {UNKNOWN_CODE}
 
 
 # ── start, inspect, stop, start again ────────────────────────────────────────
@@ -158,7 +187,8 @@ def test_an_approved_program_goes_on_after_the_chat_is_answered_and_is_read_whil
     until(lambda: "two" in hub.text(started["id"])["text"])
     again = hub.tool(action="read", id=started["id"][:9], after=read["output"]["next"])
     assert again["output"]["text"].split() == ["two"]
-    assert [row["id"] for row in hub.tool(action="list")["processes"]] == [started["id"]]
+    before = {record["id"] for record, _ in hub.left.values()}
+    assert [row["id"] for row in hub.tool(action="list")["processes"] if row["id"] not in before] == [started["id"]]
     assert hub.say(f"/processes show {started['id']}").endswith("two") and started["id"] in hub.say("/agents")
     ended = hub.post(f"/api/processes/{started['id']}/stop").json()
     assert (ended["status"], ended["said"].rpartition(": ")[2]) == ("stopped", "you stopped it.")

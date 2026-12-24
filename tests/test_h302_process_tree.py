@@ -7,7 +7,10 @@ object and a start time are each system's own.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -24,11 +27,13 @@ from agents.core.security.store_scrub import scrub_stored_text
 
 KEY = "sk-ant-" + "Zq9Walker7" * 4
 
-#: Says the pid of the child it starts, then a line for each word; sleeps, waits for a file and ends when told to,
-#: and else goes on.
+#: Says the pid of the child it starts, then a line for each word; sleeps, waits for a file, prints without an end
+#: and ends when told to, and else goes on. With ``own-group`` the child leads a group of its own, as one started by
+#: ``timeout`` or by a shell with job control does.
 PROGRAM = '''\
 import os, subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                         process_group=0 if "own-group" in sys.argv else None)
 print("child", child.pid, flush=True)
 for word in sys.argv[1:]:
     if word.startswith("exit="):
@@ -38,6 +43,10 @@ for word in sys.argv[1:]:
     elif word.startswith("until="):
         while not os.path.exists(word[6:]):
             time.sleep(0.02)
+    elif word == "ticks":
+        while True:
+            print("tick", flush=True)
+            time.sleep(0.05)
     else:
         print(word, flush=True)
 time.sleep(600)
@@ -72,7 +81,7 @@ async def start(held: Processes, folder, *words, program=PROGRAM, minutes=5) -> 
 
 async def test_what_it_started_ends_with_it_when_it_ends_by_itself(tmp_path):
     held = Processes(tmp_path / "held")
-    record, child = await start(held, tmp_path, "sleep=0.5", "exit=3")
+    record, child = await start(held, tmp_path, "own-group", "sleep=0.5", "exit=3")
     assert alive(record["pid"]) and alive(child) and held.holds(record["pid"])
     ended = await held.wait(record["id"], 30)
     assert (ended["status"], ended["exit_code"]) == ("exited", 3) and ended["said"].endswith("with exit code 3.")
@@ -83,7 +92,7 @@ async def test_what_it_started_ends_with_it_when_it_ends_by_itself(tmp_path):
 async def test_a_stop_ends_all_of_it_and_a_closing_hub_too(tmp_path):
     held = Processes(tmp_path / "held")
     for end, why in ((lambda ident: held.stop(ident, by="agent"), "the agent stopped it."), (lambda _ident: held.shutdown(), "the hub stopped.")):
-        record, child = await start(held, tmp_path)
+        record, child = await start(held, tmp_path, "own-group")
         await end(record["id"])
         ended = held.get(record["id"])
         assert (ended["status"], ended["said"].rpartition(": ")[2]) == ("stopped", why)
@@ -117,43 +126,96 @@ async def test_a_program_that_cannot_be_recorded_does_not_run_on(tmp_path, monke
     await asyncio.to_thread(until, lambda: not alive(pids[0]))
 
 
-def test_what_an_unclean_end_of_the_hub_left_is_ended_by_the_next_one(tmp_path):
-    """The hub is a program of its own here, and is killed while its background program runs."""
-    (tmp_path / "program.py").write_text(PROGRAM, encoding="utf-8")
+@contextlib.contextmanager
+def left_by_a_hub_that_died(held_in, folder, programs: dict[str, list[str]]):
+    """``{name: (record, pid of its child)}`` of real programs, each started with its words by a hub that was then
+    killed. The hub is a program of its own here. What is still there afterwards is ended."""
     first = subprocess.Popen([sys.executable, "-c", f'''
-import asyncio, sys
+import asyncio, json, sys
 sys.path[:0] = {sys.path!r}
 from pathlib import Path
 from agents.core.environments.processes import Processes
 from tests.test_h302_process_tree import start
 
 async def main():
-    await start(Processes({str(tmp_path / "held")!r}), Path({str(tmp_path)!r}))
-    print("ready", flush=True)
+    held, made = Processes({str(held_in)!r}), {{}}
+    for name, words in {programs!r}.items():
+        record, child = await start(held, Path({str(folder)!r}), *words)
+        made[name] = (record, child)
+    print("made", json.dumps(made), flush=True)
     await asyncio.sleep(600)
 
 asyncio.run(main())
-'''], stdout=subprocess.PIPE, env={**os.environ, "JARVIS_HOME": str(tmp_path / "home")})
+'''], stdout=subprocess.PIPE, env={**os.environ, "JARVIS_HOME": str(folder / "home")})
+    made = {}
     try:
-        while (line := first.stdout.readline().strip()) != b"ready":
+        while not (line := first.stdout.readline()).startswith(b"made "):
             assert line or first.poll() is None, "the first hub ended early"
-        held = Processes(tmp_path / "held")
-        (record,) = held.list()
-        pid, child = record["pid"], int(held.log(record).read(None, 1000)["text"].split()[1])
-        assert record["status"] == "running" and alive(pid) and alive(child)
+        made = {name: tuple(each) for name, each in json.loads(line[5:]).items()}
+        assert all(alive(record["pid"]) and alive(child) for record, child in made.values())
         first.kill()
         first.wait()
-        if os.name == "posix":                              # on Windows the job has ended them with the hub
-            assert alive(pid) and alive(child)
-        assert held.recover() == 1
-        until(lambda: not alive(pid) and not alive(child))
-        assert held.get(record["id"])["said"].endswith(
-            "the hub had ended without stopping it." if os.name == "posix" else "so its exit code is not known.")
-        assert held.recover() == 0
+        yield made
     finally:
         first.kill()
         first.wait()
         first.stdout.close()
+        for record, child in made.values():
+            for pid in (record["pid"], child):
+                if alive(pid):
+                    os.kill(pid, signal.SIGTERM)
+
+
+REST_ENDED = "What it had started still ran and was ended when the hub came back."
+UNKNOWN_CODE = "It ended while the hub was not running, so its exit code is not known."
+
+
+def test_what_an_unclean_end_of_the_hub_left_is_ended_by_the_next_one(tmp_path):
+    """Also what a program started that ended itself before the next hub came: by itself, or because nobody read its
+    output any more."""
+    go = tmp_path / "go"
+    with left_by_a_hub_that_died(tmp_path / "held", tmp_path, {
+            "goes on": ["own-group"], "ends": [f"until={go}", "exit=0"], "breaks": [f"until={go}", "ticks"],
+            "ends, apart": ["own-group", f"until={go}", "exit=0"]}) as left:
+        go.touch()
+        until(lambda: not any(alive(left[name][0]["pid"]) for name in left if name != "goes on"))
+        if os.name == "posix":                              # on Windows the job has ended them with the hub
+            assert all(alive(child) for _, child in left.values()) and alive(left["goes on"][0]["pid"])
+        held = Processes(tmp_path / "held")
+        assert {row["status"] for row in held.list()} == {"running"}
+        assert held.recover() == len(left)
+        until(lambda: not any(alive(child) for _, child in left.values()))
+        assert not alive(left["goes on"][0]["pid"])
+        said = {name: held.get(record["id"])["said"] for name, (record, _) in left.items()}
+        if os.name == "posix":
+            assert said.pop("goes on").endswith(": the hub had ended without stopping it.")
+            assert set(said.values()) == {f"{UNKNOWN_CODE} {REST_ENDED}"}
+        else:
+            assert set(said.values()) == {UNKNOWN_CODE}
+        assert held.recover() == 0
+
+
+def test_programs_that_cannot_be_shown_to_be_its_own_are_left_alone_and_named(tmp_path):
+    """The number of a program that ended can be the session of a later one that ended too."""
+    later = subprocess.run([sys.executable, "-c", """
+import os, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdout=subprocess.DEVNULL)
+print(os.getpid(), child.pid)
+"""], stdout=subprocess.PIPE, start_new_session=True, check=True, env={**os.environ, processes.MARK: "of another one"})
+    pid, child = map(int, later.stdout.split())
+    try:
+        held = Processes(tmp_path)
+        for number, mark in enumerate(("its own", "")):         # and one recorded before programs had a mark
+            with contextlib.closing(held._connect()) as conn:
+                row = {"id": f"proc_0000000{number}", "origin": "", "pid": pid, "start": "1", "ns": exec_cache._pid_ns(),
+                       "boot": exec_cache._boot_id(), "command": "x", "started_at": 1.0, "ends_at": 2.0, "status": "running",
+                       "minutes": 1, "dropped": 0, "told": 0, "mark": mark}
+                conn.execute(f"INSERT INTO processes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        assert held.recover() == 2 and alive(child)
+        rest = f" Programs in its session {pid} still run. The hub cannot tell whether it started them, so it left them alone."
+        assert {row["said"] for row in held.list()} == {UNKNOWN_CODE + (rest if os.name == "posix" else "")}   # Windows: no session
+    finally:
+        os.kill(child, signal.SIGTERM)
 
 
 def test_a_pid_that_belongs_to_another_program_now_is_left_alone(tmp_path, monkeypatch):

@@ -94,7 +94,7 @@ async def test_a_program_that_fails_is_no_completion_and_another_attempt_starts_
 
 async def test_stopping_the_run_ends_the_program_and_all_it_started(runs):
     world = runs.world
-    record, (pid, child) = await runs.started()
+    record, (pid, child) = await runs.started("own-group")
     await world.sweep()
     world.ledger.request_stop(world.run_id, reason="enough")
     ended = await runs.ended(record["id"])

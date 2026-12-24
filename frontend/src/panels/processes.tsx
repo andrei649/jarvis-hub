@@ -20,7 +20,7 @@ const SHOWN_CHARS = 60_000;
 export type Program = {
   id: string; status: 'running' | 'exited' | 'stopped' | 'lost'; why: string; command: string; cwd: string; agent: string;
   exit_code: number | null; started_at: number; ends_at: number; ended_at: number | null; minutes: number;
-  ready_port: number | null; ready_at: number | null;
+  ready_port: number | null; ready_at: number | null; pid?: number;
 };
 type Output = { text: string; next: number; missed: number };
 
@@ -48,8 +48,15 @@ export function programWords(p: Program, now: number, ro: boolean): string {
     return ro ? `Rulează de ${span(now - p.started_at)}${ready}; se oprește cel târziu la ${ends}.`
       : `Running for ${span(now - p.started_at)}${ready}; ends at ${ends} at the latest.`;
   }
-  if (p.status === 'lost') return ro ? 'S-a încheiat cât hub-ul nu rula, așa că nu i se știe codul de ieșire.'
-    : 'It ended while the hub was not running, so its exit code is not known.';
+  if (p.status === 'lost') {
+    const ended = ro ? 'S-a încheiat cât hub-ul nu rula, așa că nu i se știe codul de ieșire.'
+      : 'It ended while the hub was not running, so its exit code is not known.';
+    if (p.why === 'hub_lost_rest_ended') return `${ended} ${ro ? 'Ce pornise el încă rula și a fost oprit când a revenit hub-ul.'
+      : 'What it had started still ran and was ended when the hub came back.'}`;
+    if (p.why === 'hub_lost_rest_left') return `${ended} ${ro ? `În sesiunea lui, ${p.pid}, încă rulează programe. Hub-ul nu poate ști dacă el le-a pornit, așa că le-a lăsat în pace.`
+      : `Programs in its session ${p.pid} still run. The hub cannot tell whether it started them, so it left them alone.`}`;
+    return ended;
+  }
   const after = span((p.ended_at ?? now) - p.started_at);
   const why = WHY[p.why];
   if (p.status === 'stopped') return ro ? `S-a încheiat după ${after}: ${why ? why[1] : p.why}.` : `Ended after ${after}: ${why ? why[0] : p.why}.`;

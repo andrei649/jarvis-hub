@@ -100,4 +100,9 @@ it('puts each end in words, in both languages, on the owner\'s clock', () => {
     for (const ro of [true, false]) expect(programWords({ ...ended, status: 'stopped', why }, now, ro)).not.toContain(why.includes('_') ? why : 'undefined');
   }
   expect(programWords({ ...ended, status: 'lost' }, now, true)).toContain('nu i se știe codul de ieșire');
+  const lost = { ...ended, status: 'lost' as const, pid: 4711 };
+  expect(programWords({ ...lost, why: 'hub_lost_rest_ended' }, now, false)).toMatch(/not known\. What it had started still ran and was ended/);
+  expect(programWords({ ...lost, why: 'hub_lost_rest_ended' }, now, true)).toMatch(/de ieșire\. Ce pornise el încă rula și a fost oprit/);
+  expect(programWords({ ...lost, why: 'hub_lost_rest_left' }, now, false)).toMatch(/session 4711 still run\..* left them alone/);
+  expect(programWords({ ...lost, why: 'hub_lost_rest_left' }, now, true)).toMatch(/sesiunea lui, 4711, încă rulează/);
 });
