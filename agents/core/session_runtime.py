@@ -1,0 +1,790 @@
+"""H076 — the owner's runtime choices: which model answers, how hard it thinks, in which voice.
+
+Hermes lets a chat pick its model, reasoning effort and personality for one message or for
+the whole conversation, and a gateway channel carry its own model and system prompt. This
+module is Nerva's version of that. It holds three things:
+
+- :class:`RuntimeChoiceStore` — what ``/model``, ``/reasoning`` and ``/personality --once``
+  recorded: for one conversation, for its next message only, or for the whole hub.
+- ``llm.channel_overrides`` — an owner setting: per channel (or per chat, ``telegram:42``)
+  a model, a reasoning effort, a personality, instructions and example messages.
+- :class:`TurnRuntime` — what is in force for one turn. ``Orchestrator`` resolves it once,
+  after commands and before the first model call, and binds it for the turn; the router and
+  the prompt builder read it from there, so every agent of the turn sees the same answer.
+
+Precedence, narrowest first: the next-message choice, the conversation's own, the channel's
+(a chat's entry over its channel's), the hub-wide one, then Nerva's own routing.
+
+**What a choice cannot do.** It selects among routes the hub already permits:
+
+- ``frigga``, ``ultron`` and ``howard`` answer locally whatever was chosen, and so does any
+  agent whose policy is ``local``. ``howard`` always keeps his own model.
+- A cloud model needs the admin setting ``llm.chat_cloud_models`` (off by default), a
+  ``llm.cloud_fallback`` that is not ``never``, no ``JARVIS_STRICT_LOCAL``, the provider's
+  own setup, and room under the daily spend cap. Each is read again on every turn. The
+  data-handling consent and the per-message history consent apply unchanged. No command
+  writes ``llm.cloud_fallback``, and a hub-wide choice is always a local model.
+- A chosen route that cannot answer **refuses the turn** and names what is missing
+  (:class:`~agents.core.llm.hybrid_router.RuntimeChoiceRefused`). It is never answered by
+  another model instead: a person who chose a local model for a private question must not
+  have it answered by a cloud one because the local server was down.
+- When the saved choices cannot be read, nobody can say which conversations were pinned to a
+  local model, so every conversation is held to local routes until ``/model reset``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import re
+import threading
+from collections.abc import Iterator
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agents.core.paths import data_path
+
+from .persistence import JsonStore
+
+logger = logging.getLogger("jarvis.session_runtime")
+
+LOCAL_PROVIDERS = ("lm-studio", "ollama")
+PROVIDER_ALIASES = {"lmstudio": "lm-studio", "lm-studio": "lm-studio", "ollama": "ollama",
+                    "gemini": "gemini", "google": "gemini", "anthropic": "anthropic",
+                    "claude": "anthropic"}
+PROVIDER_LABELS = {"lm-studio": "LM Studio", "ollama": "Ollama", "gemini": "Gemini",
+                   "anthropic": "Anthropic"}
+
+CHANNEL_SETTING = "llm.channel_overrides"
+CLOUD_SETTING = "llm.chat_cloud_models"
+STAMPS_SETTING = "memory.message_timestamps"
+
+#: The narrowest source first; the text says it to the owner.
+SOURCES = {"once": "for this message only", "session": "set for this conversation",
+           "channel": "set for this channel", "global": "the hub-wide choice",
+           "policy": "Nerva's own routing"}
+
+#: Turns the hub runs for itself. A conversation's choice is not theirs; one started inside
+#: a turn keeps the turn's.
+INTERNAL_CHANNELS = frozenset({"reflection", "autonomy", "learning_review", "subagent",
+                               "arena", "eval"})
+
+MAX_SESSIONS = 2_000
+MAX_CHANNELS = 64
+MAX_INSTRUCTIONS = 4_000
+MAX_PREFILL = 8
+MAX_PREFILL_CHARS = 2_000
+MAX_THINKING_CHARS = 2_000
+
+_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}")
+_PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+_CHAT_RE = re.compile(r"[A-Za-z0-9_.@+:-]{1,128}")
+_FIELDS = frozenset({"provider", "model", "reasoning", "personality", "system_prompt", "prefill"})
+
+UNREADABLE = ("The saved model choices could not be read, so conversations stay on local models. "
+              "Send /model reset to set the damaged file aside and start a new one.")
+CHANNELS_INVALID = (f"The setting {CHANNEL_SETTING} is not valid, so conversations stay on local "
+                    "models until it is corrected.")
+
+
+class RuntimeChoiceError(ValueError):
+    """A choice that cannot be recorded; the message says why, for the owner."""
+
+
+# ── the saved choices ────────────────────────────────────────────────────────
+
+
+def _clean_model(value: object) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    provider, model = value.get("provider"), value.get("model")
+    if (isinstance(provider, str) and _PROVIDER_RE.fullmatch(provider)
+            and isinstance(model, str) and _MODEL_RE.fullmatch(model)):
+        return {"provider": provider, "model": model}
+    return None
+
+
+def _clean_choice(raw: object, *, once: bool = False) -> dict[str, Any]:
+    """The valid fields of one stored choice."""
+    from .cognition import personality_presets as presets
+    from .llm.reasoning_effort import LADDER
+
+    out: dict[str, Any] = {}
+    if not isinstance(raw, dict):
+        return out
+    model = _clean_model(raw.get("model"))
+    if model:
+        out["model"] = model
+    if raw.get("reasoning") in LADDER:
+        out["reasoning"] = raw["reasoning"]
+    if once:
+        name = raw.get("personality")
+        if isinstance(name, str) and (name == presets.NONE or presets.valid_name(name)):
+            out["personality"] = name
+    elif raw.get("show_thinking") is True:
+        out["show_thinking"] = True
+    return out
+
+
+def _key(session: object) -> str:
+    key = "" if session is None else str(session).strip()
+    if not key or len(key) > 256:
+        raise RuntimeChoiceError("There is no conversation here to set this for.")
+    return key
+
+
+class RuntimeChoiceStore(JsonStore):
+    """``{"global": {...}, "sessions": {id: {...}}, "once": {id: {...}}}``.
+
+    A change that cannot be saved is taken back, so a reply that said "nothing changed" is
+    true after a restart as well."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self._global: dict[str, Any] = {}
+        self._sessions: dict[str, dict] = {}
+        self._once: dict[str, dict] = {}
+        #: The file is there and holds something else than this store's JSON.
+        self.unreadable = False
+        super().__init__(path if path is not None else data_path("runtime_choices.json"))
+
+    def _load(self) -> None:
+        import json
+
+        raw: Any = {}
+        try:
+            if self.path is not None and self.path.exists():
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                self.unreadable = not self._readable(raw)
+        except (OSError, ValueError):
+            self.unreadable = True
+        if self.unreadable:
+            logger.error("the saved model choices cannot be read; conversations are held to local models")
+        self._deserialize({} if self.unreadable else raw)
+
+    @staticmethod
+    def _readable(raw: object) -> bool:
+        """A model pin that does not parse is a damaged file, never an absent pin."""
+        if not isinstance(raw, dict):
+            return False
+        groups = [raw.get("sessions", {}), raw.get("once", {})]
+        if not isinstance(raw.get("global", {}), dict) or not all(isinstance(g, dict) for g in groups):
+            return False
+        rows = [raw.get("global", {}), *(row for group in groups for row in group.values())]
+        return all(isinstance(row, dict) and ("model" not in row or _clean_model(row["model"]))
+                   for row in rows)
+
+    def _serialize(self) -> dict:
+        return {"global": self._global, "sessions": self._sessions, "once": self._once}
+
+    def _deserialize(self, raw) -> None:
+        self._global = _clean_choice(raw.get("global"))
+        self._sessions = {str(k): row for k, v in (raw.get("sessions") or {}).items()
+                          if (row := _clean_choice(v))}
+        self._once = {str(k): row for k, v in (raw.get("once") or {}).items()
+                      if (row := _clean_choice(v, once=True))}
+
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[None]:
+        import copy
+
+        with self._lock:
+            if self.unreadable:
+                raise RuntimeChoiceError(UNREADABLE)
+            before = copy.deepcopy(self._serialize())
+            try:
+                yield
+                self._save()
+            except BaseException:
+                self._deserialize(before)
+                raise
+
+    def get(self, layer: str, session: object = None) -> dict[str, Any]:
+        with self._lock:
+            if layer == "global":
+                return dict(self._global)
+            table = self._sessions if layer == "session" else self._once
+            return dict(table.get(str(session or ""), {}))
+
+    def update(self, layer: str, session: object, **fields: Any) -> None:
+        """Set each field, or remove it when its value is None."""
+        with self._change():
+            if layer == "global":
+                row, table, key = dict(self._global), None, ""
+            else:
+                table = self._sessions if layer == "session" else self._once
+                key = _key(session)
+                row = dict(table.get(key, {}))
+                if key not in table and len(table) >= MAX_SESSIONS:
+                    # Dropping the oldest would silently unpin a conversation.
+                    raise RuntimeChoiceError(
+                        f"{MAX_SESSIONS:,} conversations already hold a choice of their own. "
+                        "Send /model default in one you no longer use.")
+            for name, value in fields.items():
+                row.pop(name, None)
+                if value is not None:
+                    row[name] = value
+            clean = _clean_choice(row, once=layer == "once")
+            if set(clean) != {k for k, v in row.items() if v is not False}:
+                raise RuntimeChoiceError("That choice is not valid.")
+            if table is None:
+                self._global = clean
+            elif clean:
+                table[key] = clean
+            else:
+                table.pop(key, None)
+
+    def take_once(self, session: object) -> dict[str, Any]:
+        """The next-message choice, removed: two turns never both have it."""
+        key = str(session or "")
+        with self._lock:
+            if key not in self._once:
+                return {}
+        with self._change():
+            return self._once.pop(key, {})
+
+    def give_back_once(self, session: object, row: dict[str, Any]) -> None:
+        """A turn that was refused did not use its choice. A newer one is kept."""
+        with self._change():
+            self._once.setdefault(_key(session), dict(row))
+
+    def forget(self, session: object) -> bool:
+        key = str(session or "")
+        with self._lock:
+            if key not in self._sessions and key not in self._once:
+                return False
+        with self._change():
+            self._sessions.pop(key, None)
+            self._once.pop(key, None)
+        return True
+
+    def migrate(self, old: object, new: object, *, keep: bool = False) -> bool:
+        """A conversation that continues under a new id keeps its choices; with *keep* the
+        old id, which another surface still uses, keeps them too."""
+        old_key, new_key = _key(old), _key(new)
+        with self._lock:
+            if old_key not in self._sessions and old_key not in self._once:
+                return False
+        with self._change():
+            for table in (self._sessions, self._once):
+                row = table.get(old_key) if keep else table.pop(old_key, None)
+                if row is not None:
+                    table.setdefault(new_key, dict(row))
+        return True
+
+    def start_over(self) -> str:
+        """Set a damaged file aside (kept, never deleted) and begin an empty one."""
+        from datetime import datetime
+
+        with self._lock:
+            kept = ""
+            if self.path is not None and self.path.exists():
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                aside = self.path.with_name(f"{self.path.stem}.damaged-{stamp}.json")
+                self.path.replace(aside)
+                kept = aside.name
+            self._deserialize({})
+            self._save()
+            self.unreadable = False
+            return kept
+
+
+_default: RuntimeChoiceStore | None = None
+_default_lock = threading.Lock()
+
+
+def default_store() -> RuntimeChoiceStore:
+    global _default
+    if _default is None:
+        with _default_lock:
+            if _default is None:
+                _default = RuntimeChoiceStore()
+    return _default
+
+
+def use_store(store: RuntimeChoiceStore | None) -> None:
+    """Swap the process-wide store (tests; ``None`` reads it from disk on next use)."""
+    global _default
+    with _default_lock:
+        _default = store
+
+
+def carry_choices(old: object, new: object, *, keep: bool = False) -> None:
+    """The conversation *old* continues as *new*: its model, effort and personality follow.
+    Never raises; a choice that could not follow is logged."""
+    from .cognition import personality_presets
+
+    for store in (default_store(), personality_presets.default_store()):
+        try:
+            store.migrate(old, new, keep=keep)
+        except (OSError, ValueError):
+            logger.warning("a conversation's choices could not follow it to its new id", exc_info=True)
+
+
+# ── the owner's per-channel setting ──────────────────────────────────────────
+
+
+def _owner_text(value: object, what: str, limit: int) -> str:
+    from .agent import _scan_soul_body
+
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeChoiceError(f"{what} must be text")
+    if len(value) > limit:
+        raise RuntimeChoiceError(f"{what} is over {limit:,} characters")
+    body, flags, blocked = _scan_soul_body(value.strip(), what, kind="channel instructions")
+    if blocked or flags:
+        raise RuntimeChoiceError(f"{what} reads like a prompt injection and was not accepted")
+    return body.strip()
+
+
+def _channel_entry(name: str, raw: object) -> dict[str, Any]:
+    from .cognition import personality_presets as presets
+    from .llm.reasoning_effort import LADDER
+
+    if not isinstance(raw, dict):
+        raise RuntimeChoiceError(f"{name}: expected an object")
+    unknown = sorted(str(k)[:32] for k in raw if k not in _FIELDS)
+    if unknown:
+        raise RuntimeChoiceError(f"{name}: unknown field {unknown[0]!r}")
+    entry: dict[str, Any] = {}
+    if "model" in raw or "provider" in raw:
+        provider = raw.get("provider")
+        model = _clean_model({**raw, "provider": PROVIDER_ALIASES.get(str(provider).lower(), provider)})
+        if model is None:
+            raise RuntimeChoiceError(f"{name}: model and provider go together, each a plain identifier")
+        entry["model"] = model
+    if "reasoning" in raw:
+        if raw["reasoning"] not in LADDER:
+            raise RuntimeChoiceError(f"{name}: reasoning is one of {', '.join(LADDER)}")
+        entry["reasoning"] = raw["reasoning"]
+    if "personality" in raw:
+        preset = raw["personality"]
+        if not isinstance(preset, str) or not (preset == presets.NONE or presets.valid_name(preset)):
+            raise RuntimeChoiceError(f"{name}: personality is a preset name or none")
+        entry["personality"] = preset
+    if "system_prompt" in raw:
+        entry["system_prompt"] = _owner_text(raw["system_prompt"], f"{name}: system_prompt",
+                                             MAX_INSTRUCTIONS)
+    if "prefill" in raw:
+        rows = raw["prefill"]
+        if not isinstance(rows, list) or len(rows) > MAX_PREFILL:
+            raise RuntimeChoiceError(f"{name}: prefill is a list of at most {MAX_PREFILL} messages")
+        prefill = []
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {"role", "content"}
+                    or row["role"] not in ("user", "assistant")):
+                raise RuntimeChoiceError(f"{name}: each prefill message has a role (user or "
+                                         "assistant) and a content")
+            prefill.append((row["role"], _owner_text(row["content"], f"{name}: prefill",
+                                                     MAX_PREFILL_CHARS)))
+        entry["prefill"] = tuple(prefill)
+    return entry
+
+
+def parse_channel_overrides(value: object) -> dict[str, dict[str, Any]]:
+    """The whole table, or :class:`RuntimeChoiceError` naming the first thing wrong."""
+    from .tool_profiles import valid_channel
+
+    if value in (None, ""):
+        return {}
+    if not isinstance(value, dict):
+        raise RuntimeChoiceError("expected an object keyed by channel name")
+    if len(value) > MAX_CHANNELS:
+        raise RuntimeChoiceError(f"at most {MAX_CHANNELS} channels or chats")
+    table = {}
+    for name, raw in value.items():
+        channel, separator, chat = str(name).partition(":")
+        if not valid_channel(channel) or (separator and not _CHAT_RE.fullmatch(chat)):
+            raise RuntimeChoiceError(f"{str(name)[:80]!r} is not a channel name or channel:chat")
+        table[str(name)] = _channel_entry(str(name), raw)
+    return table
+
+
+def configuration_problem(value: object) -> str | None:
+    """The settings screen's check of ``llm.channel_overrides``."""
+    try:
+        parse_channel_overrides(value)
+    except RuntimeChoiceError as exc:
+        return f"channel_overrides: {exc}"
+    return None
+
+
+# ── what is in force for one turn ────────────────────────────────────────────
+
+
+@dataclass
+class TurnRuntime:
+    """One turn's resolved choices. The fields do not change while the turn runs; only the
+    bookkeeping (``open``, ``refused``, ``thinking``) does, so tasks the turn started see
+    its end. Once closed it selects nothing: work that outlives the turn follows the hub's
+    routing again, and the router's own rules."""
+
+    provider: str = ""
+    model: str = ""
+    model_source: str = "policy"
+    cloud_allowed: bool = False
+    #: Why this turn may use local routes only, or "".
+    hold: str = ""
+    reasoning: str | None = None
+    reasoning_source: str = "policy"
+    show_thinking: bool = False
+    once_personality: str | None = None
+    channel_personality: str | None = None
+    channel: str = ""
+    instructions: str = ""
+    prefill: tuple[tuple[str, str], ...] = ()
+    stamps: bool = False
+    pending: dict[str, Any] = field(default_factory=dict)
+    open: bool = True
+    refused: bool = False
+    thinking: list[str] = field(default_factory=list)
+
+    @property
+    def local(self) -> bool:
+        return self.provider in LOCAL_PROVIDERS
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider}:{self.model}" if self.model else ""
+
+
+_frame: ContextVar[TurnRuntime | None] = ContextVar("session_runtime_turn", default=None)
+
+
+def current() -> TurnRuntime | None:
+    """The turn's frame while the turn runs. A scheduled job's own pin always wins."""
+    frame = _frame.get()
+    if frame is None or not frame.open:
+        return None
+    from .llm import job_selection, request_context
+
+    if job_selection.pinned() or request_context.job_reasoning_active():
+        return None
+    return frame
+
+
+def chosen_model() -> str:
+    """The model this turn was set to use, or ""."""
+    frame = current()
+    return frame.model if frame is not None else ""
+
+
+def _setting(orch: Any, key: str, default: Any) -> Any:
+    getter = getattr(orch, "get_setting", None)
+    if not callable(getter) or not hasattr(orch, "_runtime_settings"):
+        return default   # no settings loaded: no channel choices, and no cloud allowed
+    return getter(key, default)
+
+
+def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
+            once: dict[str, Any] | None = None) -> TurnRuntime:
+    """What a turn of *session* on *channel* runs with. *once* is its one-turn choice."""
+    store = default_store()
+    own, hub_wide, once = store.get("session", session), store.get("global"), dict(once or {})
+    frame = TurnRuntime(channel=channel, cloud_allowed=_setting(orch, CLOUD_SETTING, False) is True,
+                        stamps=_setting(orch, STAMPS_SETTING, False) is True,
+                        show_thinking=own.get("show_thinking", False),
+                        once_personality=once.get("personality"), pending=once)
+    if store.unreadable:
+        frame.hold = UNREADABLE
+    entry: dict[str, Any] = {}
+    try:
+        table = parse_channel_overrides(_setting(orch, CHANNEL_SETTING, {}))
+        entry = {**table.get(channel, {}), **(table.get(f"{channel}:{chat}", {}) if chat else {})}
+    except RuntimeChoiceError as exc:
+        # The settings screen refuses such a value; only a store edited by hand holds one.
+        logger.error("%s is not valid: %s", CHANNEL_SETTING, exc)
+        frame.hold = frame.hold or CHANNELS_INVALID
+    for source, layer in (("once", once), ("session", own), ("channel", entry), ("global", hub_wide)):
+        if layer.get("model") and not frame.model:
+            frame.provider, frame.model = layer["model"]["provider"], layer["model"]["model"]
+            frame.model_source = source
+        if layer.get("reasoning") and frame.reasoning is None:
+            frame.reasoning, frame.reasoning_source = layer["reasoning"], source
+    frame.channel_personality = entry.get("personality")
+    from . import safe_mode
+
+    if entry.get("system_prompt") or entry.get("prefill"):
+        if safe_mode.enabled():
+            safe_mode.note("personality_overlays")
+        else:
+            frame.instructions = entry.get("system_prompt", "")
+            frame.prefill = entry.get("prefill", ())
+    return frame
+
+
+@contextlib.contextmanager
+def peek(orch: Any, *, channel: str, session: object, chat: str | None = None) -> Iterator[TurnRuntime]:
+    """Bind what the next message here would run with, without using up a one-turn choice."""
+    frame = resolve(orch, channel=channel, chat=chat, session=session,
+                    once=default_store().get("once", session))
+    token = _frame.set(frame)
+    try:
+        yield frame
+    finally:
+        frame.open = False
+        _frame.reset(token)
+
+
+class _Turn:
+    """The outer scope of one ``handle_input``; ``begin`` fills it once a model is needed."""
+
+    def __init__(self) -> None:
+        self.frame: TurnRuntime | None = None
+        self.session: object = None
+
+
+_turn: ContextVar[_Turn | None] = ContextVar("session_runtime_scope", default=None)
+
+
+@contextlib.contextmanager
+def turn_scope() -> Iterator[None]:
+    turn, outer = _Turn(), _frame.get()
+    token = _turn.set(turn)
+    try:
+        yield
+    finally:
+        _turn.reset(token)
+        frame = turn.frame
+        if frame is not None:
+            frame.open = False
+            _frame.set(outer)
+            if frame.refused and frame.pending:
+                try:
+                    default_store().give_back_once(turn.session, frame.pending)
+                except (OSError, RuntimeChoiceError):
+                    logger.warning("a refused turn's one-message choice was not kept", exc_info=True)
+            _show_thinking(frame)
+
+
+def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: bool,
+          private: bool = True, agent: str | None = None) -> None:
+    """Resolve and bind this turn's choices, just before its first model call.
+
+    Raises ``RuntimeChoiceRefused`` when the chosen route cannot answer, before anything of
+    the message has been sent anywhere. Only the owner's turn uses up a one-turn choice,
+    and the model's thinking is shown only to the owner where nobody else reads (*private*)."""
+    from .llm import job_selection, request_context
+    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, HybridRouter
+
+    turn = _turn.get()
+    if (turn is None or turn.frame is not None or channel in INTERNAL_CHANNELS
+            or job_selection.pinned() or request_context.job_reasoning_active()):
+        return
+    once = _take_once(session) if owner else {}
+    frame = resolve(orch, channel=channel, chat=chat, session=session, once=once)
+    frame.show_thinking = frame.show_thinking and owner and private
+    turn.frame, turn.session = frame, session
+    _frame.set(frame)
+    router = getattr(orch, "llm_router", None)
+    if not frame.model:
+        return
+    if not isinstance(router, HybridRouter):
+        refuse(frame, "this hub's model router cannot take a chosen model")
+    if frame.local or agent not in LOCAL_ONLY_AGENTS:
+        chosen_route(router, frame)
+
+
+def _take_once(session: object) -> dict[str, Any]:
+    store = default_store()
+    try:
+        return store.take_once(session)
+    except OSError:
+        # Not dropped: the owner asked for it. It stays for one more message instead.
+        logger.warning("the one-message choice was used but could not be removed", exc_info=True)
+        return store.get("once", session)
+
+
+def _show_thinking(frame: TurnRuntime) -> None:
+    text = "\n\n".join(part for part in frame.thinking if part).strip()
+    if not text:
+        return
+    from .turn_notices import record_turn_notice
+
+    if len(text) > MAX_THINKING_CHARS:
+        text = text[:MAX_THINKING_CHARS].rstrip() + " … (cut)"
+    record_turn_notice("model_thinking", f"Thinking: {text}")
+
+
+# ── the route a choice asks for ──────────────────────────────────────────────
+
+
+def refuse(frame: TurnRuntime, why: str):
+    from .llm.hybrid_router import RuntimeChoiceRefused
+
+    frame.refused = True
+    if frame.model:
+        raise RuntimeChoiceRefused(
+            f"⚠️ Nothing was sent: {why}. This message was set to use {frame.label} "
+            f"({SOURCES[frame.model_source]}), and no other model answers in its place. "
+            f"{_way_back(frame)}")
+    raise RuntimeChoiceRefused(f"⚠️ Nothing was sent: {why}")
+
+
+def _way_back(frame: TurnRuntime) -> str:
+    if frame.model_source == "channel":
+        return f"Change it in Admin → Settings → {CHANNEL_SETTING}."
+    if frame.model_source == "global":
+        return "Send /model default --global to clear it."
+    return "Send /model default to follow Nerva's own routing again."
+
+
+def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> str | None:
+    """Why this hub does not send a chosen model's messages to *provider*, or None."""
+    from .env_config import env_flag
+    from .llm import cloud_spend
+
+    name = PROVIDER_LABELS.get(provider, provider)
+    if env_flag("JARVIS_STRICT_LOCAL", False):
+        return "this hub is strictly local (JARVIS_STRICT_LOCAL)"
+    if not allowed:
+        return f"chat may not choose a cloud model while the admin setting {CLOUD_SETTING} is off"
+    if getattr(router, "_cloud_fallback_mode", "never") == "never":
+        return "the admin setting llm.cloud_fallback is never"
+    compatible = getattr(router, "_compatible_provider_id", "") or ""
+    if provider == "gemini":
+        if compatible:
+            return f"the hub's cloud provider is {compatible}, not Gemini"
+        if getattr(router, "_gemini_backend", None) is None:
+            return "Gemini is not set up on this hub"
+    elif provider == "anthropic":
+        if not getattr(router, "_claude_available", False) or getattr(router, "_claude_backend", None) is None:
+            return "Anthropic is not set up on this hub"
+    elif provider != compatible or getattr(router, "_compatible_backend", None) is None:
+        return f"{name} is not set up as this hub's cloud provider"
+    elif provider != "openrouter" and model != getattr(router, "_compatible_model", ""):
+        return f"{name} is set up for {getattr(router, '_compatible_model', '') or 'no model'}"
+    spent = cloud_spend.refusal(router)
+    return str(spent).rstrip(".") if spent else None
+
+
+def chosen_route(router: Any, frame: TurnRuntime) -> tuple[Any, str, str]:
+    """``(backend, model, route)`` for the frame's model, or a refusal. Never another route."""
+    if frame.local:
+        name = PROVIDER_LABELS[frame.provider]
+        main = getattr(router, "_backend", None)
+        if (getattr(router, "_local_available", False) and main is not None
+                and getattr(router, "_backend_name", "") == frame.provider):
+            return main, frame.model, "local"
+        if (frame.provider == "ollama" and getattr(router, "_ollama_available", False)
+                and getattr(router, "_ollama_backend", None) is not None):
+            return router._ollama_backend, frame.model, "local-ollama"
+        refuse(frame, f"{name} is not running, or this hub is not connected to it")
+    problem = cloud_problem(router, frame.provider, frame.model, allowed=frame.cloud_allowed)
+    if problem:
+        refuse(frame, problem)
+    if frame.provider == "gemini":
+        return router._gemini_backend, frame.model.removeprefix("google/"), "cloud"
+    if frame.provider == "anthropic":
+        return router._claude_backend, frame.model, "claude"
+    return router._compatible_backend, frame.model, "cloud-compatible"
+
+
+def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
+    """The route this turn's choice gives *agent_id*, or None: the router's own policy."""
+    from .llm.hybrid_router import CLOUD_ONLY_AGENTS, POLICY_LOCAL
+
+    frame = current()
+    if frame is None or not frame.model or agent_id == "howard":
+        return None
+    if frame.local:
+        if agent_id in CLOUD_ONLY_AGENTS:
+            refuse(frame, f"{agent_id} answers only through a cloud model")
+        return chosen_route(router, frame)
+    if router.get_agent_policy(agent_id) == POLICY_LOCAL:
+        from .turn_notices import record_turn_notice
+
+        record_turn_notice(f"local_only_{agent_id}",
+                           f"{agent_id} answers only on this machine, so {frame.label} was not used.")
+        return None
+    return chosen_route(router, frame)
+
+
+def check_hold(route: str) -> None:
+    """While the choices cannot be read, only local routes are used."""
+    frame = current()
+    if frame is not None and frame.hold and not route.startswith(("local", "ollama")):
+        refuse(frame, frame.hold)
+
+
+# ── what the prompt and the history show ─────────────────────────────────────
+
+
+def instructions_block() -> str:
+    """The channel's instructions and example messages for this turn, or "". They are part
+    of the prompt only: no message, summary or transcript holds them."""
+    frame = current()
+    if frame is None or not (frame.instructions or frame.prefill):
+        return ""
+    lines = [f"[CHANNEL INSTRUCTIONS: the owner's, for {frame.channel}. The identity, the rules and "
+             "the contract in the system prompt still apply.]"]
+    if frame.instructions:
+        lines.append(frame.instructions)
+    if frame.prefill:
+        lines.append("Example messages, for tone and format; they were not said in this conversation:")
+        lines += [f"{role}: {content}" for role, content in frame.prefill]
+    lines.append("[END CHANNEL INSTRUCTIONS]")
+    return "\n".join(lines)
+
+
+def _human_time(value: object) -> str:
+    from datetime import datetime
+
+    from .conversation_clock import _local, _owner_zone
+
+    try:
+        moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        return ""
+    return f"{_local(moment, _owner_zone()):%a %d %b %Y %H:%M}"
+
+
+def message_stamp(turn: dict) -> str:
+    """``" · Mon 21 Dec 2026 14:05"`` for a history line, or "" when times are off."""
+    frame = current()
+    if frame is None or not frame.stamps:
+        return ""
+    when = _human_time(turn.get("timestamp"))
+    return f" · {when}" if when else ""
+
+
+def sent_line() -> str:
+    """When the current message was sent, for the prompt."""
+    frame = current()
+    if frame is None or not frame.stamps:
+        return ""
+    from datetime import UTC, datetime
+
+    return f"This message was sent: {_human_time(datetime.now(UTC))}"
+
+
+def without_current(history: str, text: str) -> str | None:
+    """*history* without its last entry when that is the current message carrying a time;
+    None when it is not (the caller's plain comparison applies)."""
+    match = re.search(r"(?:\A|\n)\[user · [^\]\r\n]{1,40}\]: " + re.escape(text) + r"\Z", history)
+    return history[:match.start()] if match else None
+
+
+def note_thinking(text: object) -> None:
+    """A local model's own reasoning, kept only for a turn whose owner asked to see it."""
+    frame = current()
+    if (frame is not None and frame.show_thinking and _answering.get() and isinstance(text, str)
+            and text.strip() and sum(map(len, frame.thinking)) <= MAX_THINKING_CHARS):
+        frame.thinking.append(text.strip())
+
+
+_answering: ContextVar[bool] = ContextVar("session_runtime_answering", default=False)
+
+
+@contextlib.contextmanager
+def answering(own: bool = True) -> Iterator[None]:
+    """The agent's own reply. A helper call (a summary, a title) says *own* is false: its
+    reasoning is not shown as the reply's."""
+    token = _answering.set(own)
+    try:
+        yield
+    finally:
+        _answering.reset(token)

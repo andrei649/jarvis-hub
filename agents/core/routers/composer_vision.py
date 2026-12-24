@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from agents.core import session_runtime
 from agents.core.commands import Principal
 from agents.core.llm.vision_review import VisionReviewRefused, VisionReviewStore
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
@@ -399,7 +400,8 @@ def _selected_resolver(turn, *, active_check=None):
         raise ValueError("image history changed")
     if active_check is not None:
         active_check(orch)
-    backend, model, route = orch.llm_router.select_backend(turn.agent_id, turn.prompt)
+    with session_runtime.peek(orch, channel="web", session=turn.session_id):
+        backend, model, route = orch.llm_router.select_backend(turn.agent_id, turn.prompt)
     if backend is not turn.backend or model != turn.model or route != turn.route:
         raise ValueError("image selected route changed")
     if env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower() == "auto":
@@ -1087,7 +1089,8 @@ async def _composer_selected_chat(body: SelectedImageSend, request: Request, pro
             def check():
                 if history_fingerprint(orch, body.session_id) != turn.history_digest:
                     raise VisionReviewRefused("vlm_destination_changed")
-                current, model, route = orch.llm_router.select_backend(body.agent, turn.prompt)
+                with session_runtime.peek(orch, channel="web", session=body.session_id):
+                    current, model, route = orch.llm_router.select_backend(body.agent, turn.prompt)
                 if current is not turn.backend or model != turn.model or route != turn.route:
                     raise VisionReviewRefused("vlm_destination_changed")
                 try:

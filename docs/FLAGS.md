@@ -2250,6 +2250,43 @@ a human view and a channel name a turn can be bound with: lower case, at most 32
 characters, and not `unknown`. Anything else stops the command with exit code 2 before it
 contacts the hub. The HUD's Inspector panel still shows only the five fixed views.
 
+## H076 — the model, effort and instructions of a conversation or a channel
+
+Settings, edited in Admin → Settings (`PUT /api/admin/settings/{category}`). `/model`, `/reasoning` and
+`/personality` are described in `docs/SESSION_COMMANDS.md`.
+
+### `llm.chat_cloud_models` (default off)
+
+**Turning it on lets messages leave this machine.** `/model` and `llm.channel_overrides` may then
+name a cloud model, and the messages of that conversation or channel go to that provider. Off, a
+cloud choice is refused, also one made while it was on. It does not change `llm.cloud_fallback`
+and does not get past `JARVIS_STRICT_LOCAL`, `llm.cloud_fallback=never`, the model allowlists or
+the agents that only work locally. Safe mode forces it off.
+
+### `llm.channel_overrides` (default `{}`)
+
+```json
+{
+  "telegram": {"provider": "ollama", "model": "qwen3:8b", "personality": "concise",
+               "reasoning": "none", "system_prompt": "Answer in two sentences.",
+               "prefill": [{"role": "user", "content": "Are you open?"},
+                           {"role": "assistant", "content": "Yes, until six."}]},
+  "telegram:42": {"system_prompt": "This chat is about invoices."}
+}
+```
+
+A key is a channel (`web`, `telegram`, …) or one chat of it; the chat's fields come before its
+channel's, field by field. `model` and `provider` go together. The instructions and the example
+messages are added to each prompt of that channel and are never stored in a conversation. They
+add to the agent's identity and rules and do not replace them. Text that reads as a prompt
+injection is refused when you save. A value the hub cannot read holds every conversation to
+local models until it is fixed.
+
+### `memory.message_timestamps` (default off)
+
+The model is shown when each message was sent, in the owner's time zone. The stored
+conversation does not change.
+
 ## Variable names — `NERVA_<X>` and `JARVIS_<X>` are one variable (RB-2)
 
 The product is Nerva; `jarvis-hub` is the engine's codename. Every hub variable on this

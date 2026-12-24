@@ -531,8 +531,8 @@ async def pause_all(reason: str) -> int:
 
 def migrate_session(old_session: str, new_session: str, *, channel: str | None = None) -> dict:
     """A conversation moved to a new session id (/undo, /new, /reset, a chat's idle or daily
-    rollover): its loop and its plan mode move with it, as Hermes's
-    ``migrate_loop_to_session`` carries a loop across a rotation. With *channel*, a loop
+    rollover): its loop, its plan mode and its model and personality choices move with it, as
+    Hermes's ``migrate_loop_to_session`` carries a loop across a rotation. With *channel*, a loop
     moves only when it was set from that channel (a chat's rollover never takes the HUD's
     loop). A wakeup still in flight is never moved; its run_tick holds the session lease,
     and a row moved anyway arrives with no wakeup pending. Never raises."""
@@ -545,6 +545,12 @@ def migrate_session(old_session: str, new_session: str, *, channel: str | None =
         out["plan_mode"] = plan_mode.migrate(str(old_session), str(new_session))
     except Exception:  # noqa: BLE001
         logger.warning("plan mode could not follow %s -> %s", old_session, new_session, exc_info=True)
+    try:   # H076: a conversation pinned to a local model stays pinned under its new id
+        from .session_runtime import carry_choices
+
+        carry_choices(old_session, new_session)
+    except Exception:  # noqa: BLE001
+        logger.warning("model choices could not follow %s -> %s", old_session, new_session, exc_info=True)
     try:
         loops = _loops()
         state = loops.load_loop(str(old_session))

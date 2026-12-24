@@ -147,6 +147,11 @@ def current_selection():
     return selection
 
 
+def pinned():
+    """Whether this context runs under a job's pin, closed or not; never raises."""
+    return _selection.get() is not None
+
+
 @contextmanager
 def selection_scope(options):
     validate_pins(options)

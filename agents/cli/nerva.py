@@ -3590,6 +3590,13 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             + f" · context budget {status.get('context_tokens') or '75% of the model window'}"
             + f" · tool loop {'on' if status.get('tool_loop') else 'off'}"
             + (" · SAFE MODE" if status.get("safe_mode") else ""))
+        runtime = status.get("runtime")
+        if isinstance(runtime, Mapping):   # H076: what the next message would run with
+            lines.append(
+                f"runtime  {runtime.get('problem') or str(runtime.get('model')) + ' via ' + str(runtime.get('route'))}"
+                f" · chosen by {runtime.get('source')} · reasoning {runtime.get('reasoning') or 'default'}"
+                f" · personality {runtime.get('personality') or 'none'}"
+                + (" · channel instructions" if runtime.get("channel_instructions") else ""))
     tools = payload.get("tools")
     if isinstance(tools, Mapping):
         offered = list(tools.get("offered") or [])

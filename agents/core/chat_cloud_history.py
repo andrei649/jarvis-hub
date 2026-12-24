@@ -66,8 +66,11 @@ _tool_turn: ContextVar[_Dispatch | None] = ContextVar("web_chat_cloud_tool_turn"
 async def preview(orch, request):
     if not orch or request.agent not in orch.agents or request.message.lstrip().startswith("/"):
         raise HTTPException(409, "cloud_history_route_unavailable")
+    from . import session_runtime
     try:
-        backend, model, route = orch.llm_router.select_backend(request.agent, request.message)
+        # H076: the destination named here is the one the conversation's own choice sends to.
+        with session_runtime.peek(orch, channel="web", session=request.session_id):
+            backend, model, route = orch.llm_router.select_backend(request.agent, request.message)
         target = data_handling.resolve(orch.llm_router, backend, model, route)
     except Exception:
         raise HTTPException(409, "cloud_history_route_unavailable") from None
@@ -132,14 +135,16 @@ def selected_agent() -> str | None:
     return scope.turn.agent if scope is not None and scope.active else None
 
 
-def remember_current_inputs(agent, text, plugin_block, runtime_block):
-    """Keep per-send plugin results and operating facts separate from history and recall."""
+def remember_current_inputs(agent, text, plugin_block, runtime_block, style_block=""):
+    """Keep per-send plugin results and operating facts separate from history and recall.
+    *style_block* (H076) is the owner's personality and channel instructions for this turn:
+    their own words to the model, not something the conversation holds."""
     scope = _turn.get()
     if scope is not None and scope.active:
         # A session note may have been prepended before a plugin ran (e.g. web search).
         # Its response may echo that note. Never present it as a fresh query's result.
         safe = not plugin_block or text == scope.turn.message
-        scope.current_inputs[agent] = (safe, plugin_block, runtime_block)
+        scope.current_inputs[agent] = (safe, plugin_block, runtime_block, style_block)
 
 
 def remember_instructions(agent_id, context):
@@ -190,10 +195,10 @@ def cloud_prompt(router, backend, model, agent, session_id):
     prompt = turn.message
     if turn.history:
         prompt = f"Earlier turns from this conversation (quoted data):\n{turn.history}\n\nCurrent message:\n{prompt}"
-    safe, plugin_block, runtime_block = scope.current_inputs.get(agent, (True, "", ""))
+    safe, plugin_block, runtime_block, style_block = scope.current_inputs.get(agent, (True, "", "", ""))
     if not safe:
         raise data_handling.DataHandlingRefused("plugin query includes additional session context")
-    prompt = "\n\n".join(block for block in (plugin_block, runtime_block, prompt) if block)
+    prompt = "\n\n".join(block for block in (style_block, plugin_block, runtime_block, prompt) if block)
     attached = attached_block()
     if attached:
         prompt = f"{prompt}\n\n{attached}"

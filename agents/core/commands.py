@@ -1040,17 +1040,22 @@ def _personality(ctx: CommandContext) -> str:
     ``/personality`` lists presets and what is in force; ``<name>`` sets this
     conversation's preset; ``none`` runs it on the plain SOUL; ``default`` forgets the
     choice (follow the hub-wide default); ``global <name|none>`` sets or clears that
-    default. Nothing here writes a SOUL file or a prompt version.
+    default. ``<name> --once`` (or ``none --once``) is for the next message only (H076).
+    Nothing here writes a SOUL file or a prompt version.
     """
     from . import safe_mode
     from .cognition import personality_presets as pp
 
     store = pp.default_store()
     session = getattr(ctx.orch, "session_id", None)
-    usage = "Usage: /personality [<name> | none | default | global <name|none>]."
+    usage = "Usage: /personality [<name> [--once] | none [--once] | default | global <name|none>]."
     untouched = "The SOUL and its version history are untouched."
     words = (ctx.args or "").split()
+    once = "--once" in words
+    words = [word for word in words if word != "--once"]
     wanted = words[0].lower() if words else ""
+    if once and wanted in ("", "list", "global", pp.DEFAULT, "reset"):
+        return f"--once goes with a preset name or none; nothing changed. {usage}"
     suspended = safe_mode.enabled()
     if not wanted or wanted == "list":
         rows = []
@@ -1093,6 +1098,8 @@ def _personality(ctx: CommandContext) -> str:
                 f"still wins. {untouched}")
     if not session:
         return "There is no conversation here to set a personality for."
+    if once:
+        return _personality_once(session, wanted, usage)
     if wanted in (pp.NONE, "off"):
         store.set_session(session, pp.NONE)
         return f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
@@ -1108,6 +1115,25 @@ def _personality(ctx: CommandContext) -> str:
     store.set_session(session, preset.name)
     return (f"Personality for this conversation is now {preset.name} ({preset.source}) — from the next "
             f"reply. /personality none drops it. {untouched}")
+
+
+def _personality_once(session, wanted: str, usage: str) -> str:
+    """H076 — a preset for the owner's next message only; the conversation's own is kept."""
+    from .cognition import personality_presets as pp
+    from .session_runtime import RuntimeChoiceError, default_store
+
+    name = pp.NONE if wanted in (pp.NONE, "off") else wanted
+    if name != pp.NONE:
+        preset = pp.resolve(wanted)
+        refusal = _personality_refusal(preset, wanted, usage)
+        if refusal:
+            return refusal
+        name = preset.name
+    try:
+        default_store().update("once", session, personality=name)
+    except (OSError, RuntimeChoiceError) as exc:
+        return str(exc) if isinstance(exc, RuntimeChoiceError) else "The choice could not be saved; nothing changed."
+    return f"Your next message runs with personality {name}; after it this conversation is as it was."
 
 
 def _personality_refusal(preset, wanted: str, usage: str) -> str:
@@ -1396,6 +1422,7 @@ def build_default_registry() -> CommandRegistry:
     from .platform_commands import platform_command
     from .restart_command import restart_command
     from .review_command import review_command
+    from .runtime_commands import MODEL_USAGE, REASONING_USAGE, model_command, reasoning_command
     from .session_background import command as background_command
     from .session_commands import insights_command
     from .session_loops import loop_command
@@ -1449,7 +1476,11 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("remind", "arm a reminder: /remind <when> | <message>", _remind, tier=ADMIN, usage="<when> | <message>"))
     registry.register(SlashCommand("voice", "spoken replies in this chat: off, voice-for-voice, or always", _voice, usage="[off|voice|always]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
-                                   tier=ADMIN, usage="[<name>|none|default|global <name|none>]"))
+                                   tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))
+    registry.register(SlashCommand("model", "show or choose the model that answers here", model_command,
+                                   tier=ADMIN, usage=MODEL_USAGE))
+    registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
+                                   reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
     registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
                                    _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> | approval [on|off]"))

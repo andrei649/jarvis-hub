@@ -1188,7 +1188,9 @@ a blocked file is never applied, re-checked every turn). The owner command
 `<data home>/personality_overlays.json`; nothing writes a SOUL file or a `soul_versioning` commit.
 An owner file that is empty or over 4,000 chars is never applied (a built-in of the same name
 is used instead); `/personality` lists it as `(ignored: …)`. Deleting a conversation
-(`forget_channel_session`) drops its choice.
+(`forget_channel_session`) drops its choice. `/personality <name> --once` is for the owner's next
+message only, and `llm.channel_overrides` may name a channel's preset (H076): one message, then
+the conversation, then the channel, then the hub-wide default.
 
 **Safe mode** (`JARVIS_SAFE_MODE=1` / `serve.py --safe-mode`, H275) leaves every overlay out:
 no preset enters a turn — not an owner file, and not a built-in chosen per conversation or
@@ -1202,11 +1204,22 @@ refuses to change them. The `personality_overlays` safe-mode layer is reported o
 1. System prompt: `IDENTITY.md` contract → the agent's SOUL (`Agent.system_prompt()`), unchanged
    by a preset, so the cached system prefix survives a switch.
 2. Per-turn text (`Orchestrator._build_agent_turn_text`): SOUL-derived persona trait block →
-   **session personality overlay** (`[SESSION PERSONALITY: …]`) → agent context → core memory →
+   **session personality overlay** (`[SESSION PERSONALITY: …]`) → the channel's instructions and
+   example messages (`[CHANNEL INSTRUCTIONS: …]`, H076, never stored) → agent context → core memory →
    project convention files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, H594) → plugin data →
    recall → runtime truth → chat outcomes → the user's message.
 
 So the overlay layers after the SOUL and before project convention files.
+
+### Choose the model and effort for a turn (`/model`, `/reasoning`, H076)
+
+`agents/core/session_runtime.py` resolves one frame per turn, just before its first model call
+(`Orchestrator._begin_runtime_choices`): one-message choice → conversation → channel
+(`llm.channel_overrides`) → hub-wide → policy. `HybridRouter.select_backend` and
+`preview_backend` read it, so every model call of the turn takes the same route, and a chosen
+model that cannot answer raises `RuntimeChoiceRefused` instead of falling back. Job model pins
+win over it, and the frame is inert once the turn ends. Use: `docs/SESSION_COMMANDS.md`;
+settings: `docs/FLAGS.md`.
 
 ### Add a new agent (active)
 

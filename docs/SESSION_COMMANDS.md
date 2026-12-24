@@ -1,8 +1,8 @@
-# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify
+# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify, /model, /reasoning, /personality
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
-other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome` and
-`/channels` are owner commands, and so is every command in the next section except
+other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
+`/channels`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every command in the next section except
 `/sessions` and `/status`.
 Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
 
@@ -352,3 +352,48 @@ withheld. The project's AGENTS.md and similar files are presented to the model a
 notes, never as rules. `/verify coding off` turns it off. The two `/verify` switches are your
 configuration: in managed mode they cannot be changed here.
 
+## /model, /reasoning, /personality — choose what answers here (H076)
+
+```
+/model                                what answers here now, and why (also: /model status)
+/model ollama:qwen3:8b                this conversation uses that model
+/model ollama:qwen3:8b --once         your next message only
+/model ollama:qwen3:8b --global       every conversation without a choice of its own
+/model default                        clear this conversation's choice (--global: the hub's)
+
+/reasoning high                       effort: none, minimal, low, medium, high, xhigh, max, ultra
+/reasoning none --once                your next message only
+/reasoning show · /reasoning hide     show or hide the model's thinking beside its reply
+
+/personality concise --once           a preset for your next message only
+```
+
+Choices are kept in `<data home>/runtime_choices.json` and survive a restart. When several
+apply, the narrowest wins: your next message, then the conversation, then the channel
+(`llm.channel_overrides`), then the hub, then Nerva's own routing. A `--once` choice is used up
+by your next message to the model, not by a command and not by a guest, and it stays if that
+message was refused. The choices follow the conversation when it gets a new session id
+(`/undo`, `/new`, `/reset`, a chat's idle or daily rollover).
+
+**A chosen model answers or the message is refused.** If its server is down, Nerva says so and
+sends the message nowhere; it is never answered by another model or by the cloud instead.
+`/model default` returns the conversation to normal routing. A name that two local servers both
+have must be given with its provider (`lm-studio:` or `ollama:`). If the choices file is
+damaged, every conversation is held to local models until you send `/model reset`, which keeps
+the damaged file beside the new one.
+
+**Cloud models.** `/model gemini:…`, `anthropic:…` and `openrouter:…` are refused until an admin
+turns on `llm.chat_cloud_models`; turning it off again stops conversations already set to one.
+The command never changes `llm.cloud_fallback`, a hub-wide choice is always local, and
+`frigga`, `ultron` and `howard` always answer locally. On the web chat, earlier messages still
+go to a cloud model only for a message where you allow it.
+
+**Reasoning.** A cloud model gets the closest level it accepts that is not stronger. A local
+model takes only `none` (no thinking), on Ollama, when that model can switch thinking off; the
+other levels do not change it. Thinking shown with `/reasoning show` comes from LM Studio or
+Ollama, goes to you only, never to a group chat, and is not stored in the conversation.
+
+**Job pins win.** A scheduled job with its own model is not affected by any of these.
+
+In `nerva chat`, `/model`, `/model 2` and `/model <listed id>` are the client's picker, which
+loads a model on the hub; every other form above is sent to the hub.

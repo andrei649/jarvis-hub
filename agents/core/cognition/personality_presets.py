@@ -230,6 +230,17 @@ class PersonalityOverlayStore(JsonStore):
             self._save()
         return True
 
+    def migrate(self, old: object, new: object, *, keep: bool = False) -> bool:
+        """A conversation that continues under a new id keeps its choice (H076)."""
+        old_key, new_key = _key(old), _key(new)
+        with self._lock:
+            name = self._sessions.get(old_key) if keep else self._sessions.pop(old_key, None)
+            if name is None:
+                return False
+            self._sessions.setdefault(new_key, name)
+            self._save()
+        return True
+
     def effective(self, session: object) -> str | None:
         """The preset in force for *session*: its own choice, else the global default."""
         own = self.get_session(session)
@@ -258,13 +269,28 @@ def use_store(store: PersonalityOverlayStore | None) -> None:
         _default = store
 
 
+def _in_force(session: object, store: PersonalityOverlayStore) -> str | None:
+    """H076: this message's own preset, then the conversation's, the channel's
+    (``llm.channel_overrides``) and the hub-wide one."""
+    from ..session_runtime import current
+
+    turn = current()
+    if turn is not None and turn.once_personality:
+        name: str | None = turn.once_personality
+    elif turn is not None and turn.channel_personality and store.get_session(session) is None:
+        name = turn.channel_personality
+    else:
+        return store.effective(session)
+    return None if name == NONE else name
+
+
 def overlay_block(session: object, *, store: PersonalityOverlayStore | None = None) -> str:
     """The per-turn overlay block for *session*, or ``""`` when none applies.
 
     In safe mode (H275) none applies: an owner file and a persisted choice (even of a
     built-in) are both owner customization, so the turn runs on the plain SOUL and the
     ``personality_overlays`` layer is noted on the status surfaces."""
-    name = (store or default_store()).effective(session)
+    name = _in_force(session, store or default_store())
     if not name:
         return ""
     if safe_mode.enabled():

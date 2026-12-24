@@ -160,6 +160,8 @@ def forward_failures(failures):
 
 
 def local_order(agent, backend, model):
+    from ..session_runtime import chosen_model  # H076: a chosen model is not swapped
+
     native = backend._backend if type(backend) is GuardrailsEngine else backend
     provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(native))
     if (not provider or not getattr(agent, "id", None) or agent.id in ("howard", "athena")
@@ -168,7 +170,7 @@ def local_order(agent, backend, model):
     origin = public_local_origin(native.base_url)
     order = _choices(agent, native, provider, origin, model) if origin else []
     if (not order or current_selection() is not None or job_reasoning_active()
-            or selected_reasoning(None) is not None):
+            or selected_reasoning(None) is not None or chosen_model()):
         return None
 
     return LocalOrder(agent, backend, native, provider, origin, model, order)

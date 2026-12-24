@@ -180,9 +180,22 @@ async def _inspect(orch, agent_id, agent, view, wanted, inventory) -> dict:
     bind_action_origin(origin)          # what a real turn from that door binds
     posture = classify_turn(principal, origin)
     out: dict[str, Any] = {"agent": agent_id, "view": view, "posture": posture.key}
+    from agents.core import session_runtime
+
+    # H076: the channel's own model and instructions, and the hub-wide choices; a look is at
+    # no conversation, so none of one conversation's.
+    with session_runtime.peek(orch, channel=principal.channel, session=None) as frame:
+        await _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out)
+    return out
+
+
+async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out) -> None:
     for name in wanted:
         if name == "status":
+            from agents.core.runtime_commands import effective
+
             out[name] = await _status(orch, inventory)
+            out[name]["runtime"] = effective(orch, frame, session=None, agent=agent_id)
         elif name == "tools":
             out[name] = _tools(orch, agent_id, posture.channel)
         elif name == "skills":
@@ -191,7 +204,6 @@ async def _inspect(orch, agent_id, agent, view, wanted, inventory) -> dict:
             out[name] = _mcp(orch)
         else:
             out[name] = await _prompt(orch, agent_id, agent)
-    return out
 
 
 # ── the sections ─────────────────────────────────────────────────────────────

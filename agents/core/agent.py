@@ -1123,12 +1123,13 @@ class Agent:
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
         from .llm.local_fallback import fallback_models
+        from .session_runtime import answering
         with (fallback_models() as alternatives,
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
-            with no_think_scope:
+            with no_think_scope, answering():
                 response = await self._generate_response(
                     backend, model, prompt, system, max_tokens, temperature,
                     on_token=on_token, wall_seconds=wall_seconds,

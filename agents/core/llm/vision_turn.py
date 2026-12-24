@@ -53,6 +53,7 @@ async def prepare_selected_image_turn(
 
     # Orchestrator's session is request-local. Restore both context variables even
     # when prompt construction or route selection raises.
+    from agents.core import session_runtime
     from agents.core.orchestrator import _active_session, _session_is_shared
     from agents.core.skills.tools import bind_carry_preview, reset_carry_turn
 
@@ -79,7 +80,8 @@ async def prepare_selected_image_turn(
         checkpoint = orch.checkpoints.load(agent_id, session_id)
         if checkpoint:
             prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
-        backend, model, route = orch.llm_router.select_backend(agent_id, prompt)
+        with session_runtime.peek(orch, channel="web", session=session_id):   # H076
+            backend, model, route = orch.llm_router.select_backend(agent_id, prompt)
         if history_fingerprint(orch, session_id) != history_digest:
             raise ValueError("image history changed during selection")
         return SelectedImageTurn(

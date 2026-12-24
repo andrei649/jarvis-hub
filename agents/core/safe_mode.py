@@ -105,6 +105,7 @@ _UNCAPPED_AT_0 = "more-loosens, 0 uncapped"
 FORCED_SETTINGS: dict[str, object] = {
     "llm.inbound_actuation": _ON_LOOSENS,
     "llm.internal_actuation": _ON_LOOSENS,
+    "llm.chat_cloud_models": _ON_LOOSENS,
     "llm.tool_loop_enabled": _ON_LOOSENS,
     "llm.kanban": _ON_LOOSENS,
     "llm.kanban_dispatch": _ON_LOOSENS,

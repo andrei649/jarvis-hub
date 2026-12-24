@@ -75,7 +75,8 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/paste-image": "attach the clipboard's image to the next message",
     "/switch": "list your sessions; /switch N, /switch <id> or /switch new",
     "/preload": "show selected preload skills; /preload clear removes them",
-    "/model": "list the hub's local models; /model N or /model <id> switches (owner only)",
+    "/model": "list the hub's local models; /model N or /model <id> switches the hub (owner only); "
+              "/model status, default, --once or <provider>:<model> are this conversation's",
     "/queue": "messages waiting for the running turn; /queue clear, /queue drop N, /queue edit N",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
@@ -146,6 +147,14 @@ def ctrl_c_action(draft: str, *, turn_running: bool, exit_armed: bool) -> str:
     return "exit" if exit_armed else "arm"
 
 
+def _hub_model_command(words: list[str]) -> bool:
+    """H076: a ``/model`` that is the conversation's choice (the hub's command), not this
+    client's picker: it carries a flag, a word only the hub knows, or a named provider."""
+    return any(word.startswith("--") or word.lower() in ("status", "default", "reset")
+               or word.lower().startswith(("lm-studio:", "ollama:", "gemini:", "anthropic:", "openrouter:"))
+               for word in words)
+
+
 def route_line(line: str) -> tuple[str, str]:
     """``(kind, rest)``: ``("local", "/cmd args")`` for a client command, ``("empty", "")``,
     ``("continue", text)`` for a line ending in a backslash, or ``("send", text)``."""
@@ -154,6 +163,8 @@ def route_line(line: str) -> tuple[str, str]:
     if line.endswith("\\") and not line.endswith("\\\\"):
         return "continue", line[:-1]
     head = line.strip().split(maxsplit=1)[0]
+    if head == "/model" and _hub_model_command(line.split()[1:]):
+        return "send", line
     if head in LOCAL_COMMANDS:
         return "local", line.strip()
     return "send", line

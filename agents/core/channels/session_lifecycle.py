@@ -18,6 +18,7 @@ from time import time
 from .. import session_commands
 from ..commands import side_question_command_name
 from ..paths import data_path
+from ..session_runtime import carry_choices
 from .outbound_safety import FAILED_TURN_REPLY
 from .route_targets import RouteTargets
 from .session import SessionSource, build_session_key, session_type
@@ -281,6 +282,10 @@ class ChannelSessionLifecycle:
 
                     # G2: the chat's loop and plan mode follow it to its new session.
                     migrate_session(str(current), str(selected), channel=source.channel)
+                elif reset and current and selected and current != selected:
+                    # H076: the owner's shared conversation goes on elsewhere, and this
+                    # chat keeps the model it was set to use.
+                    carry_choices(current, selected, keep=True)
                 yield selected, current, (fresh.text if fresh else "") if explicit else None
 
     async def append(self, source: SessionSource, text: str, *, shared: bool, channel: str | None) -> bool:
@@ -422,6 +427,8 @@ class ChannelSessionLifecycle:
                 self.orch._channel_sessions[base] = selected
                 if actual != self.orch._session_id_default or not prepared.continues:
                     session_commands.follow(str(actual), str(selected), prepared, channel=source.channel)
+                else:   # H076: the shared conversation goes on elsewhere with the same model
+                    carry_choices(actual, selected, keep=True)
                 if prepared.retry is None:
                     return await session_commands.report(self.orch, selected, prepared)
                 lead = session_commands.retry_lead.set(prepared.lead)
@@ -565,6 +572,8 @@ class ChannelSessionLifecycle:
                     if previous != self.orch._session_id_default:
                         migrate_session(str(previous), generation_key(state.base, state.generation + 1),
                                         channel=state.channel)
+                    else:
+                        carry_choices(previous, generation_key(state.base, state.generation + 1), keep=True)
                     self.orch._channel_sessions.pop(state.base, None)
                     rotated += 1
             finally:

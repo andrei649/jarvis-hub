@@ -72,7 +72,12 @@ def ensure_reasoning_active():
 def selected_reasoning(default):
     ensure_reasoning_active()
     frame = _reasoning.get()
-    return frame.effort if frame is not None and frame.effort is not None else default
+    if frame is not None and frame.effort is not None:
+        return frame.effort
+    # H076: the conversation's own effort (/reasoning), under the one sent with a message.
+    from ..session_runtime import current as turn_choices
+    choices = turn_choices()
+    return choices.reasoning if choices is not None and choices.reasoning is not None else default
 
 
 @contextmanager

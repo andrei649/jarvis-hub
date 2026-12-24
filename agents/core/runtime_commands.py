@@ -1,0 +1,281 @@
+"""H076 — ``/model`` and ``/reasoning``: the owner's runtime choices, made and read in chat.
+
+``/model`` alone shows what is in force here: the model and where it runs, which layer chose
+it, the effort, the personality, the channel's instructions and what the last reply used.
+Both commands are the owner's. What they may choose is decided in :mod:`session_runtime`,
+again on every turn; this module only records a choice and says what it means.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from . import session_runtime as runtime
+
+logger = logging.getLogger("jarvis.runtime_commands")
+
+MODEL_USAGE = "[status | <provider>:<model> | <local model> | default | reset] [--once | --global]"
+REASONING_USAGE = "[none|minimal|low|medium|high|xhigh|max|ultra | default | show | hide] [--once | --global]"
+
+_SCOPE_WORDS = {"once": "your next message", "session": "this conversation",
+                "global": "every conversation without a choice of its own"}
+_NOT_SAVED = "The choice could not be saved; nothing changed."
+
+
+def _parse(args: str) -> tuple[str, str]:
+    """``(target, scope)``; raises :class:`~.session_runtime.RuntimeChoiceError`."""
+    target, scopes = [], []
+    for word in (args or "").split():
+        if word in ("--once", "--global"):
+            scopes.append(word[2:])
+        elif word.startswith("--"):
+            raise runtime.RuntimeChoiceError(f"Unknown option {word[:24]}; nothing changed.")
+        else:
+            target.append(word)
+    if len(scopes) > 1:
+        raise runtime.RuntimeChoiceError("Use either --once or --global; nothing changed.")
+    if len(target) > 1:
+        raise runtime.RuntimeChoiceError("One choice at a time; nothing changed.")
+    return (target[0] if target else ""), (scopes[0] if scopes else "session")
+
+
+def _session(ctx: Any) -> str:
+    return str(getattr(ctx.orch, "session_id", None) or "default")
+
+
+def _peek(ctx: Any):
+    return runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
+                        session=_session(ctx))
+
+
+async def _local_models() -> tuple[list[tuple[str, str]], set[str]]:
+    """``([(provider, model)], online providers)`` as the running hub's own inventory sees them now."""
+    from .llm.local_model_inventory import get_local_model_inventory
+
+    listing = await get_local_model_inventory(force_refresh=True)
+    rows = [(str(row.get("provider")), str(row.get("id"))) for row in listing.get("models") or []
+            if row.get("provider") in runtime.LOCAL_PROVIDERS and row.get("available") is not False]
+    return rows, {str(p.get("name")) for p in listing.get("providers") or [] if p.get("online")}
+
+
+async def _choose(ctx: Any, target: str, scope: str) -> dict[str, str]:
+    """The provider and model *target* names, checked against what this hub can use now."""
+    prefix, separator, rest = target.partition(":")
+    router = getattr(ctx.orch, "llm_router", None)
+    compatible = str(getattr(router, "_compatible_provider_id", "") or "")
+    provider = runtime.PROVIDER_ALIASES.get(prefix.lower()) if separator else None
+    if provider is None and separator and compatible and prefix.lower() == compatible:
+        provider = compatible
+    if prefix.lower() == "moa":
+        raise runtime.RuntimeChoiceError(
+            "A Mixture-of-Agents preset is a hub setting, not a chat choice; nothing changed.")
+    name = rest if provider else target
+    if not runtime._MODEL_RE.fullmatch(name):
+        raise runtime.RuntimeChoiceError("That is not a model name; nothing changed.")
+    if provider is None or provider in runtime.LOCAL_PROVIDERS:
+        rows, online = await _local_models()
+        hosts = sorted({p for p, model in rows if model == name and provider in (None, p)})
+        if len(hosts) > 1:
+            raise runtime.RuntimeChoiceError(
+                f"{name} is on more than one server. Say which: "
+                + " or ".join(f"/model {host}:{name}" for host in hosts) + ". Nothing changed.")
+        if not hosts:
+            if provider and provider not in online:
+                raise runtime.RuntimeChoiceError(
+                    f"{runtime.PROVIDER_LABELS[provider]} is not running, so its models cannot be "
+                    "checked. Start it and try again; nothing changed.")
+            where = f"on {runtime.PROVIDER_LABELS[provider]}" if provider else "on this hub's local servers"
+            known = ", ".join(f"{p}:{model}" for p, model in rows[:8]) or "none"
+            raise runtime.RuntimeChoiceError(
+                f"There is no model named {name[:80]} {where}. Installed: {known}. A cloud model is "
+                "named with its provider, as in gemini:<model>. Nothing changed.")
+        return {"provider": hosts[0], "model": name}
+    if scope == "global":
+        raise runtime.RuntimeChoiceError(
+            "A hub-wide choice is always a local model. What may go to the cloud for every "
+            "conversation is the admin setting llm.cloud_fallback; nothing changed.")
+    if provider == "gemini" and "/" in name.removeprefix("google/"):
+        raise runtime.RuntimeChoiceError("Gemini does not serve that model; nothing changed.")
+    allowed = runtime._setting(ctx.orch, runtime.CLOUD_SETTING, False) is True
+    problem = runtime.cloud_problem(router, provider, name, allowed=allowed)
+    if problem:
+        raise runtime.RuntimeChoiceError(f"Not set: {problem}. Nothing changed.")
+    return {"provider": provider, "model": name}
+
+
+async def model_command(ctx: Any) -> str:
+    store = runtime.default_store()
+    try:
+        target, scope = _parse(ctx.args)
+        if not target or target.lower() in ("status", "show"):
+            if scope != "session":
+                return f"Usage: /model {MODEL_USAGE}"
+            return await effective_report(ctx)
+        if target.lower() in ("default", "reset", "clear"):
+            return _forget_model(ctx, store, target.lower(), scope)
+        if store.unreadable:
+            raise runtime.RuntimeChoiceError(runtime.UNREADABLE)
+        choice = await _choose(ctx, target, scope)
+        store.update(scope, _session(ctx), model=choice)
+    except runtime.RuntimeChoiceError as exc:
+        return str(exc)
+    except OSError:
+        logger.warning("/model could not save the choice", exc_info=True)
+        return _NOT_SAVED
+    label = f"{choice['provider']}:{choice['model']}"
+    if choice["provider"] in runtime.LOCAL_PROVIDERS:
+        where = "It runs on the server this hub calls local; if that server is down, the message is refused, not sent elsewhere."
+    else:
+        where = (f"Your messages here now leave this machine for {runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}. "
+                 "Agents that only work locally (frigga, ultron, howard) still answer locally.")
+    return f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
+
+
+def _forget_model(ctx: Any, store: runtime.RuntimeChoiceStore, word: str, scope: str) -> str:
+    if store.unreadable:
+        if word != "reset":
+            raise runtime.RuntimeChoiceError(runtime.UNREADABLE)
+        kept = store.start_over()
+        return ("Started a new file of model choices" + (f"; the damaged one is kept as {kept}" if kept else "")
+                + ". Conversations that were set to a model follow Nerva's own routing again: set "
+                  "them with /model.")
+    if scope == "global":
+        store.update("global", None, model=None)
+        return "The hub-wide model choice is cleared."
+    if scope == "session":
+        store.update("session", _session(ctx), model=None)
+    store.update("once", _session(ctx), model=None)
+    if scope == "once":
+        return "Your next message has no model of its own any more."
+    with _peek(ctx) as frame:
+        now = (f"{frame.label} ({runtime.SOURCES[frame.model_source]})" if frame.model
+               else "Nerva's own routing")
+    return f"This conversation's model choice is cleared; it follows {now}."
+
+
+async def reasoning_command(ctx: Any) -> str:
+    from .llm.reasoning_effort import LADDER
+
+    store = runtime.default_store()
+    try:
+        target, scope = _parse(ctx.args)
+        word = target.lower()
+        if not word:
+            with _peek(ctx) as frame:
+                return f"{_effort_line(frame)}\n{_thinking_line(frame)}\nUsage: /reasoning {REASONING_USAGE}"
+        if word in ("show", "hide"):
+            if scope != "session":
+                raise runtime.RuntimeChoiceError(
+                    "Showing the thinking is set for a conversation; nothing changed.")
+            store.update("session", _session(ctx), show_thinking=True if word == "show" else None)
+            if word == "hide":
+                return "The model's thinking is no longer shown here."
+            return ("The model's thinking is shown beside its replies here, to you only and never in a "
+                    "group. It is not stored in the conversation. LM Studio and Ollama return it when "
+                    "the model thinks; cloud models' thinking is not shown.")
+        if word in ("default", "reset"):
+            store.update(scope, _session(ctx), reasoning=None)
+            return f"The reasoning effort is cleared for {_SCOPE_WORDS[scope]}."
+        if word not in LADDER:
+            raise runtime.RuntimeChoiceError(
+                f"Reasoning is one of: {', '.join(LADDER)}, default. Nothing changed.")
+        store.update(scope, _session(ctx), reasoning=word)
+    except runtime.RuntimeChoiceError as exc:
+        return str(exc)
+    except OSError:
+        logger.warning("/reasoning could not save the choice", exc_info=True)
+        return _NOT_SAVED
+    return (f"Reasoning effort is {word} for {_SCOPE_WORDS[scope]}. A cloud model gets the closest "
+            "level it accepts that is not stronger. A local model takes only none (no thinking), on "
+            "Ollama, when the model can switch thinking off.")
+
+
+# ── what is in force ─────────────────────────────────────────────────────────
+
+
+def _effort_line(frame: runtime.TurnRuntime) -> str:
+    if frame.reasoning is None:
+        return "Reasoning effort: the model's own default"
+    return f"Reasoning effort: {frame.reasoning} ({runtime.SOURCES[frame.reasoning_source]})"
+
+
+def _thinking_line(frame: runtime.TurnRuntime) -> str:
+    return f"Thinking: {'shown beside the reply' if frame.show_thinking else 'hidden'} (/reasoning show or hide)"
+
+
+def effective(orch: Any, frame: runtime.TurnRuntime, *, session: object, agent: str = "jarvis") -> dict[str, Any]:
+    """What the next message would run with, as data: the inspector and ``/model`` read it.
+    Nothing is sent and no choice is used up."""
+    from .cognition import personality_presets as presets
+    from .llm.hybrid_router import LocalBackendUnavailableError
+
+    out: dict[str, Any] = {"agent": agent, "source": frame.model_source, "chosen": frame.label or None,
+                           "model": None, "route": None, "leaves_machine": None, "problem": None}
+    try:
+        _backend, model, route = orch.llm_router.preview_backend(agent, "")
+        out.update(model=model, route=route,
+                   leaves_machine=not route.startswith(("local", "ollama")))
+    except LocalBackendUnavailableError as exc:
+        out["problem"] = exc.public_reply
+    except Exception:  # noqa: BLE001 — a router with nothing set up says why in its own words
+        logger.debug("no route could be previewed", exc_info=True)
+        out["problem"] = "No model is available for this agent."
+    style = presets.overlay_block(session)
+    name = presets._in_force(session, presets.default_store())
+    out.update(reasoning=frame.reasoning, reasoning_source=frame.reasoning_source,
+               show_thinking=frame.show_thinking, personality=name if style else None,
+               channel_instructions=bool(runtime.instructions_block()),
+               message_timestamps=frame.stamps, one_turn=sorted(frame.pending))
+    return out
+
+
+async def _last_usage(orch: Any, session: str) -> str:
+    """What the last answered message here used, from the reply's own stored receipt."""
+    memory = getattr(orch, "memory", None)
+    if memory is None:
+        return ""
+    for turn in reversed(await memory.get_history(session)):
+        if turn.get("role") != "assistant" or turn.get("agent_id") == "commands":
+            continue
+        calls = turn.get("model_calls") or []
+        if not calls:
+            return "Last reply here: no model receipt was kept for it"
+        used = ", ".join(sorted({f"{c['model']} on {runtime.PROVIDER_LABELS.get(c['provider'], c['provider'])}" for c in calls}))
+        usage = turn.get("reply_usage") or {}
+        counts = [f"{usage[key]:,} {word} tokens" for key, word in
+                  (("input_tokens", "input"), ("output_tokens", "output")) if type(usage.get(key)) is int]
+        return f"Last reply here used: {used}" + (f", {' and '.join(counts)}" if counts else "")
+    return ""
+
+
+async def effective_report(ctx: Any) -> str:
+    orch, session = ctx.orch, _session(ctx)
+    with _peek(ctx) as frame:
+        state = effective(orch, frame, session=session)
+        lines = []
+        if state["problem"]:
+            lines.append(f"Next message here: {state['problem']}")
+        else:
+            place = "leaves this machine" if state["leaves_machine"] else "local server"
+            lines.append(f"Next message here: {state['model']} — route {state['route']}, {place}; "
+                         f"{runtime.SOURCES[frame.model_source]}")
+            if not frame.model:
+                lines.append("A long message, or another agent, may be routed differently.")
+        if frame.pending:
+            lines.append(f"Set for the next message only: {', '.join(sorted(frame.pending))}")
+        lines += [_effort_line(frame), _thinking_line(frame),
+                  f"Personality: {state['personality'] or 'none'}",
+                  "Channel instructions: " + (f"set for {frame.channel}" if state["channel_instructions"] else "none"),
+                  f"Message times in the model's context: {'on' if frame.stamps else 'off'}"]
+        if frame.hold:
+            lines.insert(0, frame.hold)
+        router = getattr(orch, "llm_router", None)
+        lines.append(f"Cloud models by /model: {'allowed' if frame.cloud_allowed else 'not allowed'} "
+                     f"({runtime.CLOUD_SETTING}); cloud fallback: "
+                     f"{getattr(router, '_cloud_fallback_mode', 'unknown')}")
+        if state["leaves_machine"] and frame.channel == "web":
+            lines.append("Earlier messages of this chat go to the cloud model only for a message where you allow it.")
+    lines.append(await _last_usage(orch, session))
+    lines.append(f"Usage: /model {MODEL_USAGE}")
+    return "\n".join(line for line in lines if line)

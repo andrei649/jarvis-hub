@@ -351,6 +351,10 @@ DEFAULTS: list[dict[str, Any]] = [
     # tools a turn on each channel may be offered: a channel's list narrows, never widens.
     dict(category="llm",     key="custom_toolsets", value={},                       label='Custom toolsets: JSON {"name": {"tools": [...], "includes": [...]}}', kind="json"),
     dict(category="llm",     key="channel_tools", value={},                         label='Tools each channel may be offered: JSON {"telegram": ["web_*", "@toolset"]} (narrows, never widens)', kind="json"),
+    # H076 — the model, effort, personality, instructions and example messages of a channel or
+    # one chat ("telegram:42"). A cloud model here needs llm.chat_cloud_models as well.
+    dict(category="llm",     key="channel_overrides", value={},                     label='Model, reasoning, personality and instructions per channel: JSON {"telegram": {"provider": "ollama", "model": "...", "system_prompt": "..."}}', kind="json"),
+    dict(category="llm",     key="chat_cloud_models", value=False,                  label="Let /model and channel choices pick a cloud model (messages then leave this machine)", kind="toggle"),
     dict(category="llm",     key="model_pull_max_gb", value=20,                    label="Local model pull size cap (GB) — a governed Ollama pull whose layers exceed it is refused", kind="number"),
     # agents — per-agent model-call ceilings (Hermes absorption 5c). The flat ceiling
     # was read by the orchestrator but never seeded, so the HUD could not see it; the
@@ -408,6 +412,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # H218: archive chats idle for this many days (0 = never); H262: by the lifecycle sweep.
     dict(category="memory",  key="auto_archive_days", value=0,                    label="Archive chats idle for this many days (0 = never; pinned chats are never archived)", kind="number"),
     dict(category="memory",  key="context_window",   value=6,                     label="Context window (turns)",kind="number"),
+    dict(category="memory",  key="message_timestamps", value=False,                label="Show the model when each message was sent", kind="toggle"),
     dict(category="memory",  key="context_compression", value=False,              label="Compress long context (hot path)", kind="toggle"),
     dict(category="memory",  key="compression_max_tokens", value=2000,            label="Context compression budget (tokens)", kind="number"),
     dict(category="memory",  key="compression_max_attempts", value=3,             label="Maximum compaction attempts before provider evidence (1-10)", kind="number"),
@@ -1801,6 +1806,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
             from .tool_profiles import settings_problem as _toolset_problem
             err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
+        if err is None and (cat, key) == ("llm", "channel_overrides"):
+            from .session_runtime import configuration_problem as _channel_choice_problem
+            err = _channel_choice_problem(value)
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:

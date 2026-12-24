@@ -81,6 +81,7 @@ from . import own_messages  # H064: which stored messages the owner sent
 from . import project_context  # H594: the project's convention files
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
+from . import session_runtime  # H076: the model, effort and voice chosen for a turn
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
 from .skills.loader import SkillLoader
@@ -3362,6 +3363,10 @@ class Orchestrator:
             default_store().forget(session_id)
         except Exception:
             logger.debug("personality overlay not forgotten for %s", session_id, exc_info=True)
+        try:  # H076 — nor a /model or /reasoning choice
+            session_runtime.default_store().forget(session_id)
+        except Exception:
+            logger.debug("model choice not forgotten for %s", session_id, exc_info=True)
 
     def live_session_ids(self) -> set[str]:
         """H262 — every session a chat is on right now: the session in use and each
@@ -3869,7 +3874,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope:
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope():
                 reply = await self._handle_input(text, channel, agent_override, session_id)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
@@ -4028,6 +4033,10 @@ class Orchestrator:
         project_reply = await self._second_brain_project_reply(text, channel, agent_override)
         if project_reply is not None:
             return project_reply
+
+        refused = await self._begin_runtime_choices(channel, agent_override)   # H076
+        if refused is not None:
+            return refused
 
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
@@ -4228,7 +4237,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope:
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope():
                 reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
@@ -4410,6 +4419,14 @@ class Orchestrator:
                 if inspect.isawaitable(emitted):
                     await emitted
             return project_reply
+
+        refused = await self._begin_runtime_choices(channel, agent_override)   # H076
+        if refused is not None:
+            if on_token:
+                emitted = on_token(refused)
+                if inspect.isawaitable(emitted):
+                    await emitted
+            return refused
 
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
@@ -5592,6 +5609,27 @@ class Orchestrator:
             logger.debug("persona prompt block skipped for %s", agent_id, exc_info=True)
             return ""
 
+    async def _begin_runtime_choices(self, channel: str, agent: str | None) -> str | None:
+        """H076 — bind the model, effort, voice and channel instructions chosen for this turn.
+
+        The refusal to give instead of a turn, when the chosen model cannot answer: nothing
+        of the message has gone to any model, and no other route takes it. It is kept in the
+        conversation like a command's reply, so it is not read back as the assistant's."""
+        from .llm.hybrid_router import RuntimeChoiceRefused
+
+        principal = current_principal()
+        try:
+            session_runtime.begin(self, channel=channel, chat=principal.chat,
+                                  session=self.session_id or "default",
+                                  owner=principal.admin is True,
+                                  private=principal.scope == "dm", agent=agent)
+        except RuntimeChoiceRefused as exc:
+            record_runtime_stop("generation_refused")
+            record_turn_completion("refused")
+            await self.memory.add_turn(self.session_id, "assistant", exc.public_reply, agent_id="commands")
+            return exc.public_reply
+        return None
+
     def _personality_overlay_block(self) -> str:
         """H592 — this conversation's ``/personality`` preset, or ``""``. Never fails a turn."""
         try:
@@ -5692,10 +5730,16 @@ class Orchestrator:
         from .context_refs import attached_block
 
         from .chat_cloud_history import remember_current_inputs
-        remember_current_inputs(agent_id, text, plugin_block, runtime_block)
+        overlay = self._personality_overlay_block()   # H592: after the SOUL, before project files
+        channel_block = session_runtime.instructions_block()   # H076: this turn's prompt only
+        remember_current_inputs(agent_id, text, plugin_block, runtime_block,
+                                "\n\n".join(b for b in (overlay, channel_block) if b))
         attachments = attached_block()   # H579: this turn's @file: section, never stored with the message
         if attachments:
             text = f"{text}\n\n{attachments}"
+        sent = session_runtime.sent_line()   # H076: "" unless memory.message_timestamps is on
+        if sent:
+            text = f"{text}\n\n[{sent}]"
         base = text
         if history:
             base = f"Context:\n{history}\n\nUser: {text}"
@@ -5704,9 +5748,7 @@ class Orchestrator:
         persona_block = self._persona_prompt_block(agent_id)
         if persona_block:
             parts.append(persona_block)
-        overlay = self._personality_overlay_block()   # H592: after the SOUL, before project files
-        if overlay:
-            parts.append(overlay)
+        parts.extend(block for block in (overlay, channel_block) if block)
 
         agent_context = await self.memory.get_agent_context(agent_id)
         if agent_context:
@@ -6792,6 +6834,9 @@ class Orchestrator:
         if selection is not None:
             selected_window()  # Fail explicitly if called before job preflight.
             return selection.lifetime.resolved[1]
+        chosen = session_runtime.chosen_model()   # H076
+        if chosen:
+            return chosen
         router = getattr(self, "llm_router", None)
         for attr in ("active_model", "current_model", "model"):
             value = getattr(router, attr, None)
@@ -7214,6 +7259,9 @@ class Orchestrator:
             if not stream:
                 return value
             entry = f"[user]: {text}"
+            stamped = session_runtime.without_current(value, text)
+            if stamped is not None:
+                return stamped
             if value == entry:
                 return ""
             return value[:-len(entry)-1] if value.endswith("\n" + entry) else value
@@ -7304,7 +7352,11 @@ class Orchestrator:
         cache contain prior context while the current request is appended once.
         """
         history_text = await self._history_for_prompt(last_n)
-        if current_user_text is not None:
+        stamped = (session_runtime.without_current(history_text, current_user_text)
+                   if current_user_text is not None else None)
+        if stamped is not None:
+            history_text = stamped
+        elif current_user_text is not None:
             sid = self.session_id if "_session_id_default" in self.__dict__ else None
             if sid in getattr(
                     getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):

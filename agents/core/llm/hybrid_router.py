@@ -213,6 +213,14 @@ class CloudBackendUnavailableError(LocalBackendUnavailableError):
         super().__init__("No eligible cloud backend is available for Athena (strict-cloud)")
 
 
+class RuntimeChoiceRefused(LocalBackendUnavailableError):
+    """H076: the model chosen for this turn cannot answer, and nothing replaces it."""
+
+    def __init__(self, reply: str):
+        super().__init__(reply)
+        self.public_reply = reply
+
+
 class HybridRouter(LLMRouter):
     def __init__(self, gemini_api_key: str = "", anthropic_api_key: str = ""):
         super().__init__()
@@ -781,14 +789,12 @@ class HybridRouter(LLMRouter):
 
     def preview_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Read-only route preview; no job pin resolution or provider dispatch."""
-        backend, model, route = self._select_backend_inner(agent_id, prompt)
-        compatible = getattr(self, "_compatible_backend", None)
-        if compatible is not None and route.startswith("cloud"):
-            backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        backend, model, route = self._chosen_or_policy(agent_id, prompt)
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
         if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
-                and route.startswith("cloud") and compatible is None):
+                and route.startswith("cloud")
+                and getattr(self, "_compatible_backend", None) is None):
             raise LocalBackendUnavailableError("explicit DeepInfra main route is unavailable")
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
@@ -797,10 +803,7 @@ class HybridRouter(LLMRouter):
     def select_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Select backend + model + route, then enforce the agent's approved-model
         allowlist (H23.2). Returns: (backend, model_name, route_name)."""
-        backend, model, route = self._select_backend_inner(agent_id, prompt)
-        compatible = getattr(self, "_compatible_backend", None)
-        if compatible is not None and route.startswith("cloud"):
-            backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        backend, model, route = self._chosen_or_policy(agent_id, prompt)
         from .job_selection import apply_selection
         backend, model, route = apply_selection(self, agent_id, backend, model, route)
         self._enforce_cloud_only_route(agent_id, backend, route)
@@ -816,6 +819,27 @@ class HybridRouter(LLMRouter):
 
         if private_context_active() and not strict_loopback_backend(agent_id, backend, route):
             raise LocalBackendUnavailableError("Private memory requires a loopback local model")
+        return backend, model, route
+
+    def _chosen_or_policy(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
+        """The route the owner chose for this turn (H076), else the agent's policy route.
+
+        A choice that cannot answer raises; the policy route never stands in for it. Every
+        check the callers make after this one applies to a chosen route as to any other."""
+        from agents.core import session_runtime
+
+        chosen = session_runtime.route_for(self, agent_id)
+        if chosen is None:
+            backend, model, route = self._select_backend_inner(agent_id, prompt)
+            compatible = getattr(self, "_compatible_backend", None)
+            if compatible is not None and route.startswith("cloud"):
+                backend, model, route = compatible, self._compatible_model, "cloud-compatible"
+        else:
+            backend, model, route = chosen
+            if self._models_strict() and not self.is_model_approved(agent_id, model):
+                session_runtime.refuse(session_runtime.current(),
+                                       f"{agent_id} is not approved to use that model")
+        session_runtime.check_hold(route)
         return backend, model, route
 
     def _enforce_cloud_only_route(self, agent_id, backend, route):

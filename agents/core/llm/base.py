@@ -227,6 +227,7 @@ ENDPOINT_FAILURE_PREFIX = "[Endpoint error: "
 #: happens to be a JSON array or a "[1]" list: that caller asks here.
 BACKEND_FAILURE_PREFIXES = (
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
+    "⚠️ Nothing was sent:",      # H076: the model chosen for the turn cannot answer
     "⚠️ No local language model is available.",
     "⚠️ I can't reach the local ",
     "⚠️ The local ",
@@ -706,6 +707,18 @@ class LLMBackend(ABC):
         return full
 
 
+_INLINE_THINKING = re.compile(r"<think(?:ing)?>(.*?)(?:</think(?:ing)?>|\Z)", re.DOTALL | re.IGNORECASE)
+
+
+def _note_thinking(reasoning: Any, content: Any = "") -> None:
+    """H076: hand the model's reasoning to a turn whose owner asked to see it. It still
+    never joins the reply, and any other turn drops it here."""
+    from ..session_runtime import note_thinking
+
+    inline = _INLINE_THINKING.findall(content) if isinstance(content, str) and "<think" in content.lower() else []
+    note_thinking(reasoning if isinstance(reasoning, str) and reasoning.strip() else "\n".join(inline))
+
+
 # ── LM Studio ─────────────────────────────────────────────────────────────────
 
 def _finalize_lmstudio_message(
@@ -839,6 +852,8 @@ class LMStudioBackend(LLMBackend):
             msg = choice.get("message", {})
             finish = choice.get("finish_reason")
             answer = _finalize_lmstudio_message(msg, finish, model)
+            if answer != strip_thinking(msg.get("reasoning_content") or ""):   # not already the answer
+                _note_thinking(msg.get("reasoning_content"), msg.get("content"))
             report_text_usage(lmstudio_usage(data))
             return answer
         except ReasoningEffortRefused:
@@ -874,6 +889,8 @@ class LMStudioBackend(LLMBackend):
             message = choice.get("message", {})
             finish = choice.get("finish_reason")
             tool_calls = parse_openai_tool_calls(message.get("tool_calls", []) or [])
+            _note_thinking(message.get("reasoning_content") if tool_calls or message.get("content") else "",
+                           message.get("content"))
             content = (
                 self._drop_truncated_loop(
                     strip_thinking(message.get("content", "") or ""), finish, model
@@ -927,6 +944,7 @@ class LMStudioBackend(LLMBackend):
             emitted = ""          # filtered text actually streamed to the user
             response_started = False
             reasoning_full = ""   # accumulated reasoning_content (never emitted live)
+            content_full = ""     # unfiltered content, for the thinking inside it (H076)
             finish = None
             usage = None
             completed = False
@@ -997,6 +1015,7 @@ class LMStudioBackend(LLMBackend):
                                     content = delta.get("content", "")
                                     reasoning = delta.get("reasoning_content", "")
                                     if content:
+                                        content_full += content
                                         safe = sf.feed(content)
                                         if safe:
                                             emitted += safe
@@ -1067,6 +1086,7 @@ class LMStudioBackend(LLMBackend):
         # truncated <think> / reasoning_content trace would overwrite the clean
         # bubble and poison conversation memory.
         answer = self._finalize_stream(emitted, reasoning_full, finish, model)
+        _note_thinking(reasoning_full if emitted.strip() or finish == "length" else "", content_full)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
             await _emit(on_token, rg.release(answer))
         if (temperature_retried and completed and not usage_failed and not refused
@@ -1257,6 +1277,7 @@ class OllamaBackend(LLMBackend):
             resp.raise_for_status()
             data = resp.json()
             raw_answer = strip_thinking(data.get("response", "") or "")
+            _note_thinking(data.get("thinking"), data.get("response"))
             # H393: a truncated repetition loop degrades to no answer (like the
             # stream finalizer), not to the "context exhausted" reply below.
             answer = self._drop_truncated_loop(raw_answer, data.get("done_reason"), model)
@@ -1325,6 +1346,7 @@ class OllamaBackend(LLMBackend):
             )
             finish = data.get("done_reason")
             raw_content = strip_thinking(message.get("content", "") or "")
+            _note_thinking(message.get("thinking"), message.get("content"))
             content = self._drop_truncated_loop(raw_content, finish, model)   # H393
             if not raw_content and not tool_calls and finish == "length":
                 logger.warning(
@@ -1368,6 +1390,7 @@ class OllamaBackend(LLMBackend):
         self._apply_no_think(payload, model)
         emitted = ""
         reasoning_full = ""
+        thinking_full = content_full = ""   # for a turn whose owner asked to see it (H076)
         finish = None
         usage = None
         usage_failed = False
@@ -1397,9 +1420,11 @@ class OllamaBackend(LLMBackend):
                             native_thinking = data.get("thinking")
                             if isinstance(native_thinking, str) and native_thinking.strip():
                                 saw_native_thinking = True
+                                thinking_full += native_thinking
                             elif not saw_native_thinking:
                                 reasoning_full += data.get("reasoning_content") or ""
                             if content:
+                                content_full += content
                                 safe = sf.feed(content)
                                 if safe:
                                     emitted += safe
@@ -1427,6 +1452,7 @@ class OllamaBackend(LLMBackend):
 
         # Ollama's native thinking is private. Some compatible proxies put
         # their completed answer in reasoning_content, which has a separate contract.
+        _note_thinking(thinking_full, content_full)
         exhausted = finish == "length" and not emitted.strip() and (saw_native_thinking or bool(reasoning_full.strip()))
         no_visible = finish == "stop" and not emitted.strip() and saw_native_thinking and not usage_failed
         proxy_fallback = (not saw_native_thinking and finish == "stop" and not usage_failed
