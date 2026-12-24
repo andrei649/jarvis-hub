@@ -665,10 +665,9 @@ def _build_jobs(contents: Contents, report: _Report) -> None:
                     report.skip(label, "runs a file, a folder or an attachment of another computer",
                                 ("job", place))
                     continue
-                job = store.create(name=str(_text(row, "name", required=True)),
-                                   schedule_text=str(_text(row, "schedule", required=True)),
-                                   action=action, options=options)
-                store.pause(job.id, PAUSED)
+                store.create(name=str(_text(row, "name", required=True)),
+                             schedule_text=str(_text(row, "schedule", required=True)),
+                             action=action, options=options, paused_reason=PAUSED)
             except ValueError as exc:
                 if str(exc).endswith(PASSED):          # a good job when the file was made
                     report.skip(label, f"runs once, and {exc}", ("job", place))

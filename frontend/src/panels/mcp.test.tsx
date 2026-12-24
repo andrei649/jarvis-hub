@@ -95,6 +95,17 @@ describe('MCP panel', () => {
     expect(await line('up')).not.toMatch(/use starts it|next try/);
   });
 
+  it('marks a server that came with an import, and says how it is turned on (SW-02)', async () => {
+    const row = (name, more) => ({ name, transport: 'stdio', command: name, connected: false, tools: [], ...more });
+    hub((url, method) => url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [
+      row('notes', { imported: 'hermes' }), row('own', { imported: '' }),
+    ] } } : base(url, method));
+    render(<McpPanel />);
+    const line = async (name) => (await screen.findByText(name, { selector: 'b' })).closest('li').textContent;
+    expect(await line('notes')).toMatch(/imported from hermes.*not connected.*stays off, also after a restart, until you connect it/s);
+    expect(await line('own')).not.toContain('import');
+  });
+
   it('shows the server policy and unknown price, then drops removed tools on reload', async () => {
     const server = { name: 'demo', connected: true, trust: 'read-only', conversation_only: true, tools: [
       { name: 'lookup', read_only: true, description: 'Read one row' },

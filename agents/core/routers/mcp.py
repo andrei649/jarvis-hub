@@ -131,6 +131,8 @@ async def admin_mcp_list():
             # tier honours).
             "trust": _trust_of(srv),
             "conversation_only": bool(getattr(srv, "session_scope", None)),
+            # SW-02 — the assistant it was imported from, until the owner connects it.
+            "imported": imported if isinstance(imported := getattr(srv, "imported", ""), str) else "",
             "tools_allow": _patterns_of(srv, "tools_allow"),
             "tools_deny": _patterns_of(srv, "tools_deny"),
             # H548 — the exact tools the owner chose from the server's list; None: a server
@@ -557,6 +559,7 @@ def _checked_server(req, held=None):
         origin=dict(held.origin) if held is not None else None,
         accepted_definitions=dict(held.accepted_definitions) if held is not None else None,
         tools_selected=held.tools_selected if held is not None else None,
+        imported=getattr(held, "imported", "") if held is not None else "",
     )
     refused = srv.config_findings()
     if refused:
@@ -665,6 +668,7 @@ async def admin_mcp_connect(name: str):
     if name not in orch.mcp.servers:
         return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
     srv = orch.mcp.servers[name]
+    was_imported = bool(getattr(srv, "imported", ""))
     try:
         # connect() returns False for a failed handshake (and for any non-stdio
         # transport). Reporting a hardcoded connected:true made every dead server
@@ -674,6 +678,8 @@ async def admin_mcp_connect(name: str):
             connected = bool(await orch.mcp.connect_server(name))
         else:
             connected = bool(await srv.connect())
+        if was_imported and not srv.imported:
+            _save_config()                  # SW-02: from now on it is like any other server
         body = {
             "ok": connected,
             "server": name,

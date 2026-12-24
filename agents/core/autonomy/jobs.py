@@ -1058,7 +1058,10 @@ class JobStore:
         payload_hash: str | None = None,
         proposal: dict | None = None,
         suggestion: dict | None = None,
+        paused_reason: str | None = None,
     ) -> Job:
+        """*paused_reason* creates the job paused, in the same write: a job brought from
+        elsewhere is never runnable, not even when this process ends right after it."""
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
         if not name:
@@ -1098,15 +1101,17 @@ class JobStore:
                 now = utc_now()
                 conn.execute(
                     """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
-                           created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
+                           created_at, updated_at, options, paused_reason) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
                     (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
-                     blueprint, now, now, json.dumps(options)),
+                     blueprint, now, now, json.dumps(options), paused_reason[:MAX_TEXT] if paused_reason else None),
                 )
                 self.suggestions.settle_locked(job_id, blueprint=blueprint,
                                                key=suggestion["key"] if suggestion is not None else None)
                 if key_hash:
-                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, 'pending', NULL)",
-                                 (self.profile, key_hash, payload_hash, job_id))
+                    # A paused job has no first run to wait for: its creation is complete here.
+                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, ?, NULL)",
+                                 (self.profile, key_hash, payload_hash, job_id,
+                                  "complete" if paused_reason else "pending"))
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -1133,6 +1138,15 @@ class JobStore:
             row = self._conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
                                      (self.profile, key_hash)).fetchone()
         return dict(row) if row else None
+
+    def forget_create(self, create_key: str, job_id: str) -> bool:
+        """Free *create_key* for another creation once the job it made is deleted."""
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "DELETE FROM job_create_keys WHERE profile=? AND key_hash=? AND job_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=job_create_keys.job_id)",
+                (self.profile, key_hash, job_id)).rowcount > 0
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:

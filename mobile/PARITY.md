@@ -987,3 +987,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 **2026-12-24 (H403):** every desktop page says when a background review finished, what it did and in which conversation, until the owner dismisses it (`GET /api/learning/review-notices`, `POST /api/learning/review-notices/{id}/read`). mobile: frozen, 2026-11-25.
 2026-12-24 changed checkouts of a chat (D05): the desktop Sessions preview lists the Git checkouts and branches a conversation and its sub-agents changed, with what is there now, and opens Code Review on that folder (`GET /sessions/{session_id}/checkouts`). mobile: frozen, 2026-11-25
+**2026-12-24 (SW-02, switched off):** the MCP panel marks a server that `nerva import` brought from Hermes and says how to turn it on (`imported` in `GET /api/admin/mcp`); an imported schedule is a paused job in the Jobs panel. mobile: frozen, 2026-11-25.

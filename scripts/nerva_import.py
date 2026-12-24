@@ -33,6 +33,11 @@ What each foreign artefact becomes (and what it never becomes):
   original name, never printed (reports carry a masked form only). Copied only when
   ``--only`` names ``tokens``; otherwise the report says how many were left behind.
 
+* **mcp** (``mcp_servers``) and **schedules** (``cron/jobs.json``), Hermes only → a server
+  the hub never connects by itself and a paused job that delivers nowhere, without values,
+  headers or consents (``scripts/import_inactive.py``). Brought over only when ``--only`` names
+  them, and only while the profile's hub is stopped; otherwise the report counts them.
+
 Default is a dry run that writes nothing; ``--apply`` is the owner's explicit
 opt-in. No network, no subprocesses, no symlink following.
 """
@@ -83,12 +88,16 @@ from agents.core.skills.importer import (  # noqa: E402
     install_root,
     rescan_imported,
 )
+from scripts import import_inactive  # noqa: E402
 
 SKILL_INSTALL_KIND = "skill.install"
 IMPORT_ORIGIN = "external"
-SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens")
+SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens", *import_inactive.SECTIONS)
 #: What an import copies when the person names nothing: never the tokens.
 DEFAULT_SECTIONS: tuple[str, ...] = ("skills", "persona", "memory")
+
+ONLY_HELP = (f"comma list: {','.join(SECTIONS)} (default {','.join(DEFAULT_SECTIONS)}: tokens, MCP servers and "
+             "schedules are brought over only when named)")
 
 _MAX_FACTS_PER_FILE = 200
 #: A longer line could never be saved whole (``core_block.MEMORY_CHAR_BUDGET``): it is left out and counted.
@@ -636,11 +645,12 @@ class ImportRunner:
         kg_writer: Callable[[MemoryFact], Any] | None = None,
         pending_store: PendingMemoryStore | None = None,
         preview_dir: Path | None = None,
-        sections: tuple[str, ...] = SECTIONS,
+        sections: tuple[str, ...] = (*DEFAULT_SECTIONS, "tokens"),
         overwrite_tokens: bool = False,
         update_skills: bool = False,
         skill_backup_dir: Path | None = None,
         approval_revoker: Callable[[Path], bool] | None = None,
+        data_root: Path | None = None,
     ) -> None:
         unknown = set(sections) - set(SECTIONS)
         if unknown:
@@ -657,6 +667,9 @@ class ImportRunner:
         self.update_skills = update_skills
         self.skill_backup_dir = skill_backup_dir
         self.approval_revoker = approval_revoker
+        #: The profile that ``mcp`` and ``schedules`` are written to (the caller holds it:
+        #: :func:`import_inactive.exclusive`).
+        self.data_root = data_root
         #: Memory files with lines the last read left out: ``{file, lines}`` (``lines`` None: all of it).
         self.memory_left_out: list[dict] = []
 
@@ -844,6 +857,13 @@ class ImportRunner:
             report["tokens_left_behind"] = {
                 "count": len(collect_tokens(self.source)), "include_with": with_tokens(self.sections),
             }
+        if import_inactive.wanted(self.sections):
+            if self.data_root is None:
+                raise ValueError("mcp and schedules need the profile's data root")
+            report["sections"].update(await asyncio.to_thread(
+                import_inactive.run, self.source, self.data_root, self.sections, apply=not dry_run))
+        else:
+            report["inactive_left_behind"] = import_inactive.count(self.source)
         return report
 
     async def plan(self) -> dict:
@@ -1114,8 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
     parser.add_argument("--only", default=",".join(DEFAULT_SECTIONS),
-                        help="comma list of sections: skills,persona,memory,tokens "
-                             "(default skills,persona,memory: tokens are copied only when named)")
+                        help=ONLY_HELP)
     parser.add_argument("--skills-dir", default=None)
     parser.add_argument("--overwrite-tokens", action="store_true")
     parser.add_argument(
@@ -1464,10 +1483,9 @@ def _skill_notes(rows, *, applied_update: bool) -> list[str]:
     return notes
 
 
-async def _main_async(args) -> int:
+async def _run_command(args, sections: tuple[str, ...]) -> int:
     from agents.core.paths import data_path
 
-    sections = tuple(s.strip() for s in args.only.split(",") if s.strip())
     home = Path(args.home) if args.home else None
     try:
         detected = detect_sources(home, None if args.source == "all" else args.source)
@@ -1549,12 +1567,14 @@ async def _main_async(args) -> int:
             update_skills=args.update,
             skill_backup_dir=data_path("imports", "skill_backups") if args.apply else None,
             approval_revoker=revoker,
+            data_root=data_path("settings.db").parent,
         )
         reports.append(await (runner.apply() if args.apply else runner.plan()))
 
+    code = 1 if import_inactive.failed(reports) else 0
     if args.json:
         print(json.dumps(reports, indent=2, ensure_ascii=False))
-        return 0
+        return code
     for report in reports:
         mode = "APPLIED" if args.apply else "DRY RUN"
         print(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
@@ -1564,13 +1584,26 @@ async def _main_async(args) -> int:
             report["sections"].get("skills"), applied_update=args.apply and args.update
         ):
             print(line)
-    for line in memory_lines(reports):
+    for line in (*memory_lines(reports), *import_inactive.report_lines(reports)):
         print(line)
-    if line := tokens_left_line(reports):
+    for line in filter(None, (tokens_left_line(reports), import_inactive.left_line(reports))):
         print(line)
     if not args.apply:
         print("  (nothing written — re-run with --apply; memory facts still queue for your approval)")
-    return 0
+    return code
+
+
+async def _main_async(args) -> int:
+    from agents.core.paths import data_path
+
+    sections = tuple(s.strip() for s in args.only.split(",") if s.strip())
+    try:
+        writes = sections if args.apply and not args.cleanup else ()
+        with import_inactive.exclusive(data_path("settings.db").parent, writes):
+            return await _run_command(args, sections)
+    except import_inactive.Refused as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:

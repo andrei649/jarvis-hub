@@ -19,8 +19,8 @@ Add `--json` for machine-readable counts. Keep private paths and reports local. 
 | Persona and memory | Presence and size of SOUL.md, memories/USER.md and memories/MEMORY.md. No facts are written. |
 | Skills | Directories containing SKILL.md, duplicate source names and matching destination skill directories. Review code and permissions separately. |
 | Conversations | Session count from a readable state.db copy in memory, including complete SQLite backups that retain WAL mode. A refused database counts as one input and gives a null session count. |
-| MCP | Definition counts under mcp_servers in config.yaml. Reconnect and approve tools independently. |
-| Schedules | Entries in cron/jobs.json. Leave them inactive until a single scheduler owns each real task. |
+| MCP | Definition counts under mcp_servers in config.yaml. [Bring them over switched off](#bring-mcp-servers-and-schedules-over-switched-off), then reconnect and approve tools independently. |
+| Schedules | Entries in cron/jobs.json. They can be brought over paused. Leave them paused until a single scheduler owns each real task. |
 
 **Previewable** means the inventory recognized an input. It says nothing about whether an importer can reproduce it. Conflicts overlap that count. Only skill directory names are compared with the destination. Skipped and unsupported inputs include reason counts. A truncated category needs further inspection. An empty result can mean the wrong directory.
 
@@ -46,6 +46,22 @@ For OpenClaw use `--from openclaw`; `--home` is then the folder that contains `.
 Tokens stay where they are unless you name them. `plan` and `apply` say how many they found in the token files (`.env` for Hermes) and left behind. To include them, run the same command with `--only skills,persona,memory,tokens`. They are then saved in Nerva's encrypted store (`security/secrets.enc` in the profile's folder) and never printed. Earlier versions of `nerva import apply` saved them in a `secrets.enc` directly in that folder, which Nerva does not read: import those tokens again. `--overwrite-tokens` also needs `tokens` in `--only`. The count covers those files only: a key that you wrote into a memory note, a persona file or a skill is part of that text and is imported with it.
 
 `import cleanup` moves the old files, token files included, to an archive in the profile's folder. Import the tokens that you want in Nerva before you confirm it.
+
+## Bring MCP servers and schedules over, switched off
+
+These two come over only when you name them, only from Hermes, and only while the hub of the chosen profile is stopped. `plan` and `apply` without them say how many they left behind.
+
+```text
+python -m agents.cli.nerva -p NAME import plan --from hermes --home "FOLDER_WITH_HERMES" --only mcp,schedules
+python -m agents.cli.nerva -p NAME import apply --from hermes --home "FOLDER_WITH_HERMES" --only mcp,schedules
+```
+
+- **A server** is saved and not connected. The hub also passes it over at start when `JARVIS_MCP_AUTOCONNECT` connects your other servers. Its variables arrive as names without values, its headers not at all. It may use read-only tools, and none is offered until you choose it. In the MCP panel, edit the server to type the keys it needs, then use **choose tools…** or **connect**. `nerva mcp list` shows it as `imported, waits for you`.
+- **A schedule** is a paused job that delivers nowhere (`deliver: []`). The reason it is paused, in the Jobs panel, names the place it delivered to in Hermes and what did not come along. Choose where it delivers here, read it, then resume it. Resuming clears that text, so choose first.
+
+The report has a line for each one and lists by name what Nerva has no place for, never with its value. A server is left in Hermes, with the reason, when its command, address or tool filter looks like it holds a key, names a variable such as `${HOME}`, or has a shape Nerva refuses to start. So is a job that runs a script, watches a page or works in a folder of the other installation, one that is over, and one whose schedule Nerva cannot keep. Weekday names, ranges and steps in a cron expression are rewritten to the same days. A job "every 24 hours" becomes one at its time of day. An interval runs on the clock here, so `every 2 hours` means at even hours.
+
+Run it again whenever you like: what is already in Nerva stays as it is, also after you edited it, and a job you deleted comes back paused. A server of yours with the same name is never replaced. If the import is cut short, run it again.
 
 ## Transfer selected conversations
 

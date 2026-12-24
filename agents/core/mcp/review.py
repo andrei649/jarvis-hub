@@ -457,7 +457,8 @@ class ReviewDesk:
             raise ReviewError("server_changed", "this server was removed or replaced meanwhile; nothing was saved")
         # Like an edit, another choice ends the approval cards and consents given before it (H150).
         srv.grant_id = new_grant_id()
-        fields = ("tools_selected", "tools_allow", "tools_deny", "trust", "grant_id")
+        srv.imported = ""                  # looked at and chosen from here: no longer only imported
+        fields = ("tools_selected", "tools_allow", "tools_deny", "trust", "grant_id", "imported")
         before = {key: getattr(live, key) for key in fields}
         for key in fields:
             setattr(live, key, getattr(srv, key))

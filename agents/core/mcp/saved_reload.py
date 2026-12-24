@@ -31,6 +31,8 @@ _FIELDS = frozenset({
     "protocol", "lazy_connect",
     # H150 - which grant of the owner's the server runs under (an id, never an authority)
     "grant_id",
+    # SW-02 - the assistant it was imported from, until the owner connects it
+    "imported",
 })
 
 

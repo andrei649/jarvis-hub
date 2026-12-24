@@ -319,7 +319,8 @@ def _show_list(ns, ctx, reply) -> int:
                  and ((row.get("tool_list") or {}).get("expires_in_s") or 0) > 0)
         state = ("connected" if row.get("connected") or health.get("connected")
                  else "starts at its next use" if waits
-                 else f"failed: {_clean(failure.get('class'), 20)}" if failure else "not connected")
+                 else f"failed: {_clean(failure.get('class'), 20)}" if failure
+                 else "imported, waits for you" if row.get("imported") else "not connected")
         ctx.say(f"{_clean(row.get('name'), 40):<20} {state:<24} {_clean(row.get('trust'), 10):<10} "
                 f"{_clean(row.get('url') or row.get('command'), 90)}")
         if failure:

@@ -507,6 +507,7 @@ export function McpPanel() {
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <b>{s.name}</b><Tag>{s.transport}</Tag>{s.auth && s.auth !== 'none' && <Tag>{s.auth}</Tag>}
               {s.origin?.catalog && <Tag>catalog</Tag>}
+              {s.imported && <Tag>{`imported from ${s.imported}`}</Tag>}
               <Tag c={s.connected || s.health?.connected ? 'var(--green)' : 'var(--ink-2)'}>{s.connected || s.health?.connected ? 'connected' : 'not connected'}</Tag>
               {s.protocol?.version && <Tag>{`MCP ${s.protocol.version}`}</Tag>}
               <span style={{ ...mono, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{s.url || s.command}</span>
@@ -558,6 +559,7 @@ export function McpPanel() {
                     )}
                   </div>
                 )}
+                {s.imported && <p>This server came with an import. It stays off, also after a restart, until you connect it or choose its tools here. Its keys and headers did not come along: edit it and type the ones it needs.</p>}
                 {s.tools.length === 0 && <p>{!s.connected ? 'No tools listed. Check the connection and reload.'
                   : s.tools_hidden || s.tools_unusable ? 'Connected. No tool of this server can be used.'
                   : 'Connected. This server offers no tools.'}</p>}

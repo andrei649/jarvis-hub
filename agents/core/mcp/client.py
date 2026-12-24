@@ -806,6 +806,7 @@ class MCPServer:
         accepted_definitions: dict[str, str] | None = None,
         options: dict | None = None,
         grant_id: str | None = None,
+        imported: str | None = None,
     ):
         """
         ``transport`` is normalised (``"HTTP"`` → ``streamable-http``); an unknown
@@ -874,6 +875,9 @@ class MCPServer:
         #: every approval card (:meth:`card_class`), so a card approved before that change
         #: cannot run after it, even on a tool whose definition stayed the same.
         self.grant_id: str = grant_id if isinstance(grant_id, str) and _GRANT_RE.match(grant_id) else ""
+        #: SW-02 — the assistant this definition was imported from, until the owner connects the
+        #: server or chooses its tools here. Until then no start of the hub connects it.
+        self.imported: str = str(imported or "")[:32]
         #: G11 (H545) — the editor conversation this server was handed for, or None for a
         #: configured server. A scoped server's tools are offered to that conversation's
         #: turns only, and it is never written to the saved server list (:meth:`MCPManager.to_config`).
@@ -2646,6 +2650,7 @@ def _saved_row(srv: MCPServer) -> dict:
         "name": srv.name, "transport": srv.transport, "command": srv.command,
         "url": srv.url, "cwd": srv.cwd, "trust": srv.trust,
         **({"grant_id": srv.grant_id} if srv.grant_id else {}),
+        **({"imported": srv.imported} if srv.imported else {}),
         "tools_allow": srv.tools_allow, "tools_deny": srv.tools_deny,
         **({"tools_selected": list(srv.tools_selected)} if srv.tools_selected is not None else {}),
         "sampling": srv.sampling.to_config(), "elicitation": srv.elicitation.to_config(),
@@ -2889,6 +2894,7 @@ class MCPManager:
         starts at its first use. Returns their names; the others must be connected."""
         chosen = [srv for srv in self.servers.values()
                   if srv.lazy_connect and srv.session_scope is None and srv.health.state == STATE_IDLE
+                  and not srv.imported
                   and transport_allowed(srv.transport)]
 
         def read() -> dict[str, tuple[Listing, list[MCPTool], int, int]]:
@@ -3040,6 +3046,8 @@ class MCPManager:
         if not ok and joined and srv.wanted and srv.last_error == "closed_by_owner":
             # It joined a connect the owner's last disconnect had already undone.
             ok = await self._wake(srv, supervised=False)
+        if ok:
+            srv.imported = ""                            # the owner turned it on: it is one of theirs now
         return ok
 
     async def reload_wanted(self) -> dict:
@@ -3473,7 +3481,8 @@ class MCPManager:
         """Start the reconnect/keepalive supervisor. With *autoconnect*, every saved server is
         made available in the background first (boot never waits on an MCP server): one whose
         saved tool list still stands is offered at once and starts at its first use
-        (:meth:`register_saved`), the others are connected."""
+        (:meth:`register_saved`), the others are connected. An imported server the owner has
+        not connected yet is passed over (:attr:`MCPServer.imported`)."""
         for srv in self.servers.values():
             self._adopt(srv)
         if self._supervisor is not None and not self._supervisor.done():
@@ -3498,7 +3507,8 @@ class MCPManager:
                 asyncio.to_thread(process_guard.reap_orphans, stopping=note_orphans))
             if autoconnect:
                 await warm_cleaner()
-                rest = set(self.servers) - set(await self.register_saved())
+                offered = await self.register_saved()
+                rest = {name for name, srv in self.servers.items() if not srv.imported} - set(offered)
             try:
                 await self._reaping
             except Exception:
@@ -3707,6 +3717,8 @@ def _g9_fields(cfg: dict) -> dict:
         out["oauth"] = {k: v for k, v in oauth.items() if isinstance(k, str) and isinstance(v, (str, int))}
     if isinstance(cfg.get("grant_id"), str):
         out["grant_id"] = cfg["grant_id"]
+    if cfg.get("imported"):
+        out["imported"] = str(cfg["imported"])[:32]
     accepted = clean_accepted_definitions(cfg.get("accepted_definitions"))
     if accepted:
         out["accepted_definitions"] = accepted
