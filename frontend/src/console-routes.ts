@@ -138,6 +138,7 @@ export const CONSOLE_PANELS = [
   {"id": "provider-check", "label": "Provider Check", "group": "Admin", "component": "ProviderCheckPanel"},
   {"id": "provider-quota", "label": "Provider Quota", "group": "Admin", "component": "ProviderQuotaPanel"},
   {"id": "inspector", "label": "Inspector", "group": "Admin", "component": "InspectorPanel"},
+  {"id": "profiles", "label": "Profiles", "group": "Admin", "component": "ProfilesPanel"},
   {"id": "system-profile", "label": "System Profile", "group": "Admin", "component": "SystemProfilePanel"},
 ] as const;
 

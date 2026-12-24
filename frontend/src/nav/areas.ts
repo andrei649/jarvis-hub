@@ -375,6 +375,7 @@ const SPEC: readonly AreaSpec[] = [
       ] },
       { id: 'system', en: 'System', ro: 'Sistem', pages: [
         panel('settings', 'All settings', 'Toate setările'),
+        panel('profiles', 'Profiles', 'Profiluri', { ...MORE, aliases: ['Switch profile', 'Schimbă profilul', 'Personas'] }),
         panel('system-profile', 'System profile', 'Profilul sistemului'),
         panel('gateways', 'Gateways', 'Gateway-uri'),
         panel('restart-update', 'Restart and update', 'Repornire și actualizare'),

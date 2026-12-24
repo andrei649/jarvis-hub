@@ -25,11 +25,13 @@ const STRINGS = defineStrings({
   en: { applies: 'Applies to', reading: 'reading which profile this is…', unknown: 'could not read which profile this hub runs. Reload the page.',
     others: 'Not changed here', open: 'Open this page in profile {name}', stopped: 'not running',
     unlisted: 'The other profiles could not be listed.',
-    update: 'A restart is this profile\'s own. An update changes the program for every profile.' },
+    update: 'A restart is this profile\'s own. An update changes the program for every profile.',
+    chosen: 'On this page, changes go to the profile you choose below.' },
   ro: { applies: 'Se aplică la', reading: 'se citește ce profil este…', unknown: 'nu s-a putut citi ce profil rulează. Reîncarcă pagina.',
     others: 'Nu se schimbă aici', open: 'Deschide această pagină în profilul {name}', stopped: 'oprit',
     unlisted: 'Celelalte profiluri nu au putut fi listate.',
-    update: 'Repornirea este doar a acestui profil. O actualizare schimbă programul pentru toate profilurile.' },
+    update: 'Repornirea este doar a acestui profil. O actualizare schimbă programul pentru toate profilurile.',
+    chosen: 'Pe această pagină, modificările se fac în profilul ales mai jos.' },
 });
 
 /** `several`: null when the hub could not list them. `others` is for the owner only. */
@@ -112,10 +114,13 @@ export function SettingsScope({ lang, demo = false, route }: { lang: Lang; demo?
   if (known === 'unknown') return <p className="n-scope" role="status" data-scope="unknown"><strong>{s.applies}:</strong> {s.unknown}</p>;
   if (known.several === false) return null;
   const page = window.location.pathname;
+  // The Profiles screen changes the others too (panels/profiles.tsx): "not changed here" would be false.
+  const chooses = route.panel === 'profiles';
   return (
     <div className="n-scope" role="group" aria-label={`${s.applies}: ${known.profile}`} data-scope={known.profile}>
       <span>{s.applies}</span> <strong className="n-scope__chip n-scope__chip--current">{known.profile}</strong>
-      {known.others.length > 0 && <>
+      {chooses && <span className="n-scope__others">{s.chosen}</span>}
+      {!chooses && known.others.length > 0 && <>
         <span className="n-scope__others">{s.others}</span>
         {known.others.map((name) => known.origins[name]
           ? <a key={name} className="n-scope__chip" href={`${known.origins[name]}${page}`} target="_blank" rel="noopener noreferrer"

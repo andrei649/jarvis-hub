@@ -3044,6 +3044,7 @@ from agents.core.routers.market_watchlist import router as _market_watchlist_rou
 from agents.core.routers.creative import router as _creative_router  # noqa: E402
 from agents.core.routers.security_skills import router as _security_skills_router  # noqa: E402
 from agents.core.routers.coach import router as _coach_router  # noqa: E402
+from agents.core.routers.profile_scope import router as _profile_scope_router  # noqa: E402
 from agents.core.routers.system_profiles import router as _system_profiles_router  # noqa: E402
 from agents.core.routers.support import router as _support_router  # noqa: E402
 from agents.core.routers.codeintel import router as _codeintel_router  # noqa: E402
@@ -3106,6 +3107,7 @@ app.include_router(_creative_router)
 app.include_router(_security_skills_router)
 app.include_router(_coach_router)
 app.include_router(_system_profiles_router)
+app.include_router(_profile_scope_router)
 app.include_router(_support_router)
 app.include_router(_codeintel_router)
 app.include_router(_actions_router)

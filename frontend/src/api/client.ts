@@ -137,7 +137,9 @@ function needsOwnerSession(method: string): boolean {
  * It shares the HUD's header credentials, but never prompts, follows redirects,
  * or retries a mutation. Callers bound and validate the response body. */
 export function apiFetchOnce(path: string, opts: {
-  method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; admin?: boolean; signal?: AbortSignal; accept?: string;
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; admin?: boolean; signal?: AbortSignal; accept?: string;
+  /** Extra headers of this call; they never replace the hub's own credential headers. */
+  headers?: Record<string, string>;
 } = {}): Promise<Response> {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u0020\u007f]/.test(path)) {
     return Promise.reject(new Error('same-origin path required'));
@@ -145,7 +147,7 @@ export function apiFetchOnce(path: string, opts: {
   const stop = isStop(path, opts.body);
   const reading = stop ? null : profileReading(opts.method || 'GET');
   if (reading) return reading.then(() => apiFetchOnce(path, opts));
-  const headers = buildHeaders(opts.admin, opts.method || 'GET');
+  const headers = { ...opts.headers, ...buildHeaders(opts.admin, opts.method || 'GET') };
   if (stop) delete headers['X-Nerva-Profile'];
   headers.Accept = opts.accept || 'application/json';
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';

@@ -84,6 +84,7 @@ import { AgentsArenaPanel } from './panels/agents-arena';
 import { MissionCanvasPanel } from './panels/mission-canvas';
 import { ContextMeterPanel } from './panels/context-meter';
 import { SkillsImportPanel } from './panels/skills-import';
+import { ProfilesPanel } from './panels/profiles';
 import { TodayReceiptPanel } from './panels/today-receipt';
 import { JobsPanel } from './panels/jobs';
 import { ModelSetupPanel } from './panels/model-setup';
@@ -6442,6 +6443,7 @@ const PANEL_COMPONENTS = {
   MarketplaceAdminPanel,
   SkillManagerPanel,
   SkillsImportPanel,
+  ProfilesPanel,
   WritebackDigestPanel,
   A2AInboxPanel,
   MeshPeersPanel,

@@ -22,7 +22,7 @@ nerva profile delete lab
 
 ## See which profile an edit changes
 
-Once an installation has more than one profile, every page of the HUD has a line at the top, **Applies to** (**Se aplică la**), with the name of the profile that this hub runs. That includes Glance, the floating chat window and the first-run guide. The owner also sees the other profiles, listed as not changed here, and a running one links to the same page of its own hub. With one profile the line is hidden. While the name is being read the line says so, and anything you save waits for it. If it cannot be read, the line says that instead of disappearing. A page that is not signed in can save nothing and shows no line until it is.
+Once an installation has more than one profile, every page of the HUD has a line at the top, **Applies to** (**Se aplică la**), with the name of the profile that this hub runs. That includes Glance, the floating chat window and the first-run guide. The owner also sees the other profiles, listed as not changed here, and a running one links to the same page of its own hub. On the [Profiles screen](#manage-the-jobs-skills-and-sessions-of-every-profile-from-one-screen), which can change another profile, the line says so instead. With one profile the line is hidden. While the name is being read the line says so, and anything you save waits for it. If it cannot be read, the line says that instead of disappearing. A page that is not signed in can save nothing and shows no line until it is.
 
 Two stops look alike and differ in reach. The kill switch (**HALT**, the **Kill switch** page) belongs to the profile that the hub runs. The emergency stop (`nerva estop`) covers every profile of the installation. On **Restart and update**, a restart is this profile's own and an update changes the program for every profile; the line says so there.
 
@@ -109,7 +109,7 @@ One page holds at most 100 log entries, a message or a tool call each. For a lon
 
 Normal startup can resume scheduled work. For a recovery trial, add `--safe-mode` to the launch command to skip owner jobs and customizations. For a custom server launcher, set `JARVIS_PORT` to the actual listening port before startup so discovery advertises the right port. The CLI still needs the configured URL for an unnamed hub on a nonstandard port.
 
-The list shows names from the same installation. It checks the current profile first, then the default, with a limit of 32 entries and a three-second discovery budget. An unavailable entry can also mean a slow or incompatible hub. No chat, key, job or skill is read from another profile to populate the list.
+The list shows names from the same installation. It checks the current profile first, then the default, with a limit of 32 entries and a three-second discovery budget. An unavailable entry can also mean a slow or incompatible hub. No chat, key, job or skill is read from another profile to populate this list. Only the Profiles screen below reads them, for the profile you choose there.
 
 Use the links in the picker for separate browser storage. Each link has a local hostname derived from the installation identity and profile directory. The hub accepts only its own profile hostname on a direct local connection. A stale tab cannot operate a different compatible profile that takes over its port. The links carry no login, conversation ID, opener or referring page.
 
@@ -121,6 +121,26 @@ applies to config reads and writes as well as profile management, so a linked pa
 cannot redirect a named profile into another profile's stores. The unprofiled root
 keeps its existing path behavior. Another process could still replace a directory
 after the path check.
+
+## Manage the jobs, skills and sessions of every profile from one screen
+
+Choose **Manage jobs, skills and sessions of every profile** in the picker, or open **Settings → Profiles** (open the rest of the page list with its "more" link). Choose a profile. The line under the choice names the profile you are managing, and the three lists below belong to that profile. This tab stays signed in to its own profile.
+
+| List | What you can do there |
+|---|---|
+| Jobs | Pause, resume, run now, delete |
+| Skills | Switch on or off everywhere |
+| Sessions | Rename, archive, unarchive, and show older or archived ones |
+
+To create or edit a job, import a skill, or read, continue or delete a chat, open the profile in its own tab with the link on the screen.
+
+- **The other profile decides.** The hub this screen runs on passes on only the operations in the table. The other profile's hub applies its own sign-in, approvals and audit. Switching a skill on waits for your approval in that profile, and the screen links to it. The approval needs `JARVIS_ACTION_KERNEL=1` in that profile. Without it, a skill can be switched off but not on again.
+- **Each profile keeps its own owner key.** If a profile has one, the screen asks for it. The key goes to that profile only. It stays in the page until you leave it or choose **Forget the key**, and is not stored. This hub's key, cookies and session are not sent to another profile. A profile without an owner key accepts any program on this computer, here as elsewhere.
+- **A replaced hub does not get the key.** The hub is asked which profile it is first. The check and the request use one connection, and a lost connection is not opened again. This guards against a stopped, restarted or exchanged hub, not against a hostile program on this computer that imitates one.
+- **A stopped profile cannot be managed.** Its data is read by its own hub, so the screen shows the command that starts it.
+- If a profile stops answering during a change, the screen says that the change may have happened. Check the refreshed list before you try again.
+
+The screen works only for the owner, in a browser on the same computer as the hubs. Create, rename, export and delete profiles in the terminal, as described below.
 
 ## Rename, move and delete a profile
 

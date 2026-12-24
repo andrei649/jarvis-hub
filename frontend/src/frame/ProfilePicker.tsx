@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiFetchOnce } from '../api/client';
+import { navigatePage } from '../hud-routing';
 import { defineStrings, pick, type Lang } from './strings';
 
-type Profile = { name: string; origin: string | null };
-type Profiles = { active: string; profiles: Profile[]; truncated: boolean };
+export type Profile = { name: string; origin: string | null };
+export type Profiles = { active: string; profiles: Profile[]; truncated: boolean };
 
 export const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ORIGIN = /^http:\/\/nerva-[0-9a-f]{32}\.localhost:([1-9][0-9]{0,4})$/;
@@ -23,7 +24,7 @@ const STRINGS = defineStrings({
     truncated: 'Only some profiles were returned.', separate: 'Each link opens that profile in a separate tab. Sign in there separately if asked.',
     start: 'If this named profile is stopped, run this from the Nerva checkout:',
     port: 'Choose a free port. Normal startup can resume scheduled jobs. For recovery, add --safe-mode to skip owner jobs and customizations.',
-    addresses: 'Selectable addresses',
+    addresses: 'Selectable addresses', manage: 'Manage jobs, skills and sessions of every profile',
   },
   ro: { open: 'Profiluri', close: 'Închide profilurile', title: 'Profiluri locale', current: 'Curent',
     unavailable: 'Indisponibil', refresh: 'Actualizează profilurile', loading: 'Se încarcă profilurile…',
@@ -33,7 +34,7 @@ const STRINGS = defineStrings({
     truncated: 'Au fost returnate doar unele profiluri.', separate: 'Fiecare legătură deschide profilul într-o filă separată. Autentifică-te acolo separat dacă ți se cere.',
     start: 'Dacă acest profil este oprit, rulează din directorul Nerva:',
     port: 'Alege un port liber. Pornirea normală poate relua sarcinile programate. Pentru recuperare, adaugă --safe-mode ca să pornești fără sarcinile și personalizările tale.',
-    addresses: 'Adrese selectabile',
+    addresses: 'Adrese selectabile', manage: 'Gestionează sarcinile, abilitățile și sesiunile fiecărui profil',
   },
 });
 
@@ -43,7 +44,7 @@ export function profileOrigin(origin: unknown): origin is string {
   return !!match && Number(match[1]) <= 65535;
 }
 
-function validProfiles(value: unknown): value is Profiles {
+export function validProfiles(value: unknown): value is Profiles {
   if (!value || typeof value !== 'object') return false;
   const body = value as Partial<Profiles>;
   return typeof body.active === 'string' && PROFILE_NAME.test(body.active) && typeof body.truncated === 'boolean'
@@ -93,6 +94,7 @@ export function ProfilePicker({ lang, demo }: { lang: Lang; demo: boolean }) {
     {open && <section id="n-profile-picker-panel" className="n-profile-picker__panel" aria-label={s.title}>
       <div className="n-profile-picker__heading"><strong>{s.title}</strong>
         <button type="button" onClick={() => { close(); trigger.current?.focus(); }} aria-label={s.close}>×</button></div>
+      <button type="button" onClick={() => { close(); navigatePage('/v2/console/profiles'); }}>{s.manage}</button>
       {demo ? <p>{s.demo}</p> : <>
         <button type="button" onClick={() => void refresh()} disabled={state === 'loading'}>{s.refresh}</button>
         {state === 'loading' && <p role="status">{s.loading}</p>}

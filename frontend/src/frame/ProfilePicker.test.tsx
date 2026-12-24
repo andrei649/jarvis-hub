@@ -66,6 +66,15 @@ describe('ProfilePicker', () => {
     expect(screen.getByText('Profiles are unavailable in demo mode.')).toBeTruthy();
   });
 
+  it('leads to the screen that manages every profile', () => {
+    history.replaceState(null, '', '/v2/chat');
+    render(<ProfilePicker lang="en" demo />);
+    fireEvent.click(screen.getByRole('button', { name: 'Profiles' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage jobs, skills and sessions of every profile' }));
+    expect(location.pathname).toBe('/v2/console/profiles');
+    expect(screen.queryByRole('region', { name: 'Local profiles' })).toBeNull();
+  });
+
   it('closes on Escape or an outside pointer and returns focus after Escape', () => {
     render(<ProfilePicker lang="en" demo />);
     const trigger = screen.getByRole('button', { name: 'Profiles' });

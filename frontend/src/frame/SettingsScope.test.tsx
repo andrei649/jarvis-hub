@@ -134,6 +134,14 @@ describe('Applies to', () => {
     expect((await screen.findByRole('group', { name: 'Applies to: demo' })).textContent).toContain('An update changes the program for every profile');
   });
 
+  it('does not say that other profiles stay unchanged on the screen that changes them', async () => {
+    hub(DEMO);
+    open('/v2/console/profiles');
+    const shown = await screen.findByRole('group', { name: 'Applies to: demo' });
+    expect(shown.textContent).toContain('changes go to the profile you choose below');
+    expect(shown.textContent).not.toContain('Not changed here');
+  });
+
   it('hides the line from whoever is not the owner while there is one profile, and names it once there are more', async () => {
     const calls = hub({ profile: 'default', scope: 'default', others: false });
     const one = open('/v2/console/settings');
