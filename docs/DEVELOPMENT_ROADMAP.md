@@ -248,7 +248,8 @@ deleting entries from the punch list; prioritize by user value:
 7. ~~DRA-06 — the ScreenReflex HUD overlay half~~ **done** — `POST /api/screen/reflex` is the
    capture-to-answer core's first product caller and `ScreenReflexPanel` feeds it real bytes
    (file, paste, `getDisplayMedia`). Deliberately **not** shipped and said so in the panel: the
-   OS-level screen grab and the 0.64 global hotkey are host-gated.
+   OS-level screen grab and the 0.64 global hotkey are host-gated. Since 2026-12-24 a rebindable
+   shortcut inside the HUD (Ctrl+Shift+X) does the capture and shows the answer over any page.
 
 ### Phase 4 — Capability completion (weeks 6–12, overlaps Phase 3)
 

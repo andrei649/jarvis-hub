@@ -64,6 +64,7 @@ const SHARED_ACTIONS: ShortcutAction[] = [
   { id: 'composer.focus', category: 'Composer', label: 'Focus the message box', chord: '/', scope: 'global' },
   { id: 'session.palette', category: 'Session', label: 'Command palette', chord: 'mod+k', scope: 'global', inInputs: true },
   { id: 'session.shortcuts', category: 'Session', label: 'Keyboard shortcuts', chord: 'mod+/', scope: 'global', inInputs: true },
+  { id: 'session.screen', category: 'Session', label: 'Ask about the screen', chord: 'mod+shift+x', scope: 'global', inInputs: true },
 ];
 
 /** The registry (PHASE_B_PLAN.md §3.6): masthead order on 1–9, 0 the conversation;

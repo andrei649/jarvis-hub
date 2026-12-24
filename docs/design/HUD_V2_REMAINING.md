@@ -1631,6 +1631,9 @@ and retain response warnings. Both align with strict loopback inference on the
 Nerva server; the legacy describe remote checkbox is removed. Failed or empty
 inference does not render as a successful description. These interactive routes
 now have scoped dispatch checks; the standalone screen-locator has no verified production caller.
+One shortcut (Ctrl+Shift+X, rebindable) does the screen reflex from any page of the HUD and shows the
+answer over it. A hotkey that works while another program has the focus, a capture without the
+browser's picker and an answer over other programs need the desktop shell and are not built.
 
 Trust now includes a separate Telegram image-description role, with local-server
 requirements and independent configuration-bound acknowledgment/revocation. Unknown

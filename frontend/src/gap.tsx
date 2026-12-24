@@ -111,6 +111,8 @@ import { IDENT, LABEL, MONO } from './theme/type';
 import { decide as decideRequest, decideConsent as consentRequest, demoActive, preview as previewRequest, rejectGroup as rejectGroupRequest } from './api/decisions';
 import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKreaEnhanceProposal, isKreaResumeProposal, kreaEnhanceDetails } from './docket/special';
 import { DOCKET_FEED_PATH } from './docket/types';
+import { canCaptureScreen, captureScreen, imageBase64, policyNotices, visionRefusal } from './screen-ask';
+import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
 import { tierKey } from './frame/kit/marks';
@@ -3126,8 +3128,9 @@ export function SandboxPanel() {
 /* DRA-06 — 0.65 screen reflex, console half. The capture-to-answer core
    (agents/core/screen_reflex.py) had no product caller at all; POST
    /api/screen/reflex is its first one. Honest scope: the OS-level screen grab
-   and the 0.64 global hotkey that fires it are host-gated and NOT shipped here —
-   the panel says so instead of faking a hotkey. What the console can really
+   and the 0.64 global hotkey that fires it are host-gated and NOT shipped here;
+   the panel says so, and names the HUD's own shortcut (screen-ask.tsx, which
+   also holds the capture used below). What the console can really
    produce is bytes: a picked file, a pasted screenshot, or getDisplayMedia where
    the browser offers it. The route refuses a non-loopback VLM with a 503, so the
    screen never leaves the host; this panel shows that posture up front. */
@@ -3139,46 +3142,26 @@ export function ScreenReflexPanel() {
   const [mode, setMode] = useState('answer');
   const [out, setOut] = useState(null);
   const [note, setNote] = useState('');
-  // Feature-detect: absent in jsdom and on a non-secure-context LAN load.
-  const canCapture = typeof navigator !== 'undefined' && !!(navigator as any).mediaDevices?.getDisplayMedia;
+  const canCapture = canCaptureScreen();
   const configured = !!vlm.d && vlm.d.configured === true;
   const isLocal = configured && vlm.d.local === true;
-  const policyMessages = [...new Set([vlm.d?.data_policy_note, vlm.d?.warning, vlm.d?.retry_notice,
-    out?.data_policy_note, out?.warning, out?.retry_notice]
-    .filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim().slice(0, 500)))];
+  const policyMessages = policyNotices(vlm.d, out);
   const generated = out?.ok === true && out?.generated === true;
 
+  const load = (bytes, label) => { setImg(bytes); setImgName(label || 'screenshot'); setOut(null); setNote(''); };
   const readBlob = (blob, label) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      setImg(result.slice(result.indexOf(',') + 1));   // strip the data: prefix — bytes only
-      setImgName(label || 'screenshot');
-      setOut(null);
-      setNote('');
-    };
-    reader.readAsDataURL(blob);
+    imageBase64(blob).then((bytes) => load(bytes, label))
+      .catch((err) => setNote(`refused · ${err?.message || 'unreadable picture'}`));
   };
   const onPaste = (ev) => {
     const f = ev.clipboardData && ev.clipboardData.files && ev.clipboardData.files[0];
     if (f) readBlob(f, f.name || 'pasted screenshot');
   };
   const capture = async () => {
-    let stream = null;
     try {
-      stream = await (navigator as any).mediaDevices.getDisplayMedia({ video: true });
-      const video = document.createElement('video');
-      (video as any).srcObject = stream;
-      await video.play();
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-      await new Promise((done) => canvas.toBlob((b) => { if (b) readBlob(b, 'screen capture'); done(null); }, 'image/png'));
+      load(await captureScreen(), 'screen capture');
     } catch (err: any) {
       setNote(`refused · screen capture unavailable (${err?.message || 'denied'})`);
-    } finally {
-      try { ((stream as any)?.getTracks?.() || []).forEach((t) => t.stop()); } catch { /* already stopped */ }
     }
   };
   const observe = () => {
@@ -3201,12 +3184,12 @@ export function ScreenReflexPanel() {
   >
     {vlm.d && !configured && (
       <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>
-        no VLM configured · {vlm.d.reason || 'set JARVIS_VLM_BACKEND'} — the reflex will refuse rather than guess
+        {visionRefusal(vlm.d)}
       </div>
     )}
     {configured && !isLocal && (
       <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginBottom: 6 }}>
-        {vlm.d.base_url} is not loopback — the route refuses it (a local VLM on the Nerva server is required)
+        {visionRefusal(vlm.d)}
       </div>
     )}
     {policyMessages.map((message) => <div key={message} role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>{message}</div>)}
@@ -3251,7 +3234,8 @@ export function ScreenReflexPanel() {
     )}
     {note && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: note.startsWith('refused') ? 'var(--red)' : 'var(--amber)', marginTop: 6 }}>{note}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-      screen bytes are held in memory and sent to the local VLM on the Nerva server · the global hotkey + OS-level grab stay host-gated
+      screen bytes are held in memory and sent to the local VLM on the Nerva server · {displayChord(chordOf(loadOverrides(), 'session.screen'))} captures
+      and answers over any HUD page (change it under Keyboard shortcuts) · a global hotkey from other programs + the OS-level grab stay host-gated
     </div>
   </Card>;
 }

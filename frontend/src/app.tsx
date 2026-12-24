@@ -20,6 +20,7 @@ import { CinemaMesh } from './shell';
 import { approvalIds, mergeToolEvent } from './turn-tools';
 import { bindings as shortcutBindings, firesInInputs, matchAction, useShortcutOverrides } from './shortcuts';
 import { ShortcutsPanel } from './shortcuts-panel';
+import { ScreenAskBox, useScreenAsk } from './screen-ask';
 import { PointerOverlay } from './pointer';
 import { PetCompanionOverlay, type AgentPetState } from './panels/pets';
 import { historySourceLabel, type HistoryReference } from './chat-history-search';
@@ -704,13 +705,15 @@ function App({ floating = false }: {
   // Keyboard Shortcuts panel (mod+/); nothing here spells a key.
   const [shortcutOverrides, changeShortcuts] = useShortcutOverrides();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const screenAsk = useScreenAsk({ demo, lang: langOf(lang) });
+  const askScreen = screenAsk.ask;
   useEffect(() => {
     const list = shortcutBindings(shortcutOverrides);
     function onKey(e) {
       if (floating || shortcutsOpen) return;   // the panel owns the keyboard while it is open
       const action = matchAction(e, list, 'global');
       if (!action) return;
-      // A field owns its keys: only the sheet and the panel answer there, on a chord held
+      // A field owns its keys: only the inInputs actions answer there, on a chord held
       // with Ctrl/⌘ or Alt, so no letter typed into it (a password included) is eaten.
       // A <select> types to jump to an option (the composer's To), and an editable region takes
       // letters: both own their keys as a field does.
@@ -720,6 +723,8 @@ function App({ floating = false }: {
       if (action.id === 'session.palette') { e.preventDefault(); setSheetFilter(null); setPalette((p) => !p); return; }
       // Not over Cinema, which paints above the panel: it would open unseen.
       if (action.id === 'session.shortcuts' && !cinema) { e.preventDefault(); setPalette(false); setShortcutsOpen(true); return; }
+      // Over Cinema too: its answer paints above it. A held key asks once.
+      if (action.id === 'session.screen') { e.preventDefault(); if (!e.repeat) askScreen(); return; }
       if (cinema) return;   // Cinema owns the keyboard (Esc exits it)
       // The chat transcript is in the tab order (its `role="log"` region), so it is a place a
       // keyboard user reads FROM. Without this, typing a digit while reading jumps to another
@@ -740,7 +745,7 @@ function App({ floating = false }: {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cinema, shortcutOverrides, shortcutsOpen]);
+  }, [cinema, shortcutOverrides, shortcutsOpen, askScreen]);
 
   // The conversation's turns. (PHASE_B_PLAN.md §2.4 retired the cockpit's cognition trace, its
   // post-turn snapshot read and its live scoring subscription: they drew routing the chat stream
@@ -2010,6 +2015,7 @@ function App({ floating = false }: {
         accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}
       {cinema && <CinemaWithClock agents={agents} tasks={tasks} llm={llm} trust={trust} sources={sources} demo={demo} localPct={localPct} voice={voice} decisions={decisions} calendar={calendar} heartbeat={heartbeat} serverUp={serverUp} motion={motion} localPctSource={localPctSource} shortcutOverrides={shortcutOverrides} onExit={() => setCinema(false)} t={t} />}
+      <ScreenAskBox screen={screenAsk} lang={frameLang} onPanel={(path) => { setCinema(false); navigatePage(path); }} />
     </div>
     </AppearanceProvider>
   );
