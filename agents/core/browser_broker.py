@@ -25,7 +25,8 @@ Security invariants (Nerva > Hermes/OpenClaw):
      read when the browser picks the command up, so one replaced or deleted meanwhile is never
      handed over (`vault_secret_not_found`). A value that was handed over is masked in what a
      browser reports back (page content, addresses, errors), as text, HTML, JSON or a URL
-     writes it. An uploaded artifact (a screenshot, a DOM dump) is kept as it was sent.
+     writes it; another encoding (base64) is not recognised. An uploaded artifact (a
+     screenshot, a DOM dump) is kept as it was sent.
 """
 
 from __future__ import annotations
@@ -34,16 +35,15 @@ import hashlib
 import hmac
 import html
 import inspect
-import json
 import re
 import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import quote, quote_plus, urlparse
+from urllib.parse import unquote, urlparse
 
 from agents.core.browser_kernel import APPROVED_MUTATIONS, APPROVED_READS, normalize_step
 from agents.core.env_config import env_flag
@@ -62,6 +62,14 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _VAULT_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 _MASK = "[REDACTED]"
 _MAX_MASK_DEPTH = 64
+_MAX_ESCAPE_LAYERS = 8          # a URL in JSON in an attribute is three
+_JSON_LETTERS = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+_ESCAPED = re.compile(           # one character, as a URL, HTML or JSON writes it
+    r"%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}"
+    r"|&(?:#[0-9]{1,8}|#x[0-9a-f]{1,8}|[a-z][a-z0-9]{1,31});"
+    r"|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\u[0-9a-f]{4}|\\.?",
+    re.IGNORECASE | re.DOTALL,
+)
 _RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
 
 ALLOWED_ARTIFACT_MIMES = frozenset(
@@ -177,26 +185,72 @@ def _normalize_https_origin(raw_url: str, *, allow_private_urls: bool) -> str:
     return f"https://{formatted_host}:{port}"
 
 
-def _spellings(value: str) -> set[str]:
-    """*value* as text, HTML, JSON or a URL writes it."""
-    # Python's own rules, and those of a browser: encodeURIComponent, an attribute in outerHTML.
-    found = {quote(value), quote(value, safe=""), quote(value, safe="!'()*"), quote_plus(value)}
-    attribute = value.replace("&", "&amp;").replace('"', "&quot;")
-    for text in (value, attribute, html.escape(value), html.escape(value, quote=False)):
-        found |= {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
-    return found
+def _unescaped(found: re.Match[str]) -> str:
+    text = found[0]
+    if text[0] == "%":
+        return unquote(text, errors="replace")
+    if text[0] == "&":
+        return html.unescape(text)
+    if text[1:2] == "u" and len(text) > 2:
+        return bytes.fromhex(text.lower().replace("\\u", "")).decode("utf-16-be", "replace")
+    return _JSON_LETTERS.get(text[1:], text[1:])
 
 
-def _any_of(spellings: Iterable[str]) -> re.Pattern[str]:
-    return re.compile("|".join(re.escape(text) for text in sorted(spellings, key=len, reverse=True)))
+def _readings(text: str) -> Iterator[tuple[str, Sequence[int], Sequence[int]]]:
+    """*text* as it stands, then with one layer of escapes after another taken off (a URL, HTML,
+    JSON, in any order and mix), and where in *text* each character begins and ends."""
+    begins: Sequence[int] = range(len(text))
+    ends: Sequence[int] = range(1, len(text) + 1)
+    for _ in range(_MAX_ESCAPE_LAYERS):
+        yield text.replace("+", " "), begins, ends      # a form in a URL writes a space so
+        parts, new_begins, new_ends, at = [], [], [], 0
+        for found in _ESCAPED.finditer(text):
+            start, end = found.span()
+            plain = _unescaped(found)
+            if plain == found[0]:
+                continue
+            parts += [text[at:start], plain]
+            new_begins += [*begins[at:start], *[begins[start]] * len(plain)]
+            new_ends += [*ends[at:start], *[ends[end - 1]] * len(plain)]
+            at = end
+        if not parts:
+            return
+        text = "".join([*parts, text[at:]])
+        begins, ends = [*new_begins, *begins[at:]], [*new_ends, *ends[at:]]
 
 
-def _masked(reported: Any, filled: re.Pattern[str] | None, depth: int = 0) -> Any:
+def _needles(value: str) -> frozenset[str]:
+    """What to look for in every reading of a text: *value*, and *value* read the same way,
+    because it may itself contain what looks like an escape. A reading of one or two characters
+    is left out: it would mask half the page."""
+    plain = [reading for reading, _, _ in _readings(value)]
+    return frozenset({plain[0], *(text for text in plain if len(text) >= 3)})
+
+
+def _without(text: str, needles: frozenset[str]) -> str:
+    hits = set()
+    for reading, begins, ends in _readings(text):
+        for needle in needles:
+            at = reading.find(needle)
+            while at >= 0:
+                hits.add((begins[at], ends[at + len(needle) - 1]))
+                at = reading.find(needle, at + len(needle))
+    kept, done = [], 0
+    for begin, end in sorted(hits):
+        if begin >= done:
+            kept += [text[done:begin], _MASK]
+        done = max(done, end)
+    return "".join([*kept, text[done:]])
+
+
+def _masked(reported: Any, filled: frozenset[str], depth: int = 0) -> Any:
     """What a browser *reported*, without the vault values filled into its pages."""
-    if filled is None:
+    if not filled:
         return reported
     if isinstance(reported, str):
-        return filled.sub(_MASK, reported)
+        return _without(reported, filled)
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
+        return _MASK if str(reported) in filled else reported      # a value of digits
     if depth >= _MAX_MASK_DEPTH and isinstance(reported, (Mapping, list, tuple)):
         return _MASK        # too deep to read through: withheld, not passed on unread
     if isinstance(reported, Mapping):
@@ -206,7 +260,7 @@ def _masked(reported: Any, filled: re.Pattern[str] | None, depth: int = 0) -> An
     return reported
 
 
-def _page_address(url: str, filled: re.Pattern[str] | None) -> str:
+def _page_address(url: str, filled: frozenset[str]) -> str:
     """The address to remember for a page. Its origin stays as reported, because a vault fill
     is checked against it; a value in the rest (a form sent with GET) is masked before the cut."""
     origin = re.match(r"[^/?#]*//[^/?#]*", url)
@@ -347,8 +401,7 @@ class BrowserControlBroker:
         self._secret_resolver = secret_resolver
         # Every value a browser was handed since the hub started, in memory only, so that a page
         # that repeats one (in this session or a later one) is not stored or shown with it.
-        self._filled_spellings: set[str] = set()
-        self._filled: re.Pattern[str] | None = None
+        self._filled: frozenset[str] = frozenset()
 
     # ── housekeeping ─────────────────────────────────────────────────────────
 
@@ -836,7 +889,7 @@ class BrowserControlBroker:
         queued = transport is self._default_queue
 
         def _scrub(raw: Any) -> str:
-            return _masked(str(raw or ""), _any_of(_spellings(resolved_value)))[:500]
+            return _masked(str(raw or ""), _needles(resolved_value))[:500]
 
         cmd_id = f"bcmd_{uuid.uuid4().hex[:16]}"
         redacted_step = {
@@ -947,9 +1000,7 @@ class BrowserControlBroker:
         return {"ok": True, "session_id": session_id, "commands": commands}
 
     def _note_filled_locked(self, value: str) -> None:
-        if not _spellings(value) <= self._filled_spellings:
-            self._filled_spellings |= _spellings(value)
-            self._filled = _any_of(self._filled_spellings)
+        self._filled |= _needles(value)
 
     def _hand_over(self, sess: _ControllerSession, command: dict[str, Any]) -> dict[str, Any] | None:
         """*command* as the browser gets it. A vault fill gets the value stored now; when there

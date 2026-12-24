@@ -472,3 +472,40 @@ async def test_page_credential_vault_repeat_sign_in_needs_the_owner_and_no_trans
     vault.assert_never_shown(OLD)
     for turn in turns:
         assert not [spelling for spelling in _spellings(OLD) if spelling in turn["content"]]
+
+
+def test_a_reported_page_is_masked_however_it_writes_the_value(vault):
+    """The ways real pages and servers write one: each differs from what Python's encoders give."""
+    value = "Tr*b \"a\" & <1/2>'~\\ă"
+    entities = (value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace('"', "&#34;").replace("'", "&#39;"))
+    writings = {
+        "a form sent with GET": "Tr*b+%22a%22+%26+%3C1%2F2%3E%27%7E%5C%C4%83",
+        "an address typed raw": "Tr*b%20%22a%22%20&%20%3C1/2%3E%27~\\%C4%83",
+        "lower-case hex": quote(value, safe="").replace("%C4", "%c4").replace("%2F", "%2f").replace("%3C", "%3c"),
+        "an address in an address": quote(quote(value, safe=""), safe=""),
+        "JSON with \\/": json.dumps(value).replace("/", "\\/"),
+        "JSON safe for a script": json.dumps(value).replace("&", "\\u0026").replace("<", "\\u003C"),
+        "JSON in JSON": json.dumps(json.dumps(value)),
+        "numbered entities": entities,
+        "named entities": entities.replace("&#39;", "&apos;"),
+        "JSON in an attribute": html.escape(json.dumps({"pw": value})),
+    }
+    browser = _LoginBrowser(vault)
+    for stored in (value, "48151623"):
+        vault.store(stored)
+        assert vault.fill(browser).status_code == 200
+        browser.work()
+
+    def report(output):
+        command_id = vault.step(browser, "snapshot")
+        [command] = browser._post("poll", {})["commands"]
+        browser._post(f"commands/{command['command_id']}/result", {"ok": True, "output": output})
+        return vault.command(command_id)["output"]
+
+    shown = report({name: f"before {text} after" for name, text in writings.items()})
+    left = {name: text for name, text in shown.items() if "1/2" in text or "[REDACTED]" not in text}
+    assert not left
+    assert shown["numbered entities"] == "before [REDACTED] after"
+    # A value of digits, which a page's own script may report as a number.
+    assert report({"typed": 48151623, "tries": 4, "ok": True}) == {"typed": "[REDACTED]", "tries": 4, "ok": True}

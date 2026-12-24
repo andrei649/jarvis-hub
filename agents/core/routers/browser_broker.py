@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from typing import Any
 
@@ -375,7 +376,8 @@ async def broker_controller_result(
     token = _extract_ticket(request, "x-controller-token")
     try:
         return nocache_json(
-            broker.submit_result(
+            await asyncio.to_thread(        # reading a large page for filled values takes a while
+                broker.submit_result,
                 session_id,
                 command_id,
                 controller_token=token,
