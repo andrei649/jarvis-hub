@@ -562,6 +562,11 @@ class MCPHost:
         with window(deadline=time.monotonic() + timeout, current=current):
             return await queue.await_decision(card, timeout=timeout)
 
+    def for_test(self) -> MCPHost:
+        """The host of a server under test (H150): the credential boundary, so that a test hands
+        a program no key its start would refuse, and nothing the program could ask Nerva for."""
+        return _TestHost(kill_switch=self.kill_switch, credentials=self.credentials, gateway=self.gateway)
+
     # ── capability declaration ───────────────────────────────────────────
 
     def client_capabilities(self, sampling: SamplingConfig, elicitation: ElicitationConfig) -> dict:
@@ -884,3 +889,15 @@ def validate_content(schema: dict, content: Any) -> tuple[dict, str | None]:
     if missing:
         return {}, f"missing_field:{missing[0][:60]}"
     return clean, None
+
+
+class _TestHost(MCPHost):
+    """See :meth:`MCPHost.for_test`."""
+
+    def client_capabilities(self, sampling: SamplingConfig, elicitation: ElicitationConfig) -> dict:
+        return {}
+
+    async def handle(self, server: Any, method: str, params: Any) -> dict:
+        if method == "ping":
+            return {"result": {}}
+        return _error(ERR_METHOD_NOT_FOUND, f"method not supported by this client: {method[:80]}")

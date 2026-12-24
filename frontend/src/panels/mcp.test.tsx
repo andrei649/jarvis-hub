@@ -49,15 +49,20 @@ describe('MCP panel', () => {
   });
 
   it('says why a server that would hold a real key did not start, and never that it connected (H493)', async () => {
-    const server = { name: 'docs', transport: 'stdio', command: 'docs-server', connected: false,
+    // The words are the hub's (agents/core/mcp/manage.py): the panel, the CLI and the log show the same ones.
+    const failure = { class: 'configuration', reason: 'raw_credential_refused', message: 'It was not started: it would hold a real key.',
+      fix: 'Bind the key to its service in security.credential_bindings, or add the server to security.raw_key_servers, then connect again.' };
+    const server = { name: 'docs', transport: 'stdio', command: 'docs-server', connected: false, failure,
       health: { state: 'refused', last_error: 'raw_credential_refused' } };
     hub((url, method) => url.endsWith('/docs/connect')
-      ? { status: 200, body: { ok: false, connected: false, error: 'connect_failed', reason: 'raw_credential_refused' } }
+      ? { status: 200, body: { ok: false, connected: false, error: 'connect_failed', reason: 'raw_credential_refused', failure } }
       : url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [server] } } : base(url, method));
     render(<McpPanel />);
-    expect((await screen.findByText(/^not started/)).textContent).toMatch(/security\.credential_bindings.*security\.raw_key_servers/);
+    const row = within(await screen.findByRole('list', { name: 'your MCP servers' })).getByRole('listitem');
+    expect(row.textContent).toMatch(/settings problem.*would hold a real key.*security\.credential_bindings.*security\.raw_key_servers/);
     fireEvent.click(screen.getByText('connect'));
-    expect(await screen.findByText(/^not connected · it would hold a real key/)).toBeTruthy();
+    expect(await screen.findByText(/^not done · It was not started: it would hold a real key\..*security\.raw_key_servers/)).toBeTruthy();
+    expect(screen.queryByText('connected')).toBeNull();
   });
 
   it('shows the server policy and unknown price, then drops removed tools on reload', async () => {

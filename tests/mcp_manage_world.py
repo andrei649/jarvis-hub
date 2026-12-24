@@ -240,7 +240,7 @@ class _Forward:
             # Read as the real client reads an error reply.
             reason, _, _, code, message = _error_details(
                 urllib.error.HTTPError(path, r.status_code, "error", None, io.BytesIO(r.content)))
-            raise HubError(r.status_code, reason, message=message)
+            raise HubError(r.status_code, reason, code=code, message=message)
         return r.json()
 
     def get(self, path, **kw):

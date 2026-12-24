@@ -859,7 +859,7 @@ async def _probe(orch, srv, source) -> JSONResponse:
 
     srv.secret_source = source
     stop = _safe_call(lambda: orch.mcp._halted(srv.name))
-    result = await manage.probe(srv, stop=stop if isinstance(stop, str) else None)
+    result = await manage.probe(srv, stop=stop if isinstance(stop, str) else None, host=orch.mcp.host)
     if result is None:
         return JSONResponse({"error": "busy", "message": "two tests are running; try again in a moment"},
                             status_code=429)
@@ -991,7 +991,7 @@ async def admin_mcp_edit(name: str, body: MCPServerEdit):
                                  "message": "this server changed while the edit was applied; its stored secrets "
                                             "or sign-in may have changed already; read it again"},
                                 status_code=409)
-        saved = _save_config()
+        saved = bool(_save_config())
     finally:
         _CHANGING.discard(name)
     audited = _audit(orch, "mcp.edit", f"the owner edited the MCP server {name}",
@@ -1092,7 +1092,7 @@ async def admin_mcp_revoke(name: str, body: MCPRevoke):
     try:
         await srv.close()
         srv.new_grant()
-        saved = _save_config()
+        saved = bool(_save_config())
         out: dict = {"shares_withdrawn": await _withdraw_shares(orch, name)}
         if body.credentials:
             out.update(await _forget_credentials(name))

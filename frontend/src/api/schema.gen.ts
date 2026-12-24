@@ -12316,7 +12316,15 @@ export interface paths {
         delete: operations["admin_mcp_remove_api_admin_mcp__name__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Admin Mcp Edit
+         * @description Change a saved server. Every edit ends the runtime consents and the approval cards
+         *     given before it. When the program or the web origin changes, the released definitions,
+         *     the OAuth sign-in and the guests' shares end too, and the stored secrets are deleted
+         *     (unless ``keep_secrets``). On the same origin the sign-in ends when ``auth`` changes to
+         *     something else. A server that was wanted up is connected again.
+         */
+        patch: operations["admin_mcp_edit_api_admin_mcp__name__patch"];
         trace?: never;
     };
     "/api/admin/mcp/{name}/connect": {
@@ -12377,6 +12385,112 @@ export interface paths {
          *     declines; a card nobody answers is cancelled when it times out.
          */
         post: operations["admin_mcp_elicitation_answer_api_admin_mcp_elicitations__card_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Probe
+         * @description Test a server before adding it: connect, list its tools, close. Nothing is saved, no
+         *     tool is called, and typed secrets stay in memory. A local server's program does run.
+         */
+        post: operations["admin_mcp_probe_api_admin_mcp_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/{name}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Probe Saved
+         * @description Test a saved server beside its live connection, or an edit of it before it is saved.
+         *     An edit that points elsewhere is tested without the stored secrets and sign-in, and one
+         *     that changes how the server signs in without the old sign-in: as it would be saved.
+         */
+        post: operations["admin_mcp_probe_saved_api_admin_mcp__name__probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/{name}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Refresh
+         * @description Read a connected server's tool list again. Consent stays only for unchanged tools.
+         */
+        post: operations["admin_mcp_refresh_api_admin_mcp__name__refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/{name}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Mcp Log
+         * @description One server's failures: each with its class and what to do, the refused calls, and the
+         *     end of a local server's own error output. Secrets are masked; the log is in memory only.
+         */
+        get: operations["admin_mcp_log_api_admin_mcp__name__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/{name}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Revoke
+         * @description End everything this server was given, and keep its settings: it is disconnected, its
+         *     consents and released definitions are cleared, the guests' shares are withdrawn, and an
+         *     approval card given before this cannot run after it, a reconnect included.
+         */
+        post: operations["admin_mcp_revoke_api_admin_mcp__name__revoke_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -21168,8 +21282,8 @@ export interface components {
             /** Session Instance */
             session_instance?: string | null;
         };
-        /** MCPServerConfig */
-        MCPServerConfig: {
+        /** MCPProbe */
+        MCPProbe: {
             /** Name */
             name: string;
             /**
@@ -21196,6 +21310,12 @@ export interface components {
             elicitation?: boolean | null;
             /** Auth */
             auth?: string | null;
+            /** Key Header */
+            key_header?: string | null;
+            /** Secrets */
+            secrets?: {
+                [key: string]: string | null;
+            } | null;
             /** Oauth */
             oauth?: {
                 [key: string]: string;
@@ -21226,6 +21346,148 @@ export interface components {
             client_cert?: string | string[] | null;
             /** Client Key */
             client_key?: string | null;
+        };
+        /** MCPRevoke */
+        MCPRevoke: {
+            /**
+             * Credentials
+             * @default false
+             */
+            credentials: boolean;
+        };
+        /** MCPServerConfig */
+        MCPServerConfig: {
+            /** Name */
+            name: string;
+            /**
+             * Transport
+             * @default stdio
+             */
+            transport: string;
+            /** Command */
+            command?: string | null;
+            /** Url */
+            url?: string | null;
+            /**
+             * Trust
+             * @default read-only
+             */
+            trust: string;
+            /** Tools Allow */
+            tools_allow?: string[] | null;
+            /** Tools Deny */
+            tools_deny?: string[] | null;
+            /** Sampling */
+            sampling?: string | null;
+            /** Elicitation */
+            elicitation?: boolean | null;
+            /** Auth */
+            auth?: string | null;
+            /** Key Header */
+            key_header?: string | null;
+            /** Secrets */
+            secrets?: {
+                [key: string]: string | null;
+            } | null;
+            /** Oauth */
+            oauth?: {
+                [key: string]: string;
+            } | null;
+            /** Timeout */
+            timeout?: number | null;
+            /** Connect Timeout */
+            connect_timeout?: number | null;
+            /** Keepalive Interval */
+            keepalive_interval?: number | null;
+            /** Idle Timeout Seconds */
+            idle_timeout_seconds?: number | null;
+            /** Max Lifetime Seconds */
+            max_lifetime_seconds?: number | null;
+            /** Supports Parallel Tool Calls */
+            supports_parallel_tool_calls?: boolean | null;
+            /** Protocol */
+            protocol?: string | null;
+            /** Require Tool Consent */
+            require_tool_consent?: unknown | null;
+            /** Max Chat Spend Usd */
+            max_chat_spend_usd?: unknown | null;
+            /** Tool Costs */
+            tool_costs?: unknown | null;
+            /** Ssl Verify */
+            ssl_verify?: boolean | string | null;
+            /** Client Cert */
+            client_cert?: string | string[] | null;
+            /** Client Key */
+            client_key?: string | null;
+        };
+        /**
+         * MCPServerEdit
+         * @description An edit: only the fields sent change. ``name`` is the path's and cannot change.
+         */
+        MCPServerEdit: {
+            /** Name */
+            name?: string | null;
+            /** Transport */
+            transport?: string | null;
+            /** Command */
+            command?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Trust */
+            trust?: string | null;
+            /** Tools Allow */
+            tools_allow?: string[] | null;
+            /** Tools Deny */
+            tools_deny?: string[] | null;
+            /** Sampling */
+            sampling?: string | null;
+            /** Elicitation */
+            elicitation?: boolean | null;
+            /** Auth */
+            auth?: string | null;
+            /** Key Header */
+            key_header?: string | null;
+            /** Secrets */
+            secrets?: {
+                [key: string]: string | null;
+            } | null;
+            /** Oauth */
+            oauth?: {
+                [key: string]: string;
+            } | null;
+            /** Timeout */
+            timeout?: number | null;
+            /** Connect Timeout */
+            connect_timeout?: number | null;
+            /** Keepalive Interval */
+            keepalive_interval?: number | null;
+            /** Idle Timeout Seconds */
+            idle_timeout_seconds?: number | null;
+            /** Max Lifetime Seconds */
+            max_lifetime_seconds?: number | null;
+            /** Supports Parallel Tool Calls */
+            supports_parallel_tool_calls?: boolean | null;
+            /** Protocol */
+            protocol?: string | null;
+            /** Require Tool Consent */
+            require_tool_consent?: unknown | null;
+            /** Max Chat Spend Usd */
+            max_chat_spend_usd?: unknown | null;
+            /** Tool Costs */
+            tool_costs?: unknown | null;
+            /** Ssl Verify */
+            ssl_verify?: boolean | string | null;
+            /** Client Cert */
+            client_cert?: string | string[] | null;
+            /** Client Key */
+            client_key?: string | null;
+            /** Revision */
+            revision?: string | null;
+            /**
+             * Keep Secrets
+             * @default false
+             */
+            keep_secrets: boolean;
         };
         /** MapBody */
         MapBody: {
@@ -43465,6 +43727,41 @@ export interface operations {
             };
         };
     };
+    admin_mcp_edit_api_admin_mcp__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPServerEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     admin_mcp_connect_api_admin_mcp__name__connect_post: {
         parameters: {
             query?: never;
@@ -43539,6 +43836,171 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ElicitationAnswer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_probe_api_admin_mcp_probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPProbe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_probe_saved_api_admin_mcp__name__probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPServerEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_refresh_api_admin_mcp__name__refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_log_api_admin_mcp__name__log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_revoke_api_admin_mcp__name__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPRevoke"];
             };
         };
         responses: {

@@ -220,14 +220,16 @@ MAX_PROBES = 2
 _probing = 0
 
 
-async def probe(srv: Any, *, stop: str | None = None) -> dict | None:
+async def probe(srv: Any, *, stop: str | None = None, host: Any = None) -> dict | None:
     """Connect *srv*, list its tools, close it; None while :data:`MAX_PROBES` others run.
-    *srv* is not registered, so it has no host services: it can ask Nerva for nothing."""
+    *srv* is not registered. Of the hub's *host* it gets the credential boundary (H493) and
+    nothing it could ask Nerva for."""
     global _probing
     if _probing >= MAX_PROBES:
         return None
     _probing += 1
     started = time.monotonic()
+    srv.host = host.for_test() if host is not None else None
     # The whole list is shown; the owner's filter only marks what would be offered.
     allow, deny = srv.tools_allow, srv.tools_deny
     try:

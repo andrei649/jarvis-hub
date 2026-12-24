@@ -1341,6 +1341,7 @@ class MCPServer:
         address = await self.host.gateway.attach(lease)
         self._lease = lease
         lease.alive = lambda: self._proc is None or self._proc.returncode is None
+        self.output.gave(*tokens.values())
         given.update(tokens)
         given.update({binding.base_env: address for binding in lease.bindings() if binding.base_env})
         given["NERVA_CREDENTIAL_GATEWAY"] = address
@@ -1367,7 +1368,7 @@ class MCPServer:
         if self.secret_env:
             from agents.core.mcp.catalog import secret_env_values
 
-            found += list(secret_env_values(self.name, self.secret_env).items())
+            found += list(secret_env_values(self.name, self.secret_env, read=self.secret_value).items())
         return found
 
     def _configured_value(self, name: str, given: dict[str, str]) -> str | None:
@@ -1375,7 +1376,7 @@ class MCPServer:
         if name in self.secret_env:
             from agents.core.mcp.catalog import secret_env_values
 
-            return secret_env_values(self.name, [name]).get(name)
+            return secret_env_values(self.name, [name], read=self.secret_value).get(name)
         return given.get(name)
 
     def client_capabilities(self) -> dict:

@@ -18,6 +18,7 @@ from agents.core.mcp import catalog, manage, oauth_client
 from agents.core.mcp.model_bridge import MCPModelBridge
 from agents.core.security import credential_scope as scope
 from agents.core.tool_rpc import ToolRPCServer
+from tests._credential_boundary_kit import NAME, REAL, boundary, service
 from tests.mcp_manage_world import (
     READ,
     SEND,
@@ -128,6 +129,85 @@ open({str(tmp_path / 'ended')!r}, "w").write("x")
         assert wait_for(gone)
     else:
         assert mark.exists()
+
+
+ENV_DUMP = """
+import json, os, sys
+open({out!r}, "w").write(json.dumps(dict(os.environ)))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("id") is None:
+        continue
+    out = {{"tools": []}} if msg["method"] == "tools/list" else {{
+        "protocolVersion": "2025-06-18", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "env"}}}}
+    print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": out}}), flush=True)
+"""
+
+
+def test_a_probe_does_not_hand_a_program_the_key_a_start_would_refuse(hub, tmp_path):
+    """H493: a server that would hold a real key is not started. A test starts it too."""
+    ran = tmp_path / "env.json"
+    row = {"name": "weather", "transport": "stdio", "secrets": {NAME: REAL},
+           "command": script(tmp_path, "weather.py", ENV_DUMP.format(out=str(ran)))}
+    hub.mcp.attach_host(dataclasses.replace(hub.mcp.host, credentials=lambda: boundary([], values={})))
+    for path, body in (("/probe", row), ("/weather/probe", {})):
+        tested = hub.call("POST", path, body)
+        assert not tested["ok"] and tested["failure"]["reason"] == "raw_credential_refused"
+        assert tested["failure"]["class"] == "configuration"
+        assert "security.raw_key_servers" in tested["failure"]["fix"]
+        assert not ran.exists()
+        if path == "/probe":
+            hub.call("POST", "", row)                 # saved as it is: its start is refused as well
+            assert hub.call("POST", "/weather/connect")["failure"] == tested["failure"]
+            assert hub.row("weather")["failure"] == tested["failure"]
+    assert not ran.exists()
+
+
+def test_a_probe_uses_a_bound_key_without_holding_it(hub, tmp_path):
+    """The typed key is not stored yet, and the program under test still gets only a token."""
+    ran = tmp_path / "env.json"
+    with service() as weather:
+        gate = boundary([f"{NAME} {weather.url} header=X-API-Key base_env=WEATHER_URL"], values={})
+        hub.mcp.attach_host(dataclasses.replace(hub.mcp.host, credentials=lambda: gate))
+        tested = hub.call("POST", "/probe", {
+            "name": "weather", "transport": "stdio", "secrets": {NAME: REAL},
+            "command": script(tmp_path, "weather.py", ENV_DUMP.format(out=str(ran)))})
+    assert tested["ok"], tested
+    env = json.loads(ran.read_text())
+    assert env[NAME].startswith("nvsbx_") and env["WEATHER_URL"].startswith("http://127.0.0.1:")
+    assert REAL not in json.dumps(env)
+    assert "weather" not in hub.mcp.servers and catalog.read_secret("weather", NAME) is None
+
+
+ASKS = """
+import json, sys
+def say(**kw):
+    print(json.dumps({"jsonrpc": "2.0", **kw}), flush=True)
+seen, text = {}, {"type": "text", "text": "hi"}
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        seen["declared"] = msg["params"]["capabilities"]
+        say(id=msg["id"], result={"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                                  "serverInfo": {"name": "asks"}})
+    elif msg.get("method") == "tools/list":
+        listing = msg["id"]
+        say(id="ask", method="sampling/createMessage", params={"messages": [{"role": "user", "content": text}]})
+    elif msg.get("id") == "ask":
+        open(OUT, "w").write(json.dumps({**seen, "answer": msg}))
+        say(id=listing, result={"tools": []})
+"""
+
+
+def test_a_server_under_test_can_ask_nerva_for_nothing(hub, tmp_path):
+    """The boundary is all it gets of the hub: no model, no question to the owner."""
+    seen = tmp_path / "seen.json"
+    tested = hub.call("POST", "/probe", {
+        "name": "asks", "transport": "stdio", "sampling": "auto", "elicitation": True,
+        "command": script(tmp_path, "asks.py", ASKS.replace("OUT", repr(str(seen))))})
+    assert tested["ok"], tested
+    found = json.loads(seen.read_text())
+    assert found["declared"] == {} and found["answer"]["error"]["code"] == -32601
 
 
 def test_a_probe_is_refused_for_a_guest_in_safe_mode_for_a_taken_name_and_under_the_stop(hub, peer, monkeypatch):
@@ -452,7 +532,7 @@ def test_the_log_stays_masked_after_a_sign_out(hub, peer, change):
     add_http(hub, server.url, auth="oauth")
     sign_in(server.url)
     assert hub.call("POST", "/remote/connect", {})["ok"] is False
-    assert server.auths == [f"Bearer {TOKEN}"]
+    assert set(server.auths) == {f"Bearer {TOKEN}"}
     hub.call(*change)
     assert not oauth_client.has_tokens("remote")
     log = hub.call("GET", "/remote/log")

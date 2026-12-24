@@ -38,7 +38,8 @@ The HUD panel and `nerva mcp` use the same routes.
 **A test** connects, lists the tools and closes. Nothing is saved, no tool is called and a typed
 secret is not stored. A local server's program does start on the hub. At most two tests run at
 once. The emergency stop, the kill switch, safe mode and managed configuration refuse it, for a
-saved server too, changed or not.
+saved server too, changed or not. The rule for real keys (point 3 below) holds in a test as well:
+the program gets a token for a bound key, and is not started when it would hold a real one.
 
 **A failure has a class**, in the panel, the CLI and the reply (`failure.class`):
 
