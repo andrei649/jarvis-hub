@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPatch, apiPost } from '../api/client';
 import { Card, inpS, mono, note as noteS, refusalReason, taS } from '../panel-kit';
 import { useAppearanceContext } from '../theme/appearance-context';
@@ -124,20 +124,38 @@ const STRINGS = {
   },
 };
 
+/** D05 — the checkout (and the review saved for it) a link names: `#checkout=…&review=…`. */
+function linkedCheckout() {
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  return { checkout: hash.get('checkout') || '', review: hash.get('review') || '' };
+}
+
 export function CodeReviewPanel() {
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => {
+    const onHash = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  return <CodeReviewBody key={hash} />;
+}
+
+function CodeReviewBody() {
+  const [linked] = useState(linkedCheckout);
+  const linkOpen = useRef(Boolean(linked.review)); // the linked review is still to be opened
   const appearance = useAppearanceContext();
   const isRo =
     (appearance?.preferences?.lang ||
       (typeof document !== 'undefined' ? document.documentElement.lang : 'en')) === 'ro';
   const s = isRo ? STRINGS.ro : STRINGS.en;
 
-  const [repoPath, setRepoPath] = useState('');
+  const [repoPath, setRepoPath] = useState(linked.checkout);
   const [baseRef, setBaseRef] = useState('HEAD');
   const [staged, setStaged] = useState(false);
   const [sessionTitle, setSessionTitle] = useState('Local code review');
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [sessions, setSessions] = useState<ReviewSession[]>([]);
-  const [activeReviewId, setActiveReviewId] = useState('');
+  const [activeReviewId, setActiveReviewId] = useState(linked.review);
   const [commentAnchor, setCommentAnchor] = useState<{
     filePath: string;
     side: 'LEFT' | 'RIGHT';
@@ -153,7 +171,9 @@ export function CodeReviewPanel() {
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
-  const activeSession = sessions.find((item) => item.review_id === activeReviewId) || sessions[0] || null;
+  // A review belongs to the checkout it was opened on: beside another one's lines it is not shown.
+  const picked = sessions.find((item) => item.review_id === activeReviewId) || (linked.checkout ? null : sessions[0]) || null;
+  const activeSession = picked && (!diff || diff.repo_path === picked.repo_path) ? picked : null;
 
   const loadSessions = async () => {
     try {
@@ -162,35 +182,55 @@ export function CodeReviewPanel() {
       });
       const list = res.sessions || [];
       setSessions(list);
-      if (!activeReviewId && list.length > 0) {
+      if (linkOpen.current) {
+        linkOpen.current = false;
+        const named = list.find((item) => item.review_id === linked.review);
+        await (named ? openReview(named) : loadDiff());
+      } else if (!activeReviewId && !linked.checkout && list.length > 0) {
         setActiveReviewId(list[0].review_id);
         if (list[0].last_pr_draft) setPrDraft(list[0].last_pr_draft);
       }
     } catch {
       /* initial load degrades gracefully when no sessions exist */
+      if (linkOpen.current) {
+        linkOpen.current = false;
+        await loadDiff();
+      }
     }
   };
 
-  const loadDiff = async () => {
+  const loadDiff = async (of = { repoPath, baseRef, staged }) => {
     setBusy(true);
     setErrorMsg('');
     try {
       const qs = new URLSearchParams();
-      if (repoPath.trim()) qs.set('repo_path', repoPath.trim());
-      qs.set('base_ref', baseRef.trim() || 'HEAD');
-      if (staged) qs.set('staged', 'true');
+      if (of.repoPath.trim()) qs.set('repo_path', of.repoPath.trim());
+      qs.set('base_ref', of.baseRef.trim() || 'HEAD');
+      if (of.staged) qs.set('staged', 'true');
       const res = await apiGet<DiffResponse>(`/api/code-review/diff?${qs.toString()}`, { admin: true });
       setDiff(res);
     } catch (err: any) {
+      setDiff(null); // never another checkout's lines under this one's name
       setErrorMsg(refusalReason(err) || String(err?.message || 'diff failed'));
     } finally {
       setBusy(false);
     }
   };
 
+  /** Show a saved review on the checkout, base and staging it was opened with. */
+  const openReview = async (review: ReviewSession) => {
+    setActiveReviewId(review.review_id);
+    setPrDraft(review.last_pr_draft);
+    setCommentAnchor(null);
+    setRepoPath(review.repo_path);
+    setBaseRef(review.base_ref);
+    setStaged(review.staged);
+    await loadDiff({ repoPath: review.repo_path, baseRef: review.base_ref, staged: review.staged });
+  };
+
   useEffect(() => {
     void loadSessions();
-    void loadDiff();
+    if (!linkOpen.current) void loadDiff();
   }, []);
 
   const startSession = async () => {
@@ -355,17 +395,21 @@ export function CodeReviewPanel() {
                 key={sess.review_id}
                 type="button"
                 className="tool-btn"
+                title={`${sess.branch} · ${sess.repo_path}`}
                 aria-pressed={activeSession?.review_id === sess.review_id}
-                onClick={() => {
-                  setActiveReviewId(sess.review_id);
-                  setPrDraft(sess.last_pr_draft);
-                }}
+                onClick={() => void openReview(sess)}
               >
                 {sess.title} ({sess.comments.length})
               </button>
             ))}
           </div>
         </div>
+      )}
+
+      {diff && (
+        <p data-testid="reviewed-checkout" style={{ ...mono, fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', margin: '0 0 8px' }}>
+          {diff.branch} · {diff.repo_path} · {diff.head_sha.slice(0, 12)}
+        </p>
       )}
 
       {diff && diff.files.length === 0 && (

@@ -572,6 +572,8 @@ class ToolRPCServer:
         self._file_origin_lookup = file_origin_lookup
         # H554: task -> the conversation an approved MCP call's consent and spend count for.
         self._conversation_lookup = conversation_lookup
+        #: D05: ``session_checkouts.SessionCheckouts``, set by the hub that owns the conversations.
+        self.checkouts = None
         # H297: sync handlers run on this server's own bounded pool (created on the
         # first sync call); `_sync_slots` counts threads still running, including a
         # call whose caller timed out or was cancelled, and `_sync_threads` keeps each
@@ -1405,6 +1407,9 @@ class ToolRPCServer:
                                         result.get("path") or args.get("path"))
             except Exception:
                 logger.warning("verify evidence: edit not recorded", exc_info=True)
+            if self.checkouts is not None:       # D05: the checkout and branch it changed
+                await asyncio.to_thread(self.checkouts.record_edit, getattr(task, "id", None),
+                                        result.get("path") or args.get("path"), result)
         return {"status": "ok", "tool": name, "result": self._scrub(result)}
 
     # ── internals ────────────────────────────────────────────────────────────

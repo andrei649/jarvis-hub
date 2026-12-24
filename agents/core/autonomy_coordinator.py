@@ -1055,6 +1055,9 @@ class AutonomyCoordinator:
             file_origin_lookup=_file_origin_lookup,
             conversation_lookup=_conversation_lookup,
         )
+        from .session_checkouts import SessionCheckouts
+
+        server.checkouts = SessionCheckouts(self._orch)
         from .channels.pending_input_runtime import register_clarify_tool
 
         register_clarify_tool(server, self._orch)
@@ -1420,6 +1423,10 @@ class AutonomyCoordinator:
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
+            # D05: which checkouts it changes is known by comparing them; only this computer's.
+            local = getattr(self._target_registry().snapshot(args["target"]), "backend", "") == "local"
+            before = await asyncio.to_thread(server.checkouts.before_command, approved_task_id, args["command"],
+                                             args.get("cwd")) if local else None
             origin_token = bind_action_origin(getattr(approved, 'origin', 'generated'))
             try:
                 result = await runner.run(
@@ -1429,6 +1436,7 @@ class AutonomyCoordinator:
                 )
             finally:
                 reset_action_origin(origin_token)
+                await asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)
             from .security.log_redaction import SecretRedactionFilter
 
             output_redactor = SecretRedactionFilter()
@@ -1524,6 +1532,7 @@ class AutonomyCoordinator:
 
             project_context.note_task(task_id)
             verify_evidence.note_task(task_id)   # G5: its result counts for this session
+            server.checkouts.note_task(task_id)
             return task_id
 
         async def _terminal_review(actor, args, task_id):
@@ -1761,6 +1770,7 @@ class AutonomyCoordinator:
             from .verify import evidence as verify_evidence   # G5: the edit counts for this session
 
             verify_evidence.note_task(task_id)
+            server.checkouts.note_task(task_id)
             return task_id
 
         worker = getattr(self._orch, 'autonomy', None)

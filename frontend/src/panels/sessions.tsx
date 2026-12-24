@@ -31,6 +31,7 @@ import { HermesReview } from './HermesReview';
 import { SessionPrune } from './SessionPrune';
 import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
+import { SessionCheckouts } from './session-checkouts';
 import { listWorkshopBoards } from '../workshop-studio/api';
 
 export const RESUME_PATH = '/sessions/resume';
@@ -999,6 +1000,7 @@ export function SessionsPanel() {
             </div>)}
           </div>
         </>}
+        <SessionCheckouts key={sid} sid={sid} />
         {preview.data && <SessionBranch sid={sid}
           onBranch={(receipt) => { setBranchReceipt(receipt); reload(); }}
           onMove={(result) => { setNote(`Moved ${result.moved} session${result.moved === 1 ? '' : 's'} to ${result.project_id ?? 'unfiled'}.`); reload(); }} />}

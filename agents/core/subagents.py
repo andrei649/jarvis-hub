@@ -1464,7 +1464,8 @@ class SubAgentManager:
                       {"spawn_id": spawn_id, "parent": parent, "turn": caller_turn,
                        "goal": task[:DELEGATION_GOAL_CHARS * 4]},
                       isolation={"tree": (rec["worktree"] or {}).get("path") or (confine if read_only else None),
-                                 "read_only": bool(read_only), "tools": allowed, "transcript": transcript}))
+                                 "read_only": bool(read_only), "tools": allowed, "transcript": transcript,
+                                 "session": await self._conversation_of(parent_session)}))
             self._tasks[spawn_id] = child
             monitor = asyncio.ensure_future(self._monitor(rec, transcript))
             try:
@@ -1575,6 +1576,16 @@ class SubAgentManager:
         except Exception:  # noqa: BLE001 — logged; the child's own outcome stands
             logger.warning("sub-agent delegation store: %s failed", name, exc_info=True)
             return None
+
+    async def _conversation_of(self, session: Optional[str]) -> Optional[str]:
+        """The conversation *session* works for: itself, or for a sub-agent's own session
+        (one resumed after a restart) the conversation at the start of its chain."""
+        for _ in range(16):
+            if not (session or "").startswith("session::"):
+                break
+            row = await self._store_call("delegation_by_spawn", session.removeprefix("session::"))
+            session = row.get("parent_session") if row else None
+        return session
 
     def state_dir(self) -> Path:
         if self._state_dir is None:
@@ -2051,6 +2062,10 @@ class SubAgentManager:
                 lease = self._admission_leases.get(spawn_id) if spawn_id else None
                 if lease is not None:
                     stack.enter_context(lease.bind())
+                # D05: what the child changes counts for the conversation it works for.
+                from .session_checkouts import child_scope
+
+                stack.enter_context(child_scope(isolation.get("session"), spawn_id))
                 # G18 (H402): a child with its own worktree has its file tools confined
                 # to it (and the tree is held in use, so no reclaim takes it meanwhile).
                 if isolation.get("tree"):

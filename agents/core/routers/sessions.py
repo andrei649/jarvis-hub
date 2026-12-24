@@ -1051,6 +1051,80 @@ async def get_session_context(session_id: str):
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)
 
 
+class CheckoutNow(BaseModel):
+    """A folder as it is when the view is read."""
+
+    state: Literal["clean", "dirty", "missing", "unreadable", "not_read"]
+    reason: str | None = None
+    branch: str | None = None       # '' on a detached HEAD
+    head: str | None = None
+    changed: int | None = None
+    untracked: int | None = None
+    unpushed: int | None = None
+
+
+class CheckoutReview(BaseModel):
+    review_id: str
+    title: str | None = None
+    branch: str | None = None
+    open_comments: int
+    updated_at: float | None = None
+
+
+class TouchedCheckout(BaseModel):
+    path: str
+    repo: str
+    branch: str
+    head: str
+    child: str                      # the sub-agent that changed it, or ''
+    folders: list[str]
+    via: list[Literal["edit", "command", "unsure"]]
+    first_at: float
+    last_at: float
+    now: CheckoutNow
+    on_branch: bool                 # the folder is still on the branch that was changed
+    reviewable: bool
+    reviews: list[CheckoutReview]
+
+
+class SessionCheckoutsResponse(BaseModel):
+    session: str
+    checkouts: list[TouchedCheckout]
+
+
+@router.get("/sessions/{session_id}/checkouts", dependencies=[Depends(admin_guard)],
+            response_model=SessionCheckoutsResponse)
+async def get_session_checkouts(session_id: str):
+    """D05 — the checkouts and branches this conversation and its sub-agents changed, each
+    with what is in the folder now and the code reviews opened on that very folder and
+    branch. Read-only: it changes no file, branch or review."""
+    import asyncio
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core import session_checkouts
+
+    from . import code_review
+
+    def read() -> list[dict] | None:
+        rows = session_checkouts.SessionCheckouts(orch).rows(session_id)
+        if not rows:
+            return [] if orch.checkpoints.session_row(session_id) else None
+        try:
+            reviews = code_review.reviews_by_checkout()
+        except code_review.CodeReviewError:
+            reviews = {}
+        return session_checkouts.view(rows, refusal=code_review.checkout_refusal, reviews=reviews)
+
+    found = await asyncio.to_thread(read)
+    if found is None:
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    return JSONResponse(SessionCheckoutsResponse(session=session_id, checkouts=found).model_dump(), headers=_NO_STORE)
+
+
 async def _display_history(orch, checkpoints, sid, instance, *, owner):
     history = await orch.memory.get_history(sid, include_board_sources=owner)
     shown = history[-20:]

@@ -305,6 +305,23 @@ def _list_sessions_sync() -> list[dict[str, Any]]:
         return sessions
 
 
+def reviews_by_checkout() -> dict[str, list[dict[str, Any]]]:
+    """D05 — the saved reviews by the exact folder each was opened on, newest first."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for review in _list_sessions_sync():
+        found.setdefault(str(review.get("repo_path") or ""), []).append(review)
+    return found
+
+
+def checkout_refusal(repo_path: str) -> str | None:
+    """D05 — why a review may not open *repo_path*, or None."""
+    try:
+        _resolve_scoped_repo(repo_path)
+    except CodeReviewError as exc:
+        return exc.reason
+    return None
+
+
 def _evict_oldest_unlocked(directory: Path) -> None:
     candidates: list[tuple[float, Path]] = []
     for entry in directory.glob("rev-*.json"):
