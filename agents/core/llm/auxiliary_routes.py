@@ -182,7 +182,7 @@ def saved_routes() -> tuple[dict[str, dict], set[str]]:
     provider, and the callers then stay local."""
     from agents.core import managed_scope, settings_db
 
-    pin = managed_scope.setting_pin(*SETTING)
+    pin = settings_db.pin_in_force(*SETTING, managed_scope.setting_pin(*SETTING))
     pinned = {} if pin is None else pin[0]
     saved: Any = {}
     if Path(settings_db.DB_PATH).exists():

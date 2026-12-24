@@ -121,6 +121,21 @@ def test_the_environment_wins_over_the_store_and_a_blank_line_does_not_hide_the_
     assert rows["search.exa"]["source"] == "the encrypted key store"
 
 
+def test_a_key_pool_counts_for_every_service_that_draws_from_it(home):
+    """The xAI videos take their key from the pool of the xAI models (``video_providers.key_of``)."""
+    rows, text = _report(home, XAI_API_KEYS=f"{CANARY},{CANARY}-2")
+    for name in ("model.xai", "video.xai"):
+        assert (rows[name]["status"], rows[name]["source"]) == ("present", "process environment (XAI_API_KEYS)")
+    assert rows["video.fal"]["status"] == "missing" and CANARY not in text
+
+
+def test_the_workspace_secrets_have_a_row(home):
+    rows, text = _report(home, NERVA_WORKSPACE_SETUP_CODE=CANARY)
+    assert rows["workspace.setup-code"]["status"] == "present" and CANARY not in text
+    proxy = rows["workspace.sso"]
+    assert proxy["status"] == "not_required" and "NERVA_WORKSPACE_SSO_SECRET" in proxy["setup"]
+
+
 def test_a_name_kept_in_a_password_manager_is_not_called_missing(home):
     integration_keys._store().set("h034.config.onepassword", json.dumps({"mapping": {"EXA_API_KEY": "op://v/i/f"}}))
     rows, _ = _report(home)
@@ -179,12 +194,16 @@ def test_a_key_the_hub_makes_itself_is_not_reported_as_missing(home):
 
 # ── the catalog covers what this build declares ─────────────────────────────────────────
 
+#: Read by the scripts that maintain this repository, never by the hub (docs/credential-readiness.md).
+_NOT_THE_HUBS = {"GH_TOKEN"}
 _CREDENTIAL = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS)$")
 
 
 def _covered() -> set[str]:
-    return {spelling for row in credential_catalog.entries() for name in row.names
-            for spelling in (name, env_registry.canonical(name) or name)}
+    rows = credential_catalog.entries()
+    several = {f"{row.names[0]}S" for row in rows if row.pool}      # the pool's list of keys (H372)
+    return several | {spelling for row in rows for name in row.names
+                      for spelling in (name, env_registry.canonical(name) or name)}
 
 
 def test_every_declared_credential_has_a_row():
@@ -194,7 +213,7 @@ def test_every_declared_credential_has_a_row():
     declared |= {target.name for target in owner_config.variables() if target.secret}
     declared |= {f"{category}.{key}" for (category, key), spec in settings_db._SPEC.items()
                  if settings_db.secret_for_view(category, key, spec["kind"])}
-    assert not declared - _covered()
+    assert not declared - _covered() - _NOT_THE_HUBS
 
 
 def test_every_credential_a_plugin_reads_from_the_environment_has_a_row():

@@ -320,6 +320,8 @@ readers in the hub and a new `nerva` command settle on one value within 30 s:
   (encrypted when they hold a secret or came from a variable), so the command gives the same value
   and says that it comes from that record. A pin that was never valid is not applied. The hub
   refuses to start until the administrator fixes the file.
+- While the managed configuration has any problem, the hub uses no model fallback and
+  `nerva config fallbacks` says so, whatever `llm.local_fallbacks` shows.
 - The command shows a `${env:NAME}` reference as written, never what it stands for.
 - Safe mode is left out: a hub started in it uses stricter limits for some settings, which the
   command does not show.

@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from agents.core import integrations_catalog as integrations
+from agents.core.creative.video_providers import POOLED as _POOLED_VIDEO
 
 
 @dataclass(frozen=True)
@@ -64,8 +65,12 @@ def _service(entry) -> Credential:
         affects, tools = f"replies from {name} models, in chats, agents and jobs that use them", ()
         if entry.name in _MAKES_IMAGES:
             affects, tools = f"{affects}; images made by {name}", ("image_generate",)
+        if entry.name == "openai-responses":
+            affects += "; replies from the server in OPENAI_BASE_URL, when it asks for this key"
+    pooled = entry.kind == integrations.KIND_MODEL or (
+        entry.kind == integrations.KIND_VIDEO and entry.name in _POOLED_VIDEO)
     return Credential(entry.id, entry.kind, name, tuple(entry.keys), (affects,), tools,
-                      pool=entry.name if entry.kind == integrations.KIND_MODEL else "")
+                      pool=entry.name if pooled else "")
 
 
 _ONLY_REMOTE = "only needed when {} is set to a service that asks for a key of its own"
@@ -139,6 +144,12 @@ _REST: tuple[Credential, ...] = (
     Credential("memory.copilot", "memory", "Memory copilot", ("NERVA_MEMORY_COPILOT_TOKEN",),
                ("recall through the memory copilot on this computer",),
                unset="only needed when that copilot asks for one"),
+    Credential("workspace.sso", "workspace", "Nerva Workspace sign-in proxy", ("NERVA_WORKSPACE_SSO_SECRET",),
+               ("signing in to Nerva Workspace through your company's sign-in proxy",),
+               unset="only needed when such a proxy signs people in (NERVA_WORKSPACE_SSO_HEADER names its header)"),
+    Credential("workspace.setup-code", "workspace", "Nerva Workspace setup code", ("NERVA_WORKSPACE_SETUP_CODE",),
+               ("making the first Nerva Workspace account with a code you chose",),
+               unset="the hub makes a code when one is first needed, in business/setup-code.txt in its data folder"),
     Credential("hub.admin-token", "hub", "Admin token", ("JARVIS_ADMIN_TOKEN",),
                ("settings and other admin pages from another device",),
                unset="those pages work on this computer, and with an admin token the hub issued"),

@@ -9,8 +9,10 @@ Keep key values out of the command line, terminal history and shared reports.
 
 The view lists the credentials this build declares: the services of the Integrations
 panel (search, models, video, images, voices), the Google, Spotify and Nous sign-ins, the
-Telegram bot, the plugins' keys, the keys of the model roles, and the keys of the hub itself. What
-one skill or one MCP server asks for is on its own screen instead.
+Telegram bot, the plugins' keys, the keys of the model roles, the sign-in secret and setup code of
+Nerva Workspace, and the keys of the hub itself. What one skill or one MCP server asks for is on
+its own screen instead. `GH_TOKEN`, which only this repository's maintenance scripts read, is not
+listed.
 
 Each row shows:
 

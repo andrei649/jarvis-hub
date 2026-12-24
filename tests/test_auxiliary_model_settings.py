@@ -18,6 +18,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_wal_set", False)
+    monkeypatch.setattr(settings_db, "_LAST_VALID_PIN", {})      # the last valid pin outlives a test
     settings_db.init_db(force=True)
     return settings_db
 

@@ -1228,6 +1228,18 @@ def _kept_pin(category: str, key: str, source: str) -> _Pin | None:
     return kept if kept is not None and kept.source == source else None
 
 
+def pin_in_force(category: str, key: str, found: tuple[Any, str] | None) -> tuple[Any, str] | None:
+    """*found* (``managed_scope.setting_pin``) for a reader that applies the pin by itself: the
+    last valid pin stands in for an invalid one, or for a file that cannot be read here, as it
+    does in :func:`get_value`. Without one *found* comes back, and the reader judges it."""
+    pin = _pin_for(category, key)
+    if pin is None:
+        return found
+    if (category, key) in _SPEC and validate_category(category, {key: pin.value}, references=False):
+        pin = _kept_pin(category, key, pin.source) or pin
+    return pin.value, pin.source
+
+
 def _pinned_value(category: str, key: str, value: Any, pin) -> tuple[Any, list[str]]:
     """*value* with *pin* applied, and why the pin is not applied. A pinned value its
     declaration refuses is never handed to the hub; the last pin it accepted stays in force

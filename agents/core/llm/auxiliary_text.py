@@ -79,7 +79,7 @@ def _saved_choices() -> tuple[dict[str, str], set[str]]:
     """Read the selected profile without creating a store for an untouched profile."""
     from agents.core import managed_scope, settings_db
 
-    pin = managed_scope.setting_pin("llm", "auxiliary_models")
+    pin = settings_db.pin_in_force("llm", "auxiliary_models", managed_scope.setting_pin("llm", "auxiliary_models"))
     if pin is not None and auxiliary_models_problem(pin[0]):
         raise AuxiliaryConfigError("invalid managed auxiliary model settings")
     if Path(settings_db.DB_PATH).exists():

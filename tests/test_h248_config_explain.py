@@ -379,6 +379,38 @@ def test_a_managed_file_that_no_longer_parses_reads_the_same_inside_and_outside_
     assert config_resolve.RECORDED_PIN in [layer.get("note") for layer in view["layers"]]
 
 
+def test_the_task_models_follow_the_pin_every_other_reader_gets(managed, monkeypatch):
+    """The model of a background task is read by a reader of its own (``nerva config task-models``
+    and the hub's side calls), as is a background route: both keep the last valid pin too."""
+    from agents.core.llm.auxiliary_routes import saved_routes
+
+    route = {"provider": "gemini", "model": "gemini-pinned"}
+    settings_db.put_category("llm", {"auxiliary_models": {"session_title": "owner-model"}})
+    pins = {"llm": {"auxiliary_models": {"session_title": "pinned-model"}, "auxiliary_routes": {"compression": route}}}
+    hub = _hub()
+
+    def agree() -> None:
+        assert settings_db.get_value("llm", "auxiliary_models") == {"session_title": "pinned-model"}
+        code, out, err = _run(["config", "task-models", "--json"])
+        assert code == EXIT_OK, err
+        row = next(row for row in json.loads(out) if row["task"] == "session_title")
+        assert (row["model"], row["source"]) == ("pinned-model", "managed setting")
+        assert saved_routes() == ({"compression": route}, {"compression"})
+        assert settings_db.get_value("llm", "auxiliary_routes") == {"compression": route}
+
+    _edit_pins(managed, json.dumps(pins))
+    hub.load_runtime_settings()
+    agree()
+    for broken in ("llm:\n  auxiliary_models: 7\n  auxiliary_routes: 7\n", "llm: [\n"):
+        _edit_pins(managed, json.dumps(pins))
+        hub.load_runtime_settings()
+        _edit_pins(managed, broken)
+        hub.load_runtime_settings()
+        agree()                                    # in the hub
+        _forget(monkeypatch)
+        agree()                                    # and in a process that never read the valid pin
+
+
 def test_the_record_of_the_pins_is_written_only_when_it_changes_and_never_holds_a_secret_in_the_clear(
         managed, monkeypatch):
     category, key = next((c, k) for (c, k), spec in settings_db._SPEC.items()
