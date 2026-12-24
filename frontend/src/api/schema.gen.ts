@@ -9732,7 +9732,8 @@ export interface paths {
         put?: never;
         /**
          * Selected Model Proof
-         * @description One real, billed call through a route chats use now (``selection_proof.prove``).
+         * @description One real, billed call through a route chats use now (``selection_proof.prove``), or two of
+         *     them that check the provider's discount on repeated context (``selection_proof.prove_cache``).
          */
         post: operations["selected_model_proof_api_admin_integrations_proof_post"];
         delete?: never;
@@ -25657,6 +25658,11 @@ export interface components {
         ProofBody: {
             /** Route */
             route: string;
+            /**
+             * Cache
+             * @default false
+             */
+            cache: boolean;
         };
         /** ProposalDecision */
         ProposalDecision: {

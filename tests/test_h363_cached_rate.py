@@ -272,6 +272,23 @@ def test_a_cache_write_at_a_vendor_without_a_known_rate_is_not_called_fully_pric
     assert (named["priced"], named["cost_usd"]) == (True, pytest.approx(0.002))
 
 
+def test_a_cache_write_without_a_known_rate_holds_the_daily_limit(claude):
+    """Tencent TokenPlan answers on the same wire; the model list has no price for what it stores."""
+    from types import SimpleNamespace
+
+    from agents.core.llm import cloud_spend
+
+    router = SimpleNamespace(_daily_cost_cap=5)
+    settings_db.put_category("llm", {"daily_cost_cap_usd": 5})
+
+    def paid(requests):
+        return cost_tracker.record("a", 2000, 0, model="minimax-m4", route="cloud", endpoint="tencent-tokenplan",
+                                   requests=requests)["priced"]
+
+    assert paid(((2000, 0, 1500, 0),)) and cloud_spend.blocked(router) == ""
+    assert not paid(((2000, 0, 0, 1500),)) and "no known price" in cloud_spend.blocked(router)
+
+
 def test_a_long_request_is_read_and_written_at_the_prices_of_its_own_size(claude):
     """claude-haiku-4-5's successor asks five times as much above 100,000 tokens."""
     for prompt, paid_in, cached in ((100_000, 0.1, 0.01), (100_001, 0.5, 0.05)):
