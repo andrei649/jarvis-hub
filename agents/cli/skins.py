@@ -6,7 +6,6 @@ import argparse
 from pathlib import Path
 
 from agents.core.env_alias import normalized
-from agents.core.env_config import resolve_spellings
 from agents.core.paths import data_root
 
 
@@ -44,13 +43,9 @@ def register_parser(verbs):
     return skin
 
 
-def _skins_dir_for(ctx) -> Path | None:
-    env = getattr(ctx, "environ", None) or {}
-    value, _ = resolve_spellings(env, "JARVIS_HOME")
-    val = str(value or "").strip()
-    if val:
-        return data_root(normalized(env)) / "skins"            # the selected profile's own
-    return None
+def _skins_dir_for(ctx) -> Path:
+    """The selected profile's own skins, as the command's environment names it."""
+    return data_root(normalized(ctx.environ)) / "skins"
 
 
 def run(ns: argparse.Namespace, ctx) -> int:

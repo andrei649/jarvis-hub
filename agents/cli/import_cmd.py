@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.env_alias import normalized
-from agents.core.env_config import resolve_spellings
-from agents.core.paths import data_path, data_root
+from agents.core.paths import data_root
 from agents.core.skills.importer import (
     CODEX_MIGRATION_MAPPING,
     MIGRATION_SOURCES,
@@ -31,12 +30,8 @@ def _load_import_module():
 
 
 def _data_root_for(ctx) -> Path:
-    env = getattr(ctx, "environ", None) or {}
-    value, _ = resolve_spellings(env, "JARVIS_HOME")
-    val = str(value or "").strip()
-    if val:
-        return data_root(normalized(env))                      # the selected profile's own
-    return data_path()
+    """The selected profile's own folder, as the command's environment names it."""
+    return data_root(normalized(ctx.environ))
 
 
 def register_parser(verbs):
