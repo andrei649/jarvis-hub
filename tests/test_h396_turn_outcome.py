@@ -600,12 +600,14 @@ async def test_real_parallel_agent_deadline_maps_partial_without_reply_text_heur
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stream', [False, True])
-@pytest.mark.parametrize(('synthesis_reply', 'expected'), [
-    ('[OpenRouter error] synthetic provider outage', 'partial'),
-    ('Synthesized answer', 'answered'),
+@pytest.mark.parametrize(('synthesis_reply', 'agents_say', 'expected'), [
+    ('[OpenRouter error] synthetic provider outage', '[{} error: boom]', 'partial'),
+    # H374: the joining model failed, so the owner gets what the agents wrote, not that model's error.
+    ('[OpenRouter error] synthetic provider outage', 'real answer', 'answered'),
+    ('Synthesized answer', 'real answer', 'answered'),
 ])
 async def test_real_agent_synthesis_return_is_observed_before_whole_turn_settlement(
-        monkeypatch, synthesis_reply, expected, stream):
+        monkeypatch, synthesis_reply, agents_say, expected, stream):
     from types import SimpleNamespace
 
     from agents.core.agent import Agent
@@ -636,7 +638,7 @@ async def test_real_agent_synthesis_return_is_observed_before_whole_turn_settlem
     async def specialist(*_args, **_kwargs):
         name = 'athena' if stream else 'stark'
         turn_outcome.record_agent_observation(name, 'answered')
-        return {name: 'real answer'}
+        return {name: agents_say.format(name)}
 
     def ready_intent():
         return SimpleNamespace(target_agents=['stark', 'athena'] if stream else ['stark'],
@@ -658,10 +660,11 @@ async def test_real_agent_synthesis_return_is_observed_before_whole_turn_settlem
                 return text
 
             async def generate_response(self, **_kwargs):
-                return 'real answer'
+                return agents_say.format(self.id)
 
         orch.agents['stark'] = Specialist()
         orch.agents['athena'] = Specialist()
+        orch.agents['athena'].id = 'athena'
 
         async def history_parts(*_args, **_kwargs):
             return '', ()
@@ -676,7 +679,8 @@ async def test_real_agent_synthesis_return_is_observed_before_whole_turn_settlem
                                                                on_token=lambda _text: None)
         else:
             answer = await orch._handle_input('question', session_id='s')
-        assert answer == synthesis_reply
+        joined = '[stark]: real answer | [athena]: real answer' if stream else '[stark]: real answer'
+        assert answer == (joined if 'outage' in synthesis_reply and agents_say == 'real answer' else synthesis_reply)
         turn_outcome.settle_agent_turn()
         turn_outcome.record_turn_latency(1)
         result = sink.close()

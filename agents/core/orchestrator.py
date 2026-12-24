@@ -7866,6 +7866,7 @@ class Orchestrator:
 
         reported_usage = {}
         fallback_routes: dict[str, str] = {}   # H374: the route that really served an agent
+        selected_routes: dict[str, str] = {}   # what the router answered before the agent's request
 
         async def _run_agent(agent_id: str) -> tuple[str, str, float, str]:
             prepared = plan.routes[agent_id] if plan is not None else None
@@ -7906,6 +7907,7 @@ class Orchestrator:
             # entry blank makes the meter say unpriced rather than free.
             self._last_models[agent_id] = model if route_name else ""
             self._last_endpoints[agent_id] = endpoint_meter(timeout_backend) if route_name else None
+            selected_routes[agent_id] = route_name
             # A per-agent copy: the tool loop reads its wall clock from here, and the
             # shared turn context must not carry one agent's budget into another's.
             agent_context = prompt_context
@@ -8027,8 +8029,10 @@ class Orchestrator:
         for agent_id, resp, latency, _origin in results_list:
             results[agent_id] = resp
             self._last_latencies[agent_id] = latency
-            route = fallback_routes.get(agent_id) or (
-                plan.routes[agent_id].route if plan is not None else self._route_for_agent(agent_id, text))
+            # Not asked again after the turn: by then this turn's own cost can have reached the daily cap, and
+            # the router answers with the local fallback for a reply that a cloud model was paid for.
+            route = fallback_routes.get(agent_id) or selected_routes.get(agent_id) or (
+                "" if agent_id in selected_routes else self._route_for_agent(agent_id, text))
             if route:
                 self._last_routes[agent_id] = route
         return results

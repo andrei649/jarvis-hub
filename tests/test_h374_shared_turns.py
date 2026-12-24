@@ -22,6 +22,7 @@ from tests.test_h374_provider_chain import (
     OLLAMA,
     claude_reply,
     claude_row,
+    claude_stream,
     gemini_reply,
     gemini_row,
     local_reply,
@@ -55,6 +56,18 @@ def paid_call(name="stamp", usage=(1_000_000, 100_000)):
     return httpx.Response(200, json={
         "content": [{"type": "tool_use", "id": "call-1", "name": name, "input": {}}], "stop_reason": "tool_use",
         "usage": counted(*usage)})
+
+
+def paid_text(stream=False):
+    """A plain reply that costs CLAUDE_ROUND_USD."""
+    if not stream:
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "paid answer"}],
+                                         "stop_reason": "end_turn", "usage": counted(1_000_000, 100_000)})
+    return claude_stream(
+        {"type": "message_start", "message": {"usage": counted(1_000_000, 0)}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "paid answer"}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 100_000}},
+        {"type": "message_stop"})
 
 
 def counted(inputs, outputs):
@@ -97,6 +110,22 @@ async def test_paid_rounds_count_against_the_daily_cap_when_a_local_model_finish
     payload = await hub.ask(path=path)
     assert "anthropic" not in dict(hub.wires())
     assert "The daily cloud limit was reached" in notices(payload)
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_the_turn_that_crosses_the_daily_cap_is_billed_and_the_next_one_is_held(hub, ledger, path):
+    """The router answers "over the cap" as soon as the open turn's own cost is known; that turn was still paid."""
+    settings_db.put_category("llm", {"daily_cost_cap_usd": 1})
+    hub.answers = {"anthropic": lambda row: paid_text(stream=row.stream),
+                   "lm-studio": lambda row: local_reply(stream=row.stream)}
+    assert (await hub.ask(path=path))["said"] == "paid answer"
+    spent, rows = ledger()
+    assert spent == pytest.approx(CLAUDE_ROUND_USD)
+    assert rows[CLAUDE]["locality"] == "cloud" and rows[CLAUDE]["cost_usd"] == pytest.approx(CLAUDE_ROUND_USD)
+    assert hub.orch.run_history.list("steve")[0]["route"] == "claude"
+    hub.sent.clear()
+    assert (await hub.ask(path=path))["said"] == "local answer"
+    assert "anthropic" not in dict(hub.wires())
 
 
 async def test_each_cloud_model_of_a_turn_is_priced_at_its_own_rate(hub, ledger):
