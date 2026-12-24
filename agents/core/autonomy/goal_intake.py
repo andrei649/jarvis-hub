@@ -178,6 +178,8 @@ REFUSALS: Mapping[str, str] = {
         "`attempts:` above 1 needs at least one step, and checks the hub can look at: a check "
         "in words never holds, so trying again could not help"),
     "reserved_step_kind": "`goal.gate` is the hub's own step kind; name the step differently",
+    "plan_step_repeated": (
+        "two steps read the same, and the hub does each step once; word them differently"),
     "completion_needs_steps": "add at least one plan step to check task completion",
     "plan_step_out_of_scope": (
         "a step's kind is not in the goal's scope (`scope:` names step kinds; say a limit in "
@@ -376,6 +378,8 @@ def draft_from_text(
     headline, field, constraint or boundary over its bound refuses the whole goal
     (``*_too_long``): the draft is never built from a cut version of the text.
     """
+    from agents.core.autonomy.company_planner import _fingerprint
+
     moment = time.time() if now is None else float(now)
     parsed = parse_goal_text(text)
     outcome = "; ".join(parsed.get("outcome"))
@@ -388,6 +392,8 @@ def draft_from_text(
         if not _KIND.match(kind):
             raise GoalContractError("invalid_plan_step")
         _fits(summary, MAX_SENTENCE, "plan_step_too_long")
+    if len({_fingerprint(kind, summary) for kind, summary in parsed.steps}) != len(parsed.steps):
+        raise GoalContractError("plan_step_repeated")   # the planner would never do the second
 
     verification = parsed.get("verification")
     gates: tuple[Gate, ...] = ()
@@ -464,7 +470,8 @@ def card_lines(draft: GoalDraft) -> list[str]:
     if any(c.probe_ref == PLAN_TASKS_COMPLETED for c in draft.checks):
         lines.append("The scheduler checks that every listed queue task finished. Review output quality separately.")
     for gate in draft.gates:
-        lines.append(f"{gate.check} runs exactly this source, in {gate.cwd}. Later edits to "
+        lines.append(f"{gate.check} runs exactly this source with {_plainly(gate.program)}, in "
+                     f"{gate.cwd}. Later edits to "
                      f"{gate.script} change nothing, and each run asks for your approval:")
         lines += [f"  | {_plainly(line)}" for line in gate.source.split("\n")]
     if draft.attempts > 1:

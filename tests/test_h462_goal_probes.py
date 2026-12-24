@@ -40,6 +40,8 @@ async def test_a_goal_succeeds_on_what_the_hub_finds_in_the_file_with_budget_to_
     ("file contains: brief.md :: Total is 42", b"The Total is 41", "the text is not in the file"),
     (f"file sha256: brief.md = {'0' * 64}", b"x", "the file has other bytes"),
     ("json value: brief.md :: sum = 1", b'{"sum": true}', "another value under that key"),
+    ("json value: brief.md :: sum = [1]", b'{"sum": [true]}', "another value under that key"),
+    ('json value: brief.md :: sum = {"a": 0}', b'{"sum": {"a": false}}', "another value under that key"),
     ("json value: brief.md :: sum = 1", b"{", "not valid JSON"),
     ("json value: brief.md :: sum.x = 1", b'{"sum": 1}', "no value under that key"),
 ])
@@ -120,6 +122,27 @@ def test_a_check_that_is_not_complete_or_not_readable_refuses_the_goal_and_says_
         goal_intake.draft_from_text(GOAL + line)
     assert refused.value.reason == reason
     assert goal_intake.refusal_text(reason) != reason
+
+
+async def test_a_file_too_big_to_read_is_still_there(goal_world):  # noqa: F811
+    from agents.core.autonomy.goal_probes import MAX_PROBE_BYTES
+
+    w = goal_world
+
+    def work(_prompt):
+        with open(w.files / "brief.md", "wb") as stream:
+            stream.truncate(MAX_PROBE_BYTES + 1)
+
+    w.work = work
+    await w.open(GOAL + "file exists: brief.md")
+    assert await w.go() == "succeeded"
+
+
+def test_two_steps_that_read_the_same_refuse_the_goal_since_only_one_would_be_done():
+    with pytest.raises(GoalContractError) as refused:
+        goal_intake.draft_from_text("Brief\nstep: draft: write it\nstep: draft: Write  it")
+    assert refused.value.reason == "plan_step_repeated"
+    assert "word them differently" in goal_intake.refusal_text("plan_step_repeated")
 
 
 def test_the_card_says_when_a_check_already_holds_before_any_work(tmp_path, monkeypatch):

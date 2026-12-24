@@ -18,10 +18,11 @@ what is asked.
 one. Each is a new governed task that says which checks failed. Nothing here writes a new
 step, and a row the owner declined is not put to them again.
 
-**What ends it.** Every check holding; the last attempt; a step the owner declined; a check
-nothing can look at; too few steps left for another attempt and its grading; and, before
-any of these, the owner's stop or a spent budget, which the supervisor reads first. The
-position is read from the ledger, so a restart goes on where the run was.
+**What ends it.** Every check holding; the last attempt; a step or a gate the owner declined;
+a gate nobody answered; a check nothing can look at; too few steps left for another attempt
+and its grading; and, before any of these, the owner's stop or a spent budget, which the
+supervisor reads first. The position is read from the ledger, so a restart goes on where
+the run was.
 """
 
 from __future__ import annotations
@@ -178,7 +179,7 @@ class GoalLoop:
         live = [s for s in tries if s.outcome != "failed"]
         if not live:
             if len(tries) >= MAX_ROW_ATTEMPTS:
-                return "lost", "the script could not be put in the queue", ""
+                return "lost", f"its run was not answered or not queued, {len(tries)} times", ""
             return "ask", "it was not run: another check had already failed, or work was still running", ""
         step = live[-1]
         task = self._read_task(step.task_id) if self._read_task is not None else None
@@ -280,8 +281,8 @@ class GoalLoop:
                     if state == "ask":
                         return Action(kind=GATE_KIND, summary=gate.label(attempt),
                                       task=gate.task(attempt))
-                    if state in ("declined", "open"):
-                        return None     # the owner's no, or a wait that ran out
+                    if state in ("declined", "open", "lost"):
+                        return None     # the owner's no, no answer, or a wait that ran out
                     if state != "passed":
                         output = printed
                         break

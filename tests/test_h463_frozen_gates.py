@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +129,26 @@ async def test_a_gate_the_owner_declines_fails_the_goal_and_is_not_asked_again(g
     assert "its run was not approved" in " ".join(w.verdict().evidence)
 
 
+async def test_a_gate_nobody_answers_fails_the_goal_without_doing_the_work_again(goal_world):  # noqa: F811
+    from agents.core.autonomy.queue import normalize_approval_deadline
+
+    w = goal_world
+    (w.scripts / "check.py").write_text("raise SystemExit(0)\n")
+    await w.open(GOAL.replace("attempts: 1", "attempts: 4"))
+    await w.sweep()
+    await w.decide(w.steps()[0].task_id)
+    for asked in range(1, 4):
+        for _ in range(3):
+            await w.sweep()
+        step = w.steps()[-1]
+        assert (len(_gates(w)), step.outcome) == (asked, "queued")
+        w.ledger.settle_expired_ask(w.run_id, step.seq, task_id=step.task_id,
+                                    expired_at=normalize_approval_deadline("2026-12-24T00:00:00+00:00"))
+    assert await w.go() == "failed"
+    assert len(w.prompts) == 1 and w.ledger.unmet_attempts(w.run_id) == []
+    assert "not answered or not queued, 3 times" in " ".join(w.verdict().evidence)
+
+
 async def test_a_gate_is_not_put_to_the_owner_while_a_cheaper_check_fails(goal_world):  # noqa: F811
     w = goal_world
     (w.scripts / "check.py").write_text("raise SystemExit(0)\n")
@@ -182,6 +203,7 @@ async def test_the_card_and_the_docket_show_the_whole_source_as_it_will_run(goal
     (w.scripts / "check.py").write_text(source, encoding="utf-8")
     card = await w.say(f"/goal {GOAL}")
     assert "\\u202eodd" in card and "\u202e" not in card and "line 24" in card
+    assert f"with {sys.executable}, in " in card         # and the program that runs it
     task = w.queue.list(kind="goal.approve")[0]
     monkeypatch.setattr(routes, "require_component", lambda *_a: (w.orch, w.queue, None))
     shown = json.loads((await routes.autonomy_task_preview(task.id)).body)

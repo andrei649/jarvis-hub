@@ -13,7 +13,7 @@ verify: gate: check_brief.py
 attempts: 3
 ```
 
-Nothing runs until you accept the card in the decision inbox, and each step asks again on its own.
+Nothing runs until you accept the card in the decision inbox, and each step asks again on its own. Word every step differently: two steps that read the same refuse the goal.
 
 ### Checks the hub looks at itself
 
@@ -26,7 +26,7 @@ Nothing runs until you accept the card in the decision inbox, and each step asks
 | `gate: <script.py>` or `gate: <script.py> :: <folder>` | your script exits with 0 |
 | `plan tasks completed` | every planned queue task finished successfully |
 
-- Paths are read inside the folders in `JARVIS_FILE_ROOTS`. The card shows the full path, and later changes to that setting do not move the check. A file over 8 MB, a link that appears later or a file that cannot be read does not hold.
+- Paths are read inside the folders in `JARVIS_FILE_ROOTS`. The card shows the full path, and later changes to that setting do not move the check. A link that appears later or a file that cannot be read does not hold. A file over 8 MB can only be checked with `file exists`.
 - A line that starts like one of these forms but is not complete refuses the goal and says why. Any other line stays words. Nothing can establish words, so they prevent automatic success. Keep them when you want to review the result yourself.
 - The card you get back also says which file checks already hold before any work. Such a check could pass on an old result.
 - `plan tasks completed` says nothing about the quality of a result. A task marked done with an error, a refusal, a simulated result or no work does not count.
@@ -38,7 +38,7 @@ A gate is a Python file in the hub's `scripts` folder (`<data>/scripts`), the sa
 
 - The script is read once, when you propose the goal. Its whole source is on the card, and exactly that source runs. Editing, weakening or deleting the file afterwards changes nothing. To use a new version, propose the goal again.
 - Only the script is frozen. Files it reads or programs it starts are taken as they are at that moment.
-- Every run of a gate asks for your approval like any other terminal command. It is asked for only after the steps have finished and the cheaper checks hold. If you decline it, the goal fails.
+- Every run of a gate asks for your approval like any other terminal command. It is asked for only after the steps have finished and the cheaper checks hold. If you decline it, or three requests for it expire without an answer, the goal fails.
 - All gates must pass before the goal can be judged. Only your own words can add one: a goal text from a model or another program is refused if it contains a gate.
 
 ### Attempts: working again while a check fails

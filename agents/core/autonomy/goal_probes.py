@@ -23,9 +23,9 @@ can say something the other does not. It is in the approval's fingerprint, which
 pins when it opens.
 
 **File probes are reads.** They stay inside the file tools' own scope (the owner's roots,
-secret names and hub state refused), follow no link that appeared later, and read a
-bounded regular file. Whatever stops them is a check that does not hold, with the reason;
-no text from the file is ever in that reason.
+secret names and hub state refused), follow no link that appeared later, and take a
+regular file, read up to a bound (``file exists`` reads nothing). Whatever stops them is a
+check that does not hold, with the reason; no text from the file is ever in that reason.
 
 **A gate is host execution.** :class:`Gate` carries the exact command the owner approved,
 with the script's source inside it, as scheduled scripts do (``jobs_scripts``). It never
@@ -152,7 +152,8 @@ def bind_file(line: str) -> str:
 
 # ── looking ──────────────────────────────────────────────────────────────────
 
-def _open_bounded(path: str) -> bytes:
+def _open_bounded(path: str, *, read: bool = True) -> bytes:
+    """The bytes of the regular file at *path*; ``read=False`` only looks that it is one."""
     from agents.core.file_tools import FileScope, FileScopeError
 
     try:
@@ -173,6 +174,8 @@ def _open_bounded(path: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ProbeMiss("it is not a regular file")
+        if not read:
+            return b""
         if info.st_size > MAX_PROBE_BYTES:
             raise ProbeMiss(f"the file is over {MAX_PROBE_BYTES // (1024 * 1024)} MB, "
                             "the most a check reads")
@@ -191,11 +194,15 @@ def _json_same(found: Any, want: Any) -> bool:
         return found is want
     if isinstance(found, numbers) and isinstance(want, numbers):
         return found == want
+    if isinstance(found, list) and isinstance(want, list):
+        return len(found) == len(want) and all(map(_json_same, found, want))
+    if isinstance(found, dict) and isinstance(want, dict):
+        return found.keys() == want.keys() and all(_json_same(found[k], want[k]) for k in want)
     return type(found) is type(want) and found == want
 
 
 def _look(check: _File) -> bool:
-    data = _open_bounded(check.path)
+    data = _open_bounded(check.path, read=check.form != "file exists")
     if check.form == "file exists":
         return True
     if check.form == "file sha256":
@@ -217,7 +224,11 @@ def _look(check: _File) -> bool:
             value = value[int(part)]
         else:
             raise ProbeMiss("the file has no value under that key")
-    if not _json_same(value, json.loads(check.want)):
+    try:
+        same = _json_same(value, json.loads(check.want))
+    except RecursionError:
+        raise ProbeMiss("the value is nested too deeply to compare") from None
+    if not same:
         raise ProbeMiss("the file has another value under that key")
     return True
 
@@ -271,7 +282,11 @@ class Gate:
 
     @property
     def source(self) -> str:
-        return _source_of(self.command)
+        return _argv_of(self.command)[3]
+
+    @property
+    def program(self) -> str:
+        return _argv_of(self.command)[0]
 
     @property
     def args(self) -> dict[str, Any]:
@@ -305,13 +320,13 @@ class Gate:
                 "risk_tier": 3, "autonomy_level": "ask"}
 
 
-def _source_of(command: str) -> str:
+def _argv_of(command: str) -> list[str]:
     from agents.core.environments.execution import parse_argv
 
     argv, refusal = parse_argv(command, windows=os.name == "nt")
     if refusal or len(argv) != 4 or argv[1:3] != ["-I", "-c"]:
         raise ProbeError("invalid_gate")
-    return argv[3]
+    return argv
 
 
 def terminal_ready() -> bool:
@@ -345,7 +360,7 @@ def bind_gate(line: str, check: str) -> Gate:
         command = snapshot_script(script, cwd=cwd)["command"]
     except (ValueError, SyntaxError, OSError) as exc:
         raise ProbeError(f"gate_script_refused:{str(exc)[:200] or type(exc).__name__}") from None
-    source = _source_of(command)
+    source = _argv_of(command)[3]
     return Gate(check=check, script=script, cwd=cwd, command=command,
                 sha256=hashlib.sha256(source.encode("utf-8")).hexdigest())
 
