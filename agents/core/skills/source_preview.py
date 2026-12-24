@@ -123,23 +123,33 @@ def locate(tap: str, skill: str) -> Source:
         entry = next((e for e in pin.skills if e.slug == skill), None)
         if entry is None:
             raise taps.TapRefused("skill_not_in_tap")
+        why = _left_out(skill)
         return Source(tap, skill, "official", pin.repository, pin.commit, _folder(entry.path),
-                      ((entry.path, entry.content_sha256), *entry.files))
+                      ((entry.path, entry.content_sha256), *entry.files), installable=not why, reason=why)
     row, pin = taps.install_pin(tap, skill)
     if not isinstance(pin, dict):                       # a website or a registry (site_sources)
         listed = next(e for e in row["index"] if e.get("slug") == skill)
+        why = hermes_catalog.refused_by_owner(pin.url_of(pin.entry_path))
         return Source(tap, skill, row["trust"], pin.repo, pin.commit, _folder(pin.entry_path),
                       ((pin.entry_path, pin.content_sha256), *pin.references), urls=dict(pin.urls), kind=pin.kind,
+                      installable=not why, reason=why,
                       carries_code=bool(listed.get("carries_code")))
     listed = next((e for e in row.get("index") or [] if isinstance(e, dict) and e.get("slug") == skill), {})
+    why = hermes_catalog.refused_by_owner(taps._raw_url(row, pin["entry_path"]))
     return Source(tap, skill, row["trust"], pin["repo"], pin["commit"], _folder(pin["entry_path"]),
                   ((pin["entry_path"], pin["content_sha256"]),
                    *((r["path"], r["content_sha256"]) for r in pin["references"])),
-                  carries_code=bool(listed.get("carries_code")))
+                  installable=not why, reason=why, carries_code=bool(listed.get("carries_code")))
 
 
 def _folder(entry_path: str) -> str:
     return PurePosixPath(entry_path).parent.as_posix()
+
+
+def _left_out(skill: str) -> str:
+    """Why Nerva's own decision leaves an upstream skill out (H337); "" when it is offered."""
+    decided, why = hermes_catalog.decision(skill)
+    return why if decided == hermes_catalog.EXCLUDED else ""
 
 
 def _in_catalog(skill: str) -> Source:
@@ -148,15 +158,15 @@ def _in_catalog(skill: str) -> Source:
         entry = catalog.entry(skill)
         if entry is None:
             raise taps.TapRefused("skill_not_in_tap")
-        installable = entry.get("kind") == hermes_catalog.KIND_INSTRUCTION
-        local = hermes_catalog.verified_files(catalog, entry) if installable else {}
+        vendored = entry.get("kind") == hermes_catalog.KIND_INSTRUCTION
+        local = hermes_catalog.verified_files(catalog, entry) if vendored else {}
     except hermes_catalog.CatalogError as exc:
         raise taps.TapRefused("store_unavailable", "the vendored catalog does not match its manifest") from exc
     code = entry.get("kind") == hermes_catalog.KIND_UPSTREAM_ONLY
+    why = _left_out(skill) or ("" if vendored else "it carries code, which the catalog does not install" if code
+                               else str(entry.get("reason") or "it is not in the installable catalog"))
     return Source(taps.BUILTIN_CATALOG, skill, "official", str(catalog.index.get("repository") or ""),
-                  catalog.commit, str(entry.get("path") or ""), local=local, installable=installable,
-                  reason="" if installable else "it carries code, which the catalog does not install" if code
-                  else str(entry.get("reason") or "it is not in the installable catalog"),
+                  catalog.commit, str(entry.get("path") or ""), local=local, installable=not why, reason=why,
                   carries_code=code, about=entry)
 
 

@@ -827,7 +827,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog.add_argument("--search", "-q", default="", help="text in the slug, name, category, description or tags")
     catalog.add_argument("--category", "-c", default="", help="only this category (mlops, creative, ...)")
     catalog.add_argument("--kind", choices=("instruction", "upstream_only", "excluded"), default="",
-                         help="instruction (installable), upstream_only (carries code) or excluded")
+                         help="instruction (installable), upstream_only (carries code) or excluded (not offered)")
     catalog.add_argument("--recommended", action="store_true", help="only what Nerva recommends (H337)")
     catalog.add_argument("--limit", "-n", type=int, default=100, help="at most this many rows (1-100)")
     catalog.add_argument("--json", action="store_true")
@@ -6307,15 +6307,15 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump({"commit": catalog.get("commit"), "counts": catalog.get("counts"), "matched": matched,
                   "shown": len(shown), "truncated": matched > len(shown), "skills": shown})
         return EXIT_OK
-    counts = catalog.get("counts") if isinstance(catalog.get("counts"), Mapping) else {}
+    kinds = [hermes_catalog.shown_kind(row) for row in rows if isinstance(row, dict)]
     ctx.say(f"Hermes catalog @{_plain(str(catalog.get('commit') or '')[:8], 8)}: "
-            f"{_count_value(counts.get('instruction')) or 0} installable, "
-            f"{_count_value(counts.get('upstream_only')) or 0} carry code, "
-            f"{_count_value(counts.get('excluded')) or 0} excluded")
+            f"{kinds.count(hermes_catalog.KIND_INSTRUCTION)} installable, "
+            f"{kinds.count(hermes_catalog.KIND_UPSTREAM_ONLY)} carry code, "
+            f"{kinds.count(hermes_catalog.KIND_EXCLUDED)} not offered")
     for row in shown:
         kind = row.get("kind")
-        mark = "code" if kind == "upstream_only" else "excluded" if row.get("installable") is False \
-            else "installed" if row.get("installed_commit") else "install"
+        mark = "code" if kind == "upstream_only" else "installed" if row.get("installed_commit") \
+            else "excluded" if row.get("installable") is False else "install"
         where = f"{row.get('category')}/{row.get('slug')}" if row.get("category") else row.get("slug")
         line = f"  {mark:<9} {_plain(where, 70):<40} {_plain(row.get('description'), 90)}"
         ctx.say(line.rstrip())

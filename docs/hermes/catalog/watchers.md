@@ -17,11 +17,8 @@ None in this pin.
 
 ## Owner path in Nerva
 
-Open **HUD → Skills Import**, choose the exact name `watchers` from the pinned
-catalog, and request import. Remote import requires current admin, `skill.install`
-and governed network authorization. An allowed import writes a
-`PENDING_REVIEW` copy. The owner must inspect its pending detail and approve the
-matching source fingerprint separately before executable activation. The upstream
-tier above describes the source repository, not Nerva's default skill bundle.
+Nerva leaves this skill out: It carries programs. Nerva copies text and data only, and does this itself.
+`POST /skills/import` answers 422 `excluded` for it. How the decisions are made and changed is in
+[the Adopt lane guide](../ADOPT_LANE.md#what-nerva-recommends-offers-and-leaves-out-h337).
 
 [Back to the pinned catalog](README.md).

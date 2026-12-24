@@ -33,6 +33,8 @@
   "A special interest, not a personal assistant's work.": ["bioinformatics", "minecraft-modpack-server", "neuroskill-bci", "pokemon-player"]
  },
  "excluded": {
+  "The owner refused it on 2026-09-01 for the license of an earlier version. Taking it is a new decision of the owner.": [
+   "docx", "powerpoint", "xlsx"],
   "It carries programs. Nerva copies text and data only, and does this itself.": [
    "blocked-page-recovery", "comfyui", "github", "google-workspace", "grounded-citations", "microsoft-office", "stocks", "telephony", "watchers"],
   "It carries programs. Nerva copies text and data only.": [

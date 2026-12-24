@@ -245,7 +245,7 @@ def test_cli_browse_is_capped_at_100_and_says_so():
     hub = _catalog_hub()
     code, out, err = _cli(["skills", "catalog"], hub)
     assert code == EXIT_OK, err
-    assert "125 installable, 55 carry code, 5 excluded" in out
+    assert "113 installable, 55 carry code, 17 not offered" in out
     assert "showing 100 of 185" in out
     assert sum(1 for line in out.splitlines() if line.startswith("  ") and not line.startswith("   ")) == 100
     code, out, _ = _cli(["skills", "catalog", "--json"], hub)

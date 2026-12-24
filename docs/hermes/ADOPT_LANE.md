@@ -433,21 +433,35 @@ Nerva's existing skill import, without a second skills system.
 ### What Nerva recommends, offers and leaves out (H337)
 
 Every skill has one decision and its reason in `agents/core/skills/hermes_selection.json`: the 185 of the
-vendored catalog (pin `9c0560f8`) and the 25 that only the older pin still lists (`hermes_pin_v2.json`,
-v2026.8.31, which the remote import reads). The catalog is the current one. For a skill in both, install it
-from the catalog: 73 of the 165 changed upstream since the older pin.
+vendored catalog (pin `9c0560f8`), the 25 that only the older pin still lists (`hermes_pin_v2.json`,
+v2026.8.31, which the remote import reads), and `docx`, `powerpoint` and `xlsx`, which neither lists. The
+catalog is the current one. For a skill in both, install it from the catalog: 73 of the 165 changed upstream
+since the older pin.
 
 | Decision | Skills | What happens |
 |---|---|---|
 | `recommended` | 14 | first in the list, with the reason. Nothing is installed by itself |
 | `available` | 99 | installable. The reason says what it needs or whom it is for |
-| `excluded` | 97 | shown with the reason. Neither the catalog nor the remote import installs it (422 `excluded`, or `upstream_only` when it carries code) |
+| `excluded` | 100 | shown with the reason. Neither the catalog nor the remote import installs it (422 `excluded`, or `upstream_only` when it carries code) |
+
+The first comparison counted 58 core and 137 optional skills. The 58 core are the 54 bundled ones of the older
+pin and the four office skills the owner refused on 2026-09-01 (`docx`, `pdf`, `powerpoint`, `xlsx`); the
+137 optional the 136 of the pin and `blogwatcher`, which the current catalog holds again. The owner refused
+the four for the license of an earlier version. In v2026.8.31 their `SKILL.md` and `LICENSE` say MIT, Nous
+Research, but [the decision](../decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md)
+stands until the owner makes a new one, so no import takes them from Hermes's repository. Any other excluded
+skill can still come from its repository, as a source or an exact commit you name. That copies its text and
+references, never its programs, and it waits for your review.
 
 `nerva skills catalog --recommended` lists the first group. The bulk import stays out on purpose: each skill a
-model can see takes room in a local model's small window. To change a decision, move the slug in the file.
+model can see takes room in a local model's small window. To change a decision, move the slug in the file and
+run `python scripts/gen_hermes_catalog_docs.py`, which writes the pages in `docs/hermes/catalog/`. A skill that
+is installed already can still be repaired and updated after it is excluded, the four office skills apart.
 `tests/test_h337_skill_selection.py` fails while a skill of either pin has no decision or two, when one that is
 offered cannot be installed or would be hidden from the model, and when a license is not MIT or Apache-2.0. The
-licenses and their owners are in `agents/vendor/hermes/NOTICE.md`.
+licenses and their owners are in `agents/vendor/hermes/NOTICE.md`. The texts of the older pin are not in this
+repository: `scripts/scan_hermes_pin.py --write` reads each one, checked against its digest, and keeps the
+license it names in `tests/fixtures/hermes_pin_scan.json` (181 MIT, 9 Apache-2.0).
 
 ### What is in the catalog (pin `9c0560f8`)
 

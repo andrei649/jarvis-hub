@@ -316,6 +316,17 @@ describe('SkillsImportPanel — the vendored Hermes catalog', () => {
     await waitFor(() => expect(screen.getByText(/replaced SKILL.md \(a copy was kept\)/)).toBeTruthy());
   });
 
+  it('still offers the repair of an installed skill that was left out later, and no install', async () => {
+    const left = { ...CATALOG, skills: [{ ...CATALOG.skills[0], installed_commit: CATALOG.commit, installable: false,
+      decision: 'excluded', why: 'It opens this computer to the internet.' }] };
+    mockRoutes(() => null, { imported: [], hermes_catalog: left });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'excluded' } });
+    expect(btn('repair agentmail').disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'install agentmail' })).toBeNull();
+  });
+
   it('shows a skill that carries code with its code files and no install button', async () => {
     mockRoutes(() => null, { imported: [], hermes_catalog: CATALOG });
     render(<SkillsImportPanel />);

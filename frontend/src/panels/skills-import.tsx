@@ -814,7 +814,7 @@ export function SkillsImportPanel() {
                         {catBusy === String(r.slug) ? 'installing…' : 'install'}
                       </button>
                     )}
-                    {r.installable === true && r.installed_commit && (
+                    {r.kind === 'instruction' && r.installed_commit && (
                       <button className="tool-btn" disabled={!!catBusy}
                         aria-label={`repair ${r.slug}`}
                         onClick={() => catalogInstall(String(r.slug), true)}>

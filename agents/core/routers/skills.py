@@ -1084,6 +1084,9 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
     expected_pin = (RemoteSkillPin(pin.repository, pin.commit, entry.path,
                                    entry.content_sha256, entry.files)
                     if pin is not None and entry is not None else site_pin or remote_pin)
+    refused_why = hermes_catalog.refused_by_owner(expected_pin.url_of(expected_pin.entry_path))
+    if refused_why:
+        return JSONResponse({"ok": False, "error": refused_why, "reason": "excluded"}, status_code=422)
     expected_files = [{"path": path, "content_sha256": digest} for path, digest in expected_pin.references]
     expected_source = source if source in {"hermes", "openclaw"} else source.rsplit("/", 1)[-1]
     expected_install = {

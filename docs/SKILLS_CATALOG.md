@@ -44,8 +44,11 @@ By category:
 | `communication`, `data-science`, `dogfood`, `note-taking`, `smart-home` | 1 each | 1 each | 0 | 0 |
 | `web` | 1 | 0 | 1 | 0 |
 
+Of the 125, Nerva leaves out 12 by [its own decision](hermes/ADOPT_LANE.md#what-nerva-recommends-offers-and-leaves-out-h337),
+so 113 can be installed and 17 of the 185 are not offered. The tables above count kinds of file, not decisions.
+
 The live numbers are the catalog's own: `nerva skills catalog` prints them on its first line,
-and `GET /skills/imported` carries them as `hermes_catalog.counts`.
+and `GET /skills/imported` carries them as `hermes_catalog.decisions` (and the kinds as `counts`).
 
 ## The Skills page
 

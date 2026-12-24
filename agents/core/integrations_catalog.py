@@ -569,10 +569,11 @@ def skills_summary() -> dict:
 
         catalog = hermes_catalog.load()
         counts = dict(catalog.index.get("counts", {}))
+        offered = sum(bool(row["installable"]) for row in hermes_catalog.listing()["skills"])
         return {"id": "skills.hermes-catalog", "kind": KIND_SKILLS, "origin": ORIGIN_HERMES,
                 "display_name": "Hermes skills catalog", "available": True,
                 "commit": str(catalog.commit or "")[:8], "counts": counts,
-                "installable": int(counts.get("instruction", 0) or 0),
+                "installable": offered,
                 "status": "active", "where": "skills-import"}
     except Exception as exc:  # noqa: BLE001
         return {"id": "skills.hermes-catalog", "kind": KIND_SKILLS, "origin": ORIGIN_HERMES,

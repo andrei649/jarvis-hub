@@ -747,8 +747,7 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
                 results.append({"tap": BUILTIN_CATALOG, "trust": "official", "slug": r.get("slug"),
                                 "description": r.get("description") or "", "commit": listing_.get("commit"),
                                 "installable": bool(r.get("installable")), "install": "catalog",
-                                "reason": r.get("reason") or ("carries code" if r.get("kind") == "upstream_only"
-                                                              else ""),
+                                "reason": "" if r.get("installable") else r.get("why") or r.get("reason") or "",
                                 "required_env": r.get("required_env") or [],
                                 "injection_flags": r.get("injection_flags") or [], "_score": score})
     if tap in ("", BUILTIN_PIN):
@@ -759,9 +758,11 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
         for entry in pin.skills if pin else ():
             score = _score(needle, entry.slug, "", [entry.tier])
             if score is not None:
+                decided, why = hermes_catalog.decision(entry.slug)
+                offered = decided != hermes_catalog.EXCLUDED
                 results.append({"tap": BUILTIN_PIN, "trust": "official", "slug": entry.slug,
                                 "description": f"{entry.tier} · {pin.release_tag}", "commit": pin.commit,
-                                "installable": True, "install": "import", "reason": "",
+                                "installable": offered, "install": "import", "reason": "" if offered else why,
                                 "required_env": [], "injection_flags": [], "_score": score})
     with _LOCK:
         data = _read()
@@ -775,11 +776,14 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
             score = _score(needle, slug, str(entry.get("description") or ""), [])
             if score is None:
                 continue
-            ok = _valid_entry(entry)
+            ok, left_out = _valid_entry(entry), ""
+            if ok:
+                path = entry["entry_path"]
+                left_out = hermes_catalog.refused_by_owner((entry.get("urls") or {}).get(path) or _raw_url(row, path))
             results.append({"tap": row["id"], "trust": row["trust"], "slug": slug,
                             "description": _one_line(entry.get("description")), "commit": revision(row),
-                            "installable": ok, "install": "import",
-                            "reason": str(entry.get("refused") or ("" if ok else "invalid_index_entry")),
+                            "installable": ok and not left_out, "install": "import",
+                            "reason": str(entry.get("refused") or left_out or ("" if ok else "invalid_index_entry")),
                             "required_env": list(entry.get("required_env") or [])[:32],
                             "injection_flags": list(entry.get("injection_flags") or [])[:8],
                             "carries_code": bool(entry.get("carries_code")), "_score": score})
