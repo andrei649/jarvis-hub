@@ -2205,6 +2205,27 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "NERVA_LM_STUDIO_API_KEY": {
+   "aliases": [
+    "JARVIS_LM_STUDIO_API_KEY"
+   ],
+   "namespace": "hub",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the server is asked without a key",
+   "default_varies": false,
+   "applies": {
+    "feature": "Local models",
+    "when": "a local model server is used",
+    "platform": "any",
+    "takes_effect": "at once when changed in Nerva or with `nerva config set`, else after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Local model servers: address and key",
+   "purpose": "Key of the hub's LM Studio server (or the vLLM or llama.cpp server in its place), when it asks for one. Sent only to NERVA_LM_STUDIO_URL, or without it to port 1234 of this computer.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "NERVA_LM_STUDIO_URL": {
    "aliases": [
     "JARVIS_LM_STUDIO_URL"
@@ -2221,10 +2242,10 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "",
+   "section": "Local model servers: address and key",
    "purpose": "Address of the LM Studio server; it wins over the llm.lm_studio_url setting.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": ".env.example"
   },
   "NERVA_LOCAL_IMAGE_BACKENDS": {
    "aliases": [
@@ -3255,6 +3276,27 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "NERVA_OLLAMA_API_KEY": {
+   "aliases": [
+    "JARVIS_OLLAMA_API_KEY"
+   ],
+   "namespace": "hub",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the server is asked without a key",
+   "default_varies": false,
+   "applies": {
+    "feature": "Local models",
+    "when": "a local model server is used",
+    "platform": "any",
+    "takes_effect": "at once when changed in Nerva or with `nerva config set`, else after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Local model servers: address and key",
+   "purpose": "Key of the hub's own Ollama server, when it asks for one. Sent only to NERVA_OLLAMA_URL, or without it to port 11434 of this computer; the key of Ollama's cloud is OLLAMA_API_KEY.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "NERVA_OLLAMA_URL": {
    "aliases": [
     "JARVIS_OLLAMA_URL"
@@ -3271,10 +3313,10 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "",
+   "section": "Local model servers: address and key",
    "purpose": "Address of the Ollama server; it wins over the llm.ollama_url setting.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": ".env.example"
   },
   "NERVA_ORACLE_WATCH": {
    "aliases": [
@@ -5278,11 +5320,11 @@
    "namespace": "hub",
    "type": "int",
    "default": null,
-   "default_rule": "computed: what the graphics card reports, else 24576",
+   "default_rule": "computed: what the graphics card reports, else 24576 for the model manager and 0 (no card) when a model is loaded",
    "default_varies": false,
    "applies": {
     "feature": "Local models",
-    "when": "the model manager is on (NERVA_MODEL_MANAGER)",
+    "when": "always",
     "platform": "any",
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
