@@ -662,6 +662,61 @@ describe('managing one MCP server', () => {
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/admin/mcp'))).toBe(false);
   });
 
+  it('adds a local server that asks before each tool that can make changes, and then offers Allow once (SW-04)', async () => {
+    const WRITE = { ...TOOL, name: 'send', read_only: false };
+    const servers = [];
+    let typed;
+    const calls = hub((url, method, body) => {
+      if (url.endsWith('/api/admin/mcp/reviews')) { typed = body; return { status: 200, body: { ok: true, review: { ...REVIEW, server: 'mine', kind: 'typed', trust: body.trust, tools: [WRITE] } } }; }
+      if (url.endsWith('/reviews/rev-1/install')) {
+        servers.push({ ...ROW, ...typed, auth: 'none', secrets: [], options: {}, tools: [{ name: 'send', description: '', read_only: false, definition_digest: 'a'.repeat(64), input_schema: { type: 'object' } }] });
+        return { status: 200, body: { ok: true, message: 'installed' } };
+      }
+      return url.endsWith('/api/admin/mcp') && method === 'GET' ? { status: 200, body: { servers } } : base(url, method);
+    });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'add a server' }));
+    const form = within(screen.getByRole('region', { name: 'add an MCP server' }));
+    fireEvent.change(form.getByLabelText('Name'), { target: { value: 'mine' } });
+    fireEvent.change(form.getByLabelText('Kind'), { target: { value: 'local' } });
+    fireEvent.change(form.getByLabelText('Command'), { target: { value: 'C:\\tools\\mine.exe D:\\data' } });
+    const ask = form.getByRole('checkbox', { name: 'Ask before each tool that can make changes' });
+    expect([ask.checked, form.getByLabelText('Trust').value]).toEqual([false, 'read-only']);
+    fireEvent.change(form.getByLabelText('Trust'), { target: { value: 'full' } });
+    expect(ask.checked).toBe(false);
+    fireEvent.click(ask);
+    expect(form.getByText(/press Allow once or Allow session for it on this page/)).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'choose its tools…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install with 1 tool' }));
+    expect(await screen.findByRole('button', { name: 'Allow send once' })).toBeTruthy();
+    expect(sent(calls, 'POST', '/api/admin/mcp/reviews').body).toEqual({ name: 'mine', transport: 'stdio', command: 'C:\\tools\\mine.exe D:\\data', trust: 'full', require_tool_consent: true });
+  });
+
+  it('turns asking on and off for a saved server, and sends it only when it was changed (SW-04)', async () => {
+    const on = { ...ROW, trust: 'full', require_tool_consent: true };
+    const calls = withRow(on, (url, method) => method === 'PATCH' && { status: 200, body: { ok: true, message: 'saved' } });
+    render(<McpPanel />);
+    const open = async () => { fireEvent.click(await screen.findByRole('button', { name: 'edit remote' })); return within(screen.getByRole('region', { name: 'edit remote' })); };
+    let form = await open();
+    const ask = () => form.getByRole('checkbox', { name: 'Ask before each tool that can make changes' });
+    expect(ask().checked).toBe(true);
+    fireEvent.change(form.getByLabelText('Timeout (s)'), { target: { value: '45' } });
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'edit remote' })).toBeNull());
+    form = await open();
+    fireEvent.click(ask());
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { timeout: 45, revision: 'rev-1' }, { require_tool_consent: false, revision: 'rev-1' }]));
+  });
+
+  it('offers no Allow button for a tool the read-only setting blocks anyway (SW-04)', async () => {
+    withRow({ ...ROW, require_tool_consent: true, tools: [{ name: 'send', read_only: false, definition_digest: 'a'.repeat(64) }] });
+    render(<McpPanel />);
+    expect(await screen.findByText(/Blocked by the read-only setting/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Allow send once' })).toBeNull();
+  });
+
   it('shows the log with the class of each failure and the masked output', async () => {
     withRow(ROW, (url) => url.endsWith('/remote/log') && { status: 200, body: { events: [{ at: 1, event: 'failed', count: 3, failure: FAILURE }, { at: 2, event: 'connected', count: 1 }], output: ['cannot use [REDACTED]'] } });
     render(<McpPanel />);

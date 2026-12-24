@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -141,6 +142,59 @@ _SSH_KEY = re.compile(r"\b(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-ed25
 CONFIG_FINDINGS = ("shell_egress", "encoded_command", "network_tool_command",
                    "privilege_escalation", "persistence_path", "loader_injection_env",
                    "embedded_ssh_key", "unparsed_wrapper", "env_write_refused")
+
+
+#: Whether this hub reads a typed command the way a Windows program does.
+WINDOWS = os.name == "nt"
+
+
+def split_command(command: str) -> list[str]:
+    """The program and arguments of a server's command line: what is checked and what is started.
+
+    On a Windows hub a backslash is an ordinary character, so ``C:\\tools\\server.exe`` stays whole;
+    only before a double quote does it escape, by the rule of Microsoft's C runtime (``\\"`` is a
+    quote, ``\\\\"`` a backslash and the end of the quoted part). Single quotes group words too,
+    because the hub saves the commands it builds with ``shlex.join``. Elsewhere it is ``shlex``.
+    Raises ``ValueError`` when a quote is not closed."""
+    import shlex
+
+    if not WINDOWS:
+        return shlex.split(command)
+    words: list[str] = []
+    word: list[str] | None = None
+    quote = ""
+    at = 0
+    while at < len(command):
+        char = command[at]
+        at += 1
+        if not quote and char in " \t\r\n":
+            if word is not None:
+                words.append("".join(word))
+            word = None
+            continue
+        word = [] if word is None else word
+        if char == "\\" and quote != "'":
+            run = 1
+            while command[at:at + 1] == "\\":
+                run, at = run + 1, at + 1
+            if command[at:at + 1] == '"':
+                word.append("\\" * (run // 2))
+                if run % 2:
+                    word.append('"')
+                    at += 1
+            else:
+                word.append("\\" * run)
+        elif quote and char == quote:
+            quote = ""
+        elif not quote and char in "\"'":
+            quote = char
+        else:
+            word.append(char)
+    if quote:
+        raise ValueError("No closing quotation")
+    if word is not None:
+        words.append("".join(word))
+    return words
 
 
 def _base(argv0: str) -> str:

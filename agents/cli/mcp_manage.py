@@ -21,6 +21,9 @@ BASE = "/api/admin/mcp"
 WAIT = 660.0
 ACTIONS = frozenset({"list", "add", "choose", "test", "edit", "connect", "disconnect", "refresh", "tools", "logs",
                      "revoke", "remove", "logout"})
+#: What the switch means for the owner, said when it is turned on.
+ASKS = ("each call of a tool that can make changes now needs Allow once or Allow session on the MCP page, "
+        "given before you accept its approval card (at read-only trust such calls are refused anyway)")
 _ALIASES = {"ls": "list", "configure": "edit", "reconnect": "connect", "rm": "remove"}
 
 
@@ -67,6 +70,9 @@ def _settings(parser) -> None:
     where.add_argument("--url", help="a remote server's address (Streamable HTTP)")
     where.add_argument("--command", help="a local server's command line")
     parser.add_argument("--trust", choices=("read-only", "full"))
+    parser.add_argument("--ask-before-changes", action=argparse.BooleanOptionalAction, default=None,
+                        help="ask before each tool that can make changes: such a call also needs Allow once "
+                             "or Allow session on the MCP page (off unless you turn it on)")
     parser.add_argument("--auth", choices=("none", "oauth", "api_key"), help="how a remote server signs you in")
     parser.add_argument("--key-header", metavar="HEADER",
                         help="the header the key travels in (default Authorization: Bearer)")
@@ -95,7 +101,8 @@ def _body(ns, ctx) -> dict:
         body.update(transport="streamable-http", url=ns.url)
     if ns.command:
         body.update(transport="stdio", command=ns.command)
-    for option, field in (("trust", "trust"), ("auth", "auth"), ("key_header", "key_header"),
+    for option, field in (("trust", "trust"), ("ask_before_changes", "require_tool_consent"),
+                          ("auth", "auth"), ("key_header", "key_header"),
                           ("allow", "tools_allow"), ("deny", "tools_deny"), ("timeout", "timeout"),
                           ("connect_timeout", "connect_timeout")):
         value = getattr(ns, option)
@@ -215,8 +222,12 @@ def _add(ns, ctx):
     if ns.unchecked:
         return _ask(ctx, "POST", BASE, {**body, "unchecked": True})
     from .mcp_catalog import REVIEWS, choose_tools
+    from .nerva import EXIT_OK
 
-    return choose_tools(ns, ctx, ctx.client(), REVIEWS, body)
+    code = choose_tools(ns, ctx, ctx.client(), REVIEWS, body)
+    if code == EXIT_OK and ns.ask_before_changes and not ns.json:
+        ctx.say(ASKS)
+    return code
 
 
 def _choose(ns, ctx):
@@ -283,6 +294,8 @@ def _show_message(ns, ctx, reply) -> int:
     out.write(_clean(reply.get("message") or reply.get("error") or f"'{ns.server}': {said}", 900) + "\n")
     if done and reply.get("failure"):
         show_failure(out, reply["failure"])
+    if not done and getattr(ns, "ask_before_changes", None):
+        ctx.say(ASKS)
     return done
 
 
@@ -323,6 +336,8 @@ def _show_list(ns, ctx, reply) -> int:
                  else "imported, waits for you" if row.get("imported") else "not connected")
         ctx.say(f"{_clean(row.get('name'), 40):<20} {state:<24} {_clean(row.get('trust'), 10):<10} "
                 f"{_clean(row.get('url') or row.get('command'), 90)}")
+        if row.get("require_tool_consent") is True:
+            ctx.say("    asks before each tool that can make changes")
         if failure:
             ctx.say(f"    {_clean(failure.get('message'))} {_clean(failure.get('fix'))}")
     return 0

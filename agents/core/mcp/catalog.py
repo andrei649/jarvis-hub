@@ -89,10 +89,10 @@ def _write_refused(name: str) -> bool:
 
 def _command_assignments(command: Any, args: Any = ()) -> list[str]:
     """The variables ``env NAME=VALUE …`` in a command line sets for the server it starts."""
-    from agents.core.mcp.guard import assigned_env_names
+    from agents.core.mcp.guard import assigned_env_names, split_command
 
     try:
-        return assigned_env_names([*shlex.split(str(command or "")), *[str(arg) for arg in args]])
+        return assigned_env_names([*split_command(str(command or "")), *[str(arg) for arg in args]])
     except ValueError:                       # unbalanced quotes: the launch check refuses the line
         return []
 

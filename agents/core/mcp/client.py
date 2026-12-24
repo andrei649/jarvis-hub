@@ -55,7 +55,6 @@ import math
 import os
 import re
 import secrets
-import shlex
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -74,7 +73,7 @@ from agents.core.automation_contracts import (
 from agents.core.env_alias import canonical
 from agents.core.env_config import env_flag, env_list, in_use, process_env, resolve_spellings
 from agents.core.mcp import process_guard, protocol
-from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool
+from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool, split_command
 from agents.core.mcp.host_requests import (
     ElicitationConfig,
     MCPHost,
@@ -223,7 +222,8 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
 
     *strict* (the add and reload paths) refuses the first malformed key by name; otherwise
     (loading the saved list at start) a malformed key is dropped with a warning and the
-    server keeps working on the defaults.
+    server keeps working on the defaults, except that a malformed ``require_tool_consent``
+    counts as ``true``.
 
     TLS: ``ssl_verify`` is ``true`` (default) or the absolute path of a CA bundle the
     server's certificate is checked against (in addition to the default store and the
@@ -272,6 +272,8 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
             out["require_tool_consent"] = consent
         else:
             problems.append("require_tool_consent")
+            # Not a choice to stop asking, so a saved server keeps asking.
+            out["require_tool_consent"] = True
     max_spend = cfg.get("max_chat_spend_usd")
     if max_spend is not None:
         parsed_spend = _valid_usd(max_spend, _MAX_CHAT_SPEND_USD)
@@ -308,7 +310,8 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
     if problems:
         if strict:
             return {}, f"invalid_option:{problems[0]}"
-        logger.warning("MCP server %s: ignoring malformed %s", cfg.get("name"), ", ".join(problems))
+        logger.warning("MCP server %s: ignoring malformed %s%s", cfg.get("name"), ", ".join(problems),
+                       "; it keeps asking before each change" if "require_tool_consent" in problems else "")
     return out, None
 
 
@@ -1435,7 +1438,7 @@ class MCPServer:
         if not command or any(ch in command for ch in _SHELL_METACHARS):
             return None
         try:
-            argv = shlex.split(command)
+            argv = split_command(command)
         except ValueError:
             return None
         if not argv or any("\x00" in part for part in argv):

@@ -90,7 +90,7 @@ h provider custom configure k --revision 1 --header "A: b"
 h mcp install x --input A=b
 h mcp add x --url https://mcp.example --trust read-only --auth oauth --key-header X-A --secret S --allow a --deny b --timeout 5 --connect-timeout 5 --test
 h mcp add x --url https://mcp.example --tools a --yes
-h mcp add x --url https://mcp.example --unchecked
+h mcp add x --url https://mcp.example --unchecked --no-ask-before-changes
 h mcp edit x --url https://mcp.example --test
 r moa list --offline
 w moa activate --clear --offline

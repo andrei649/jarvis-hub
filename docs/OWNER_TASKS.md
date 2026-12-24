@@ -664,13 +664,11 @@ Start the trial profile with `python scripts/nerva.py profile start trial --port
    Expect no result. If the report says `File logging is off`, step 1 did not take effect and the search proves nothing. On the map press **Connect Obsidian** again, then **Disconnect** in the window that opens.
 6. Open **Build**, then **Import skills**. Under SHIPPED OPTIONAL SKILLS press **install for review** beside `health`. Then open **Build**, **Pending skills**, press **Review**, read the files and press **Approve**. In chat send `analyze 60,70,80`. The answer must contain `medie 70.0`, which is the average.
 7. The first line below turns on the use of tools in chat, which is off in a new profile. Wait 30 seconds after it. Your local model must be able to call tools. If it cannot, the chat says so.
-   Choose an MCP server you already use that keeps a log of its own and needs no key, and turn off its access to anything important. Nerva does not start a local server that would hold a real key and answers `raw_credential_refused`. The page can add a server, but it cannot switch on the consent that this step tests, so add the server here, with forward slashes in the paths:
+   Choose an MCP server you already use that keeps a log of its own and needs no key, and turn off its access to anything important. Nerva does not start a local server that would hold a real key and answers `raw_credential_refused`.
    ```powershell
    python scripts/nerva.py -p trial config set llm.tool_loop_enabled true
-   $body = @{ name = "trialtool"; command = "C:/path/to/program.exe C:/path/to/arguments"; trust = "full"; require_tool_consent = $true } | ConvertTo-Json
-   Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8130/api/admin/mcp -ContentType "application/json" -Body $body
    ```
-   Open **Connect**, then **MCP servers**, press **connect** and open its list of tools. A tool marked **Server reports read-only** needs no consent. A tool marked **May make changes** has **Allow once**, **Allow session** and **Revoke**.
+   Open **Connect**, then **MCP servers**, and press **add a server**. Write `trialtool` in **Name**, set **Kind** to **local**, and write the program and its arguments in **Command**, for example `C:\path\to\program.exe C:\path\to\folder`. Put a path with a space in double quotes. Set **Trust** to **all tools**, tick **Ask before each tool that can make changes**, press **choose its tools…**, then the **Install with** button. Open the server's list of tools. A tool marked **Server reports read-only** needs no consent. A tool marked **May make changes** has **Allow once**, **Allow session** and **Revoke**.
 8. In chat ask for one read. Ask for one write without pressing Allow, and reject the card if one appears. Press **Allow once** for that tool, then **Revoke** beside the same tool. Restart the hub, press **connect** and ask for the write again, rejecting any card. Read the server's own log. It must show the read and no write.
 
 It worked if no old fact came back, the word was found nowhere outside the map while logging was on, and the server's log has no refused call.

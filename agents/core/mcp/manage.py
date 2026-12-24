@@ -44,7 +44,8 @@ _WORDS: dict[str, tuple[str, str, str]] = {
     "token_origin_mismatch": (AUTH, "The stored sign-in belongs to another address, so it was not sent.", _SIGN_IN),
     "secret_missing": (AUTH, "A key this server needs is not set.", "Edit the server and type the key."),
     "unsafe_command": (CONFIGURATION, "The command line holds a shell character or cannot be read.",
-                       "Edit the command: a program and its arguments, no pipes or redirects."),
+                       "Edit the command: a program and its arguments, no pipes or redirects. Put a path with a space or "
+                       "an apostrophe in double quotes."),
     "missing_command": (CONFIGURATION, "No command is set.", "Edit the server and give its command."),
     "command_not_found": (CONFIGURATION, "The program is not installed on the hub, or its name is misspelled.",
                           "Check the command, or install the program on the hub's machine."),

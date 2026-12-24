@@ -80,13 +80,13 @@ export function FailureNote({ failure }: { failure?: Failure | null }) {
 const list = (text: string) => text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
 
 type Draft = {
-  name: string; remote: boolean; url: string; command: string; trust: string; auth: string; keyHeader: string;
+  name: string; remote: boolean; url: string; command: string; trust: string; ask: boolean; auth: string; keyHeader: string;
   allow: string; deny: string; timeout: string; key: string; secretName: string; secretValue: string; removed: string[]; keep: boolean;
 };
 
 const draftOf = (s: any): Draft => ({
   name: s?.name || '', remote: s ? s.transport === 'streamable-http' : true, url: s?.url || '', command: s?.command || '',
-  trust: s?.trust || 'read-only', auth: s?.auth || 'none', keyHeader: s?.key_header || '',
+  trust: s?.trust || 'read-only', ask: s?.require_tool_consent === true, auth: s?.auth || 'none', keyHeader: s?.key_header || '',
   allow: (s?.tools_allow || []).join('\n'), deny: (s?.tools_deny || []).join('\n'),
   timeout: s?.options?.timeout ? String(s.options.timeout) : '', key: '', secretName: '', secretValue: '', removed: [], keep: false,
 });
@@ -104,6 +104,7 @@ export function bodyOf(d: Draft, server?: any): Record<string, any> {
     if (d.auth === 'api_key' && d.keyHeader.trim() && d.keyHeader.trim() !== was?.keyHeader) body.key_header = d.keyHeader.trim();
   } else put('command', d.command.trim() !== was?.command, d.command.trim());
   put('trust', d.trust !== was?.trust, d.trust);
+  if (d.ask !== (was?.ask ?? false)) body.require_tool_consent = d.ask;
   if (d.allow.trim() !== (was?.allow || '')) body.tools_allow = list(d.allow).length ? list(d.allow) : null;
   if (d.deny.trim() !== (was?.deny || '')) body.tools_deny = list(d.deny).length ? list(d.deny) : null;
   if (d.timeout.trim() !== (was?.timeout || '')) body.timeout = d.timeout.trim() ? Number(d.timeout) : null;
@@ -199,6 +200,12 @@ export function ServerForm({ server, onDone, onReview, onCancel }: { server?: an
         <select id={id('trust')} value={d.trust} onChange={(ev) => set({ trust: ev.target.value })} style={inpS}>
           <option value="read-only">read-only tools</option><option value="full">all tools (changes ask for approval)</option>
         </select>))}
+      <label style={{ ...META, display: 'flex', gap: 6, marginTop: 4 }}>
+        <input type="checkbox" checked={d.ask} onChange={(ev) => set({ ask: ev.target.checked })} /> Ask before each tool that can make changes
+      </label>
+      {d.ask && <div style={{ ...META, color: 'var(--ink-2)' }}>{d.trust === 'full'
+        ? 'Before you accept the approval card of such a call, press Allow once or Allow session for it on this page. Otherwise the call is refused. A restart of the hub ends what you allowed. The server says which of its tools only read; those are not asked about.'
+        : 'At read-only trust such calls are refused anyway. This counts once Trust is set to all tools.'}</div>}
       {field('allow', 'Only tools', text('allow', { placeholder: 'all; or names and patterns, comma separated' }))}
       {field('deny', 'Hide tools', text('deny'))}
       {field('timeout', 'Timeout (s)', text('timeout', { inputMode: 'decimal' }))}

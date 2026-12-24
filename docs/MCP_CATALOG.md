@@ -220,6 +220,14 @@ findings. `POST /api/admin/mcp` alone saves nothing (428 `review_required`). For
 not running yet, `"unchecked": true` in the body (`nerva mcp add … --unchecked`) saves it without looking: its row then has no
 `tools_selected`, and its tools show when it connects. The catalog has no such way round.
 
+To be asked before each tool that can make changes, tick that box in the form or pass
+`--ask-before-changes`: [how it works](mcp-independent-consent.md#turn-it-on-for-your-own-server).
+
+A command is a program and its arguments. Put a part with a space in double quotes. On a Windows
+hub a backslash is part of the path, so `C:\tools\server.exe D:\data` can be typed as it is. Only before a
+double quote does it escape: write `"D:\my data\\"` for a quoted path that ends in a backslash. On other
+systems the command is split like a shell's, where a backslash outside quotes escapes the next character.
+
 An install goes through the same path as adding a server by hand: refused in safe mode, for a
 name the load set holds, when an administrator pinned `mcp.servers` (managed configuration, 409
 `managed`, audited), under the emergency stop, and for a name already in use (never overwritten:

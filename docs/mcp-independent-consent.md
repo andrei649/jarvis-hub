@@ -27,6 +27,25 @@ account, external service or real charge is involved.
 Here **expires** means the session grant stops matching after a session instance
 change. A grant has no time limit of its own. The budget uses configured synthetic prices.
 
+## Turn it on for your own server
+
+It is off until you turn it on, and a new server starts at **read-only tools**.
+
+- On the MCP page press **add a server**, or **edit or test** beside a saved one. Set **Trust** to
+  **all tools** and tick **Ask before each tool that can make changes**.
+- In a terminal: `nerva mcp add NAME --command "…" --trust full --ask-before-changes`, or
+  `nerva mcp edit NAME --ask-before-changes`. `nerva mcp list` says which servers ask.
+
+Each tool that can make changes then has **Allow once**, **Allow session** and **Revoke** in the server's list
+of tools on the page. Press **Allow once** before you accept the approval card, otherwise the call is
+refused with `consent_required`. The server itself says which of its tools only read data, and those are not
+asked about. At read-only trust all other tools are refused, with or without the switch.
+
+Raising the trust, choosing other tools, any other edit and a restart leave the switch as it is. To turn
+it off, untick it or run `nerva mcp edit NAME --no-ask-before-changes`. If the saved server list holds
+something unreadable there, such as `"yes"`, the server asks. Every edit that changes something ends what you
+had allowed.
+
 ## From the approval card to the server
 
 `tests/test_h554_independent_hub.py` starts where a chat starts: the model calls a

@@ -578,7 +578,7 @@ export function McpPanel() {
                       const costUsd = typeof t.cost_usd === 'number' ? t.cost_usd : (typeof priceInfo?.cost_usd === 'number' ? priceInfo.cost_usd : null);
                       const priceText = costUsd === null ? 'Price unknown' : (costUsd === 0 ? 'Free ($0.00 / call)' : `$${costUsd.toFixed(2)} / call`);
                       const reviewed = /^[a-f0-9]{64}$/.test(t.definition_digest ?? "");
-                      const needsConsent = s.require_tool_consent === true && t.read_only !== true;
+                      const needsConsent = s.require_tool_consent === true && s.trust !== 'read-only' && t.read_only !== true;
                       return (
                         <li key={t.name} style={{ marginBottom: 6 }}>
                           <bdi style={mono}>{t.name}</bdi>
