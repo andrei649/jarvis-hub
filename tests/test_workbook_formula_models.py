@@ -359,6 +359,13 @@ async def test_amounts_written_with_two_decimals_are_numbers_the_formulas_add_up
     assert _cells(create_xlsx(rows))["Sheet1"]["B2"].value == "1200.50"
 
 
+def test_a_result_that_rested_on_a_number_replaced_by_text_is_not_shown_as_current():
+    data = create_xlsx([["0.1", "=1/(1+A1)", "=B1*2", "=D2+1"], ["1", "2", "3", "4"]], allow_safe_formulas=True)
+    cells = _cells(edit_office(data, "xlsx", "A1", "20%"))["Sheet1"]
+    assert [(cells[at].formula, cells[at].value) for at in ("B1", "C1", "D1")] == [
+        ("1/(1+A1)", None), ("B1*2", None), ("D2+1", "5")]
+
+
 def test_a_circular_or_very_long_calculation_is_left_to_the_spreadsheet_app():
     cells = _cells(create_xlsx([["=B1+1", "=A1+1", "=A1"], ["1", "2", "=SUM(A2:B2)"]], allow_safe_formulas=True))["Sheet1"]
     assert [(cells[at].formula, cells[at].value) for at in ("A1", "B1", "C1")] == [("B1+1", None), ("A1+1", None), ("A1", None)]

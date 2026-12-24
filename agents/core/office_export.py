@@ -1166,7 +1166,7 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         text.set(_XML_SPACE, "preserve")
         text.text = _OOXML_ESCAPE.sub("_x005F_", replacement)
     parts[name] = _xml_bytes(root)
-    _refresh_results(parts, sheets)
+    _refresh_results(parts, sheets, (sheet or next(iter(sheets.values())), column, row))
 
 
 def _sheet_titles(parts: dict[str, bytes]) -> dict[str, str]:
@@ -1192,11 +1192,12 @@ def _stored_value(cell) -> Value:
         return OpaqueText(text)
 
 
-def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str]) -> None:
+def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Cell) -> None:
     """Work out the stored results again after an edit, when every formula is one Nerva can calculate.
 
-    Otherwise they stay as they were, as does one it cannot work out. Either way the app that opens
-    the workbook calculates it.
+    Otherwise they stay as they were, as does one it cannot work out, unless the reason is the text
+    now in the *edited* cell: that result is taken out. Either way the app that opens the workbook
+    calculates it.
     """
     from lxml import etree as ET
 
@@ -1231,7 +1232,7 @@ def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str]) -> None:
     changed = set()
     for key, result in calculate(cells, formulas).items():
         name, cell = elements[key]
-        if isinstance(result, NotCalculated):
+        if isinstance(result, NotCalculated) and result.args != (edited,):
             continue
         kind, cached = _cached_value(result) or ("n", "")
         stored = cell.find(f"{{{_SHEET_NS}}}v")

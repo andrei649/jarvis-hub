@@ -46,7 +46,10 @@ class FormulaError(ValueError):
 
 
 class NotCalculated(Exception):
-    """The value is left for the spreadsheet app: a cycle, too much work, or text it converts."""
+    """The value is left for the spreadsheet app: a cycle, too much work, or text it converts.
+
+    The argument, if any, is the cell that holds the text.
+    """
 
 
 class OpaqueText(str):
@@ -419,7 +422,7 @@ class _Workbook:
             if isinstance(value, str):
                 # Excel converts text such as "10%" or a date here; leave that to it.
                 if isinstance(value, OpaqueText) or any(char.isdigit() for char in value):
-                    raise NotCalculated
+                    raise NotCalculated((node.sheet or home, *node.first))
                 raise FormulaError("#VALUE!")
             return value or 0.0
         if isinstance(node, Signed):
