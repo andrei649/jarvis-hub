@@ -211,6 +211,8 @@ async def test_a_message_that_cannot_have_its_model_is_refused_before_anything_i
     await refused(409, f"ollama:{SHARED}", model=SHARED)                 # on both servers: say which
     await refused(409, "no provider named nobody", provider="nobody", model="m")
     await refused(409, "not this hub's cloud provider", provider="openrouter", model="a/b")
+    # Another name people use for a provider means that provider (H359).
+    await refused(409, "OpenRouter is not this hub's cloud provider", provider="Open-Router", model="a/b")
     await refused(409, "Anthropic is not set up", provider="claude", model="claude-opus-4-6")
     await refused(409, "Mixture-of-Agents", model="moa:council")
     monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
@@ -247,6 +249,50 @@ async def test_a_model_that_goes_down_after_the_check_refuses_the_message_and_no
     assert "Nothing was sent: Ollama is not running" in reply and "sent with this message" in reply
     assert "without one" in reply and "/model default" not in reply
     assert cloud.wire == [] == hub.lm.requests
+
+
+@on_the_hub
+@DOORS
+async def test_a_skill_or_plan_with_a_cloud_model_is_refused_with_the_true_reason(door, hub, path):  # noqa: F811
+    """The web chat sends a cloud model the owner's plain message only (chat_cloud_history)."""
+    cloud = await Cloud().attach(hub.orch)
+    hub.set("llm", chat_cloud_models=True)
+    session = await door.conversation("commands-in-the-cloud")
+    for message, more in (("/plan a trip", {}), ("/retry", {}), ("hello", {"preload_skills": ["weather-intel"]})):
+        answer = await door.post(path, message, session, provider="gemini", model="gemini-2.5-pro", **more)
+        assert answer.status_code == 409, answer.text
+        assert "answered only by a local model" in answer.json()["detail"]
+    await door.say(path, "/plan a trip", session, model="only-ollama")
+    assert hub.ollama.models_asked == ["only-ollama"] and cloud.wire == [] == hub.lm.requests
+
+
+@on_the_hub
+async def test_a_model_that_ollama_runs_in_its_own_cloud_is_not_taken_for_a_local_one(door, hub):  # noqa: F811
+    from agents.core.llm.local_model_inventory import get_local_model_inventory
+
+    session = await door.conversation("ollama-cloud")
+    away = "gpt-oss:120b-cloud"
+    hub.ollama.models += [away, "nomic-embed-text"]
+    try:
+        for body in ({"model": away}, {"model": away, "provider": "ollama"}):
+            answer = await door.post("/chat", "a private question", session, **body)
+            assert answer.status_code == 409 and "Ollama runs" in answer.text and "llm.chat_cloud_models is off" in answer.text
+        assert "Ollama runs" in (await door.say("/chat", f"/model ollama:{away}", session))["reply"]
+        await get_local_model_inventory(force_refresh=True)
+        offered = (await door.http.get("/api/chat/models", headers=OWNER)).json()["local"]
+        assert {"only-ollama"} <= {row["model"] for row in offered} and not {away, "nomic-embed-text"} & {
+            row["model"] for row in offered}
+        assert hub.ollama.requests == [] == hub.lm.requests
+
+        hub.set("llm", chat_cloud_models=True)
+        await door.say("/chat", "a public question", session, model=away)
+        assert hub.ollama.models_asked == [away]
+        answer = await door.post("/chat", "a private question", session, agent="frigga", model=away)
+        assert answer.status_code == 409 and "frigga answers only on this machine" in answer.text
+        assert "always a local model" in (await door.say("/chat", f"/model ollama:{away} --global", session))["reply"]
+    finally:
+        hub.ollama.models[-2:] = []
+        await get_local_model_inventory(force_refresh=True)
 
 
 @on_the_hub
@@ -298,6 +344,12 @@ async def test_a_message_that_waits_in_a_stopped_chat_goes_out_with_its_model(do
     assert added.status_code == 422                              # it is sent as it was written
     await door.say("/chat", "and now", session)
     assert hub.lm.models_asked == [SHARED]
+    # The model sent with "/queue send" is not added to a message that was written without one.
+    hub.lm.requests.clear()
+    held_input.pause(hub.orch, session, held_input.OWNER, surface="web")
+    await door.say("/chat", "as written", session)
+    assert "lm-studio" in (await door.say("/chat", "/queue send 2", session, model="only-ollama"))["reply"]
+    assert hub.lm.models_asked == [SHARED] and hub.ollama.models_asked == ["only-ollama"]
 
 
 @on_the_hub

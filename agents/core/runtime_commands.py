@@ -76,6 +76,24 @@ async def _other_name(prefix: str, rest: str, compatible: str, target: str) -> b
     return known and all(model != target for _server, model in (await _local_models())[0])
 
 
+async def _away_problem(orch: Any, provider: str, name: str, scope: str) -> str | None:
+    """Why a model that Ollama passes on to its own cloud cannot be chosen, or None. It is listed
+    by the server on this machine, and the text leaves this machine all the same."""
+    from .env_config import env_flag
+    from .llm.local_model_inventory import get_local_model_inventory
+
+    listing = await get_local_model_inventory()          # just read by _local_models
+    if not any(row.get("cloud") and (row.get("provider"), row.get("id")) == (provider, name)
+               for row in listing.get("models") or []):
+        return None
+    said = f"Ollama runs {name} in its own cloud, not on this machine"
+    if env_flag("JARVIS_STRICT_LOCAL", False):
+        return f"{said}, and this hub is strictly local (JARVIS_STRICT_LOCAL)"
+    if runtime._setting(orch, runtime.CLOUD_SETTING, False) is not True:
+        return f"{said}, and the admin setting {runtime.CLOUD_SETTING} is off"
+    return f"{said}, and a hub-wide choice is always a local model" if scope == "global" else None
+
+
 async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ",
                        named: str = "") -> dict[str, str]:
     """The provider and model *target* names, checked against what this hub can use now.
@@ -112,6 +130,8 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
             raise runtime.RuntimeChoiceError(
                 f"There is no model named {name[:80]} {where}. Installed: {known}. A cloud model is "
                 "named with its provider, as in gemini:<model>. Nothing changed.")
+        if problem := await _away_problem(orch, hosts[0], name, scope):
+            raise runtime.RuntimeChoiceError(f"{problem}; nothing changed.")
         from .llm import local_fitness
 
         unsafe = await local_fitness.refusal(hosts[0], name)       # H634
@@ -155,11 +175,14 @@ def asks_a_model(orch: Any, text: str) -> bool:
 
 
 def _provider_named(router: Any, name: str) -> str:
+    from .llm.catalog_identity import provider_id
     from .llm.providers import get_profile
 
     asked = name.strip().lower()
     provider = runtime.PROVIDER_ALIASES.get(asked, asked)
     compatible = str(getattr(router, "_compatible_provider_id", "") or "")
+    if provider != compatible and provider not in runtime.PROVIDER_LABELS:
+        provider = provider_id(provider) or provider            # H359: "glm", "open-router"
     if provider in runtime.PROVIDER_LABELS or provider == compatible:
         return provider
     try:
@@ -190,6 +213,7 @@ async def choose_for_message(orch: Any, model: str | None, provider: str | None,
 
     It selects among the routes ``/model`` may select, under the same rules; nothing is saved.
     :class:`~.session_runtime.RuntimeChoiceError` says why it cannot be used."""
+    from .llm.howard_model import cloud_name
     from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL, HybridRouter
 
     router = getattr(orch, "llm_router", None)
@@ -206,7 +230,7 @@ async def choose_for_message(orch: Any, model: str | None, provider: str | None,
         if agent == "howard" and label != f"ollama:{router.get_howard_model()}":
             raise runtime.RuntimeChoiceError("howard always works with his own local model "
                                              f"(ollama:{router.get_howard_model()}), so {label} cannot answer for him.")
-        if choice["provider"] not in runtime.LOCAL_PROVIDERS and (
+        if (choice["provider"] not in runtime.LOCAL_PROVIDERS or cloud_name(choice["model"])) and (
                 agent in LOCAL_ONLY_AGENTS or router.get_agent_policy(agent) == POLICY_LOCAL):
             raise runtime.RuntimeChoiceError(f"{agent} answers only on this machine, so {label} cannot answer for it.")
     except runtime.RuntimeChoiceError as exc:
@@ -229,7 +253,8 @@ async def message_models(orch: Any) -> dict[str, Any]:
     listing = await get_local_model_inventory()
     local = [{"provider": row["provider"], "model": row["id"], "about": row.get("details") or {}}
              for row in listing.get("models") or []
-             if row.get("provider") in runtime.LOCAL_PROVIDERS and row.get("available") is not False]
+             if row.get("provider") in runtime.LOCAL_PROVIDERS and row.get("available") is not False
+             and not row.get("cloud") and not row.get("embedding")]     # neither answers here
     allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True
     cloud = []
     for provider, slot, chosen in (("gemini", "_gemini_backend", "_gemini_model"),

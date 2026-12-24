@@ -9526,6 +9526,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/integrations/{entry_id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Integration Models
+         * @description H377: the models this provider says it has now, each with its price and capabilities. The
+         *     owner asks for it: it is one free read, with the key given for this provider.
+         */
+        post: operations["integration_models_api_admin_integrations__entry_id__models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/integrations/{entry_id}/test": {
         parameters: {
             query?: never;
@@ -16157,6 +16178,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chat/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chat Message Models
+         * @description H364: the models the owner may send one message with (``ChatRequest.model``).
+         */
+        get: operations["chat_message_models_api_chat_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/resolve": {
         parameters: {
             query?: never;
@@ -22222,6 +22263,10 @@ export interface components {
             agent: string;
             /** Reasoning */
             reasoning?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
             /** Session Id */
             session_id?: string | null;
             /** Expected Session Instance */
@@ -24911,6 +24956,10 @@ export interface components {
             agent: string;
             /** Message */
             message: string;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** ProcedureBody */
         ProcedureBody: {
@@ -26403,6 +26452,14 @@ export interface components {
              * Format: date-time
              */
             as_of: string;
+        };
+        /** TestBody */
+        TestBody: {
+            /**
+             * Model
+             * @default
+             */
+            model: string;
         };
         /** TimelineEntryCreate */
         TimelineEntryCreate: {
@@ -42901,7 +42958,7 @@ export interface operations {
             };
         };
     };
-    integration_test_api_admin_integrations__entry_id__test_post: {
+    integration_models_api_admin_integrations__entry_id__models_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -42911,6 +42968,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    integration_test_api_admin_integrations__entry_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -52711,6 +52803,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_message_models_api_chat_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

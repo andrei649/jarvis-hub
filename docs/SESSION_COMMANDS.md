@@ -541,12 +541,15 @@ model while `llm.chat_cloud_models` is off, and a cloud model for an agent that 
 refused with the reason, and the composer keeps your draft. A guest cannot send one. An effort the
 model cannot keep to is refused too, and an effort above what it takes is lowered to the closest one.
 The consent to include earlier messages names the model you chose for that message.
-A message that waits in a stopped chat keeps its model. The choice covers messages, skills, `/plan`
-and `/retry`; `/btw` stays on the local model, and a picture goes to the vision model.
+A message that waits in a stopped chat keeps its model, and gets none it was written without. The choice
+covers messages, skills, `/plan` and `/retry`, but only a local model answers a message that starts with `/`
+or carries a skill in the web chat, the desktop and the terminal: a cloud model is refused there with that
+reason. `/btw` stays on the local model, and a picture goes to the vision model.
 With `nerva chat -i` the two options cover every message from that terminal until you choose a model with `/model`.
 
 **Cloud models.** `/model gemini:…`, `anthropic:…` and `openrouter:…` are refused until an admin
 turns on `llm.chat_cloud_models`; turning it off again stops conversations already set to one.
+A model that Ollama runs in its own cloud (`…-cloud`, `…:cloud`) cannot be chosen while it is off either.
 The command never changes `llm.cloud_fallback`, a hub-wide choice is always local, and
 `frigga`, `ultron` and `howard` always answer locally. On the web chat, earlier messages still
 go to a cloud model only for a message where you allow it.

@@ -2049,11 +2049,16 @@ async def _message_model(req: ChatRequest, request: Request):
     if not _web_principal(request).admin:
         raise HTTPException(status_code=403, detail="message_model_owner_required")
     from agents.core.runtime_commands import asks_a_model, choose_for_message
-    from agents.core.session_runtime import RuntimeChoiceError
+    from agents.core.session_runtime import LOCAL_PROVIDERS, RuntimeChoiceError
     if not asks_a_model(orch, req.message):
         return None, None
     try:
-        return await choose_for_message(orch, req.model, req.provider, req.agent), None
+        choice = await choose_for_message(orch, req.model, req.provider, req.agent)
+        # chat_cloud_history.cloud_prompt refuses these to a cloud model, inside the turn.
+        if choice["provider"] not in LOCAL_PROVIDERS and (req.preload_skills or req.message.lstrip().startswith("/")):
+            raise RuntimeChoiceError("A message that starts with / or carries a skill is answered only by a local model "
+                                     f"in this chat, not by {choice['provider']}:{choice['model']}. Nothing was sent.")
+        return choice, None
     except RuntimeChoiceError as exc:
         return None, JSONResponse({"error": "message_model_unavailable", "detail": str(exc)}, status_code=409)
 
@@ -2078,7 +2083,7 @@ def _held_request(req: ChatRequest, request: Request) -> ChatRequest:
                                     or (found["agent"] or "jarvis") != req.agent):
         raise HTTPException(status_code=409, detail="held_message_changed")
     return req.model_copy(update={"message": found["text"], "agent": found["agent"] or "jarvis",
-                                  "held_id": found["id"], **found["options"]})
+                                  "held_id": found["id"], "model": None, "provider": None, **found["options"]})
 
 
 def _held_entry(req: ChatRequest, request: Request):
