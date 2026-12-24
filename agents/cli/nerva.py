@@ -508,7 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
         "env", help="every environment variable the hub reads: set or unset, where from, what it is for")
     config_env.add_argument("--set", action="store_true", help="only the variables that are set")
     config_env.add_argument("--credentials", action="store_true",
-                            help="offline credential sources and affected integrations, names only")
+                            help="offline: each credential, what stops without it, its source and how to set it (names only)")
     config_env.add_argument("--json", action="store_true")
     # H258 review m6 — the values a migration step could not carry, kept aside (masked).
     config_retired = config_verbs.add_parser(
