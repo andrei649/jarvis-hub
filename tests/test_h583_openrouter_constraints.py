@@ -175,6 +175,19 @@ async def test_a_stored_constraint_that_cannot_be_applied_is_answered_by_no_clou
             store(key, shipped)
 
 
+async def test_trying_openrouter_before_choosing_it_is_held_to_them_too(hub, openrouter):  # noqa: F811
+    address = "/api/admin/integrations/model.openrouter/try"
+    store("openrouter_only", ["anthropic"])
+    tried = await hub.app.post(address, json={"model": MODEL, "send": True})
+    assert tried.status_code == 200, tried.text
+    assert [request.body["provider"] for request in openrouter.seen] == [
+        {"only": ["anthropic"], "data_collection": "deny"}]
+    store("openrouter_only", None)
+    refused = await hub.app.post(address, json={"model": MODEL, "send": True})
+    assert refused.status_code == 409 and "llm.openrouter_only" in refused.text, refused.text
+    assert len(openrouter.seen) == 1
+
+
 async def test_correcting_the_stored_constraint_brings_openrouter_back_without_a_restart(
         hub, openrouter, gemini):  # noqa: F811
     router = await choose_openrouter(hub, openrouter_only="")

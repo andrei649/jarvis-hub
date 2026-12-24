@@ -645,6 +645,7 @@ def _as_if_chosen(router: Any, profile: Any, model: str) -> tuple[Any, Any]:
     adapters and the settings stay as they are. The caller closes the adapter."""
     from .backend_factory import BackendUnavailable, NotConfigured, construct_backend
     from .key_pools import router_pool
+    from .provider_routing import ProviderRoutingInvalid
 
     if profile.closed_models and model not in profile.closed_models:
         raise ProofRefused("no_model", f"{profile.display_name} takes only {_join(profile.closed_models)} here.")
@@ -654,7 +655,9 @@ def _as_if_chosen(router: Any, profile: Any, model: str) -> tuple[Any, Any]:
     except NotConfigured:
         raise ProofRefused("not_ready", f"No key is set for {profile.display_name} ({profile.auth_env}). "
                                         "Save it first.") from None
-    except BackendUnavailable:
+    except BackendUnavailable as exc:
+        if isinstance(exc.__cause__, ProviderRoutingInvalid):       # H583
+            raise ProofRefused("not_ready", f"Nothing was sent: {exc.__cause__.why}.") from None
         raise ProofRefused("not_ready", f"Nerva refuses to set up {profile.display_name} with this key or "
                                         "address.") from None
     shadow = copy.copy(router)
