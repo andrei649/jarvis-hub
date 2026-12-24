@@ -4950,8 +4950,7 @@ class Orchestrator:
                 model = self._agent_default_model(agent_id, agent)
 
                 checkpoint = self.checkpoints.load(agent_id, self.session_id)
-                if checkpoint:
-                    prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+                prompt = self._resumed_prompt(checkpoint, text, prompt)
 
                 prepared = plan.routes[agent_id] if plan is not None else None
                 if prepared is not None:
@@ -5066,11 +5065,7 @@ class Orchestrator:
                                     cached_turn_text,
                                     intent.context,
                                 )
-                                if checkpoint:
-                                    prompt = (
-                                        "[RESUMED FROM CHECKPOINT]\n"
-                                        f"{checkpoint['prompt']}\n---\n{prompt}"
-                                    )
+                                prompt = self._resumed_prompt(checkpoint, text, prompt)
                                 # DRA-24: what the cache is actually serving. The
                                 # binding was granted only after `_entry_matches`
                                 # verified the prefix digest and that
@@ -5189,6 +5184,8 @@ class Orchestrator:
                                    if prepared is not None else {}),
                                 **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
                             )
+                            if checkpoint:      # read once, as Agent.process does after a reply
+                                self.checkpoints.clear_agent_checkpoint(agent_id, self.session_id)
                         except BaseException:
                             self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
                                                    self._last_reported_usage.get(agent_id),
@@ -7898,22 +7895,10 @@ class Orchestrator:
 
         last_n = self.get_setting("memory.context_window", 6)
         def prior(value):
-            if not stream:
-                return value
-            entry = f"[user]: {text}"
-            stamped = session_runtime.without_current(value, text)
-            if stamped is not None:
-                return stamped
-            if value == entry:
-                return ""
-            return value[:-len(entry)-1] if value.endswith("\n" + entry) else value
+            return self._without_current_message(value, text)
 
         history = prior(await self._history_for_prompt(last_n, raw=True))
         rows = await self.memory.get_history(self.session_id, last_n)
-        if self.session_id in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {}) and rows and rows[-1].get("role") == "user" and rows[-1].get("content") == text:
-            from .foreign_history import render_turn
-            last = render_turn(rows[-1], tainted=True)
-            history = history[:-len(last)-1] if history.endswith("\n" + last) else ("" if history == last else history)
         snapshot = prompt_clock.get()
         instance = snapshot.instance_id if snapshot is not None else ""
         async def build(value):
@@ -7925,9 +7910,7 @@ class Orchestrator:
                 # H326: stream or not, the same prompt context (skills index and carry).
                 prompt = self._build_agent_prompt(agent, enriched, context)
                 if stream:
-                    checkpoint = self.checkpoints.load(aid, self.session_id)
-                    if checkpoint:
-                        prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+                    prompt = self._resumed_prompt(self.checkpoints.load(aid, self.session_id), text, prompt)
                 system = render_snapshot(append_reply_language(
                     _system_prompt_of(agent), (context or {}).get("_reply_language")), prompt_clock.get())
                 overhead = max(0, estimate_tokens(prompt) - estimate_tokens(value)) + estimate_tokens(system) + 64
@@ -7994,25 +7977,41 @@ class Orchestrator:
         cache contain prior context while the current request is appended once.
         """
         history_text = await self._history_for_prompt(last_n)
-        stamped = (session_runtime.without_current(history_text, current_user_text)
-                   if current_user_text is not None else None)
-        if stamped is not None:
-            history_text = stamped
-        elif current_user_text is not None:
-            sid = self.session_id if "_session_id_default" in self.__dict__ else None
-            if sid in getattr(
-                    getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):
-                from .foreign_history import render_turn
-                current_entry = render_turn({"role": "user", "content": current_user_text}, tainted=True)
-            else:
-                current_entry = f"[user]: {current_user_text}"
-            if history_text == current_entry:
-                history_text = ""
-            else:
-                suffix = f"\n{current_entry}"
-                if history_text.endswith(suffix):
-                    history_text = history_text[: -len(suffix)]
+        if current_user_text is not None:
+            history_text = self._without_current_message(history_text, current_user_text)
         return history_text, self._split_prompt_history(history_text)
+
+    def _without_current_message(self, history: str, text: str) -> str:
+        """Rendered history without *text* at its end.
+
+        A message is saved before its prompt is built, and the prompt ends with it: as the
+        last line of the history it would be there twice (D44). The same message sent just
+        before and never answered (the hub stopped in the middle) is the same request, so it
+        goes as well. Anything with a reply after it stays."""
+        sid = self.session_id if "_session_id_default" in self.__dict__ else None
+        if sid in getattr(getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):
+            from .foreign_history import render_turn
+            entry = render_turn({"role": "user", "content": text}, tainted=True)
+        else:
+            entry = f"[user]: {text}"
+        while history:
+            shorter = session_runtime.without_current(history, text)
+            if shorter is None:
+                if history == entry:
+                    return ""
+                if not history.endswith(f"\n{entry}"):
+                    break
+                shorter = history[:-len(entry) - 1]
+            history = shorter
+        return history
+
+    @staticmethod
+    def _resumed_prompt(checkpoint: Optional[dict], text: str, prompt: str) -> str:
+        """*prompt* after the one an interrupted turn left behind, unless that turn was asked
+        the same thing: then *prompt* already holds the request and its history."""
+        if not checkpoint or f"{text}\nRespond as " in checkpoint["prompt"]:
+            return prompt
+        return f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
 
     async def _call_agents_parallel(
         self, agent_ids: list[str], text: str, context: dict, plugin_data: dict = None
@@ -8028,8 +8027,8 @@ class Orchestrator:
         # CDX-3: honor memory.context_window like the main per-agent path (:850);
         # was a hard-coded 6, so changing the setting silently left this tail behind.
         managed = self.get_setting("memory.context_compression", False)
-        history = "" if managed else await self._history_for_prompt(
-            self.get_setting("memory.context_window", 6))
+        history = "" if managed else self._without_current_message(
+            await self._history_for_prompt(self.get_setting("memory.context_window", 6)), text)
         plugin_block = self._format_plugin_data(plugin_data or {})
         recall_block = "" if prepared_plan is not None else await self._recall_block(text)
         runtime_block = self._runtime_state_block() + self._language_block() + self._data_grounding_block(plugin_data or {})

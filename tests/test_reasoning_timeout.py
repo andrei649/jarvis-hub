@@ -77,7 +77,7 @@ def _orch(
         return None, models.get(agent_id, ""), routes.get(agent_id, "")
 
     async def _history(_n):
-        return "", []
+        return ""
 
     async def _text(_agent_id, text, **_kw):
         return text

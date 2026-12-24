@@ -537,7 +537,7 @@ async def test_recall_taint_survives_the_orchestrators_agent_gather():
             return "read a page"
 
     async def _history(_n):
-        return "", []
+        return ""
 
     async def _text(_agent_id, text, **_kw):
         return text
