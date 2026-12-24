@@ -128,11 +128,13 @@ _EARNED = re.compile(r"\b(?:salar|payroll|wages?|pensi|alocat|venit|income|incas
 _OWED = re.compile(r"\b(?:credit cards?|carduri de credit|card(?:ul)? de credit|loans?|mortgage|overdraft|imprumut\w*|"
                    r"credit ipotecar|credit de nevoi|descoperit de cont|linie de credit|line of credit)\b")
 
-_CODE = r"RON|LEI|EUR|USD|GBP|CHF|HUF|BGN|PLN|CZK|SEK|NOK|DKK|MDL|RSD|TRY|CAD|AUD|JPY"
+_CODE = r"RON|LEI|EUR|USD|GBP|CHF|HUF|BGN|PLN|CZK|SEK|NOK|DKK|MDL|RSD|TRY|CAD|AUD|JPY|UAH"
 _CODE_RE = re.compile(rf"(?<![A-Z])(?:{_CODE})(?![A-Z])")
+#: After the bank, each group has a digit, so that the currency written behind the number stays.
+_IBAN = re.compile(r"\b[A-Z]{2}\d{2} ?[A-Z0-9]{4}(?: ?(?=[A-Z]*\d)[A-Z0-9]{4})+(?: ?(?=[A-Z]*\d)[A-Z0-9]{1,3})?(?![A-Z0-9])", re.IGNORECASE)
 _SYMBOLS = {"€": "EUR", "$": "USD", "£": "GBP"}
 _AMOUNT_OF_MONEY = re.compile(rf"(?<![\w.,])(?:(?:\d{{1,6}}|\d[\d., ]*[.,]\d{{1,2}})\s*(?:{_CODE})(?![A-Z])|(?:{_CODE})\s*\d[\d., ]*[.,]\d{{1,2}}(?!\d))")
-_CURRENCY_NAMES = {"euro": "EUR", "euros": "EUR", "leu": "RON", "dollar": "USD", "dollars": "USD",
+_CURRENCY_NAMES = {"euro": "EUR", "euros": "EUR", "leu": "RON", "dollar": "USD", "dollars": "USD", "dolari": "USD",
                    "us dollar": "USD", "pound": "GBP", "pounds": "GBP", "pound sterling": "GBP"}
 #: A currency column holds one of these or a name above; any other word there means the
 #: columns of that line are not where the header says.
@@ -165,6 +167,12 @@ _PLAIN_WORDS = _ACCOUNT_WORDS | _BALANCE_NAME | _BALANCE_KINDS | {
     "economii", "savings", "checking", "depozit", "activ", "active", "personal", "de", "in"}
 #: A line between payments that has only these beside a currency starts the part of another account.
 _CAPTION_WORDS = _PLAIN_WORDS | _CURRENCY_WORDS | {"extras", "iban", "statement", "nr", "of", "no", "number"}
+#: A column named only with these holds other money of the same account, or a rate on it.
+_SAME_ACCOUNT = _BALANCE_KINDS | {
+    "blocat", "blocata", "blocate", "blocked", "held", "hold", "reserved", "rezervat", "rezervata", "descoperit", "overdraft",
+    "dobanda", "dobanzii", "interest", "rulaj", "turnover", "cashback"}
+_SAME_ACCOUNT_BESIDE = _SAME_ACCOUNT | _BALANCE_NAME | _ACCOUNT_WORDS | {
+    "suma", "sume", "sumele", "valoare", "amount", "funds", "fonduri", "rata", "de", "in", "of", "on", "zi", "luna", "credit"}
 _SUMMARY_WORDS = _TOTAL_WORDS | _BALANCE_WORDS | _BALANCE_KINDS | _CARD_WORDS | {
     "general", "generala", "grand", "overall", "net", "all", "toate", "account", "accounts", "cont", "conturi",
     "transactions", "tranzactii", "debit", "credit", "debitor", "creditor", "amount", "suma", "sume", "brought",
@@ -569,6 +577,23 @@ def _currency_at(name: str, line: int, header: list[str], cells: list[str], at: 
     return stated
 
 
+def _account_code(text: str) -> str:
+    """The currency of a text that says nothing but the account, its number and one currency,
+    also as a word or a symbol: ``Cont in euro``, ``Cont curent €``, ``Moneda: Euro``."""
+    text = _IBAN.sub(" ", text)
+    for symbol, code in _SYMBOLS.items():
+        text = text.replace(symbol, f" {code} ")
+    if re.search(r"\d", text) and not set(fold(text).split()) & (_ACCOUNT_WORDS | _BALANCE_NAME):
+        return ""                           # ``50 euro`` is an amount
+    codes = set()
+    for word in re.findall(r"[^\W\d_]+", text):
+        if fold(word) in _CURRENCY_NAMES or _CODE_RE.fullmatch(word.upper()):   # not every code: ADA is also a person
+            codes.add(_currency_code(word))
+        elif fold(word) not in _CAPTION_WORDS:
+            return ""
+    return codes.pop() if len(codes) == 1 else ""
+
+
 def _whose_currency(name: str, header: list[str], currency_at: int | None, used: list[int], amounts: list, others: dict,
                     rows: list) -> None:
     """Refuse a file whose currency column may be about another column of amounts than the *used*
@@ -580,12 +605,15 @@ def _whose_currency(name: str, header: list[str], currency_at: int | None, used:
         return
     named = set(fold(header[currency_at]).split()) - {w for at in used for w in fold(header[at]).split()} - {"de", "in", "of", "the"}
     for at, values in others.items():
+        words = set(fold(header[at]).split())
+        if words & _SAME_ACCOUNT and words <= _SAME_ACCOUNT_BESIDE:
+            continue
         same = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) < 0.005}
         differ = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) >= 0.005}
         nearer = abs(at - currency_at) < min(abs(c - currency_at) for c in used)
         reference = _whole([cells[at] for _, cells in rows]) and not all(_whole([cells[c] for _, cells in rows]) for c in used)
         if differ and not currency_of(header[at]) and (
-                named & set(fold(header[at]).split()) or nearer and not same & differ and (same or not reference)):
+                named & words or nearer and not same & differ and (same or not reference)):
             raise BankFileError(f"{name}: the {_named(header, currency_at)} may be the currency of the {_named(header, at)} and not "
                                 f"of the {_named(header, used[0])}; export the file with only one of these amounts and its currency")
 
@@ -602,10 +630,11 @@ def _stated_above(lines: list[list[str]]) -> str:
         if not about and not words & _BALANCE_NAME and any(_AMOUNT_OF_MONEY.search(cell.upper()) for cell in cells):
             continue                        # a fee or one purchase, which can be in another currency
         for cell in (re.sub(r"\blei\b", "LEI", cell) for cell in cells):
-            found = set(_CODE_RE.findall(cell.upper() if about else cell))
+            alone = {_account_code(cell)} - {""}
+            found = alone or set(_CODE_RE.findall(cell.upper() if about else cell))
             if about:
                 sure |= found
-            elif _currency_code(cell) in found or re.search(rf"(?<![A-Z])(?:{_CODE})\W*(?:[A-Z]{{2}}\d[\w ]*|\d+)?\W*$", cell):
+            elif alone or _currency_code(cell) in found or re.search(rf"(?<![A-Z])(?:{_CODE})\W*(?:[A-Z]{{2}}\d[\w ]*|\d+)?\W*$", cell):
                 likely |= found
     codes = {"RON" if code == "LEI" else code for code in sure or likely}
     return codes.pop() if len(codes) == 1 else ""
@@ -1388,16 +1417,16 @@ def _section_currency(cells: list[str], caption: bool, stated: str) -> str:
     rest of a payment's description (``Suma: 50,00 EUR``); one that could still be a caption leaves
     the currency not stated."""
     text = " ".join(cells)
+    alone = "" if any(_number_cell(cell) for cell in cells) else _account_code(text)
+    if caption and alone:
+        return alone
+    text = re.sub("€|\\beuros?\\b", " EUR ", text, flags=re.IGNORECASE)
     upper = text.upper() if caption or set(fold(text).split()) & _CURRENCY_WORDS else re.sub(r"\blei\b", "LEI", text)
     codes = {"RON" if code == "LEI" else code for code in _CODE_RE.findall(upper)}
     if len(codes) != 1:
         return "" if caption and codes - {stated} else stated
     code = codes.pop()
-    rest = _CODE_RE.sub(" ", re.sub(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,}[A-Z0-9 ]{0,4}(?![A-Z0-9])", " ", text.upper()))
-    if caption and not any(_number_cell(cell) for cell in cells) and all(
-            fold(word) in _CAPTION_WORDS for word in re.findall(r"[^\W\d]+", rest)):
-        return code
-    may_be = caption or cells[0].strip() or set(fold(text).split()) & (_ACCOUNT_WORDS | _CURRENCY_WORDS)
+    may_be = caption or alone or cells[0].strip() or set(fold(text).split()) & (_ACCOUNT_WORDS | _CURRENCY_WORDS)
     return "" if may_be and code != stated else stated
 
 
@@ -1422,6 +1451,8 @@ def _kept_lines(table: _Table, days: _Days, numbers: list[int], status_in: list[
             left_out += 1
             continue
         if _nothing_in(table.header, numbers, cells, called, when):
+            if when is None and not called:     # a section whose words stand under the amounts
+                stated = _section_currency(cells, bool(written), stated)
             left_out += 1
             continue
         if when is None and not written and any(_date_cell(cells[at]) for at in days.other):
@@ -1636,7 +1667,7 @@ def _account_column(header: list[str], rows: list) -> int:
 def _in_the_name(account: str) -> str:
     """The currency an account's name holds: ``Cont curent EUR``."""
     found = {"RON" if code == "LEI" else code for code in _CODE_RE.findall(re.sub(r"\blei\b", "LEI", account))}
-    return found.pop() if len(found) == 1 else ""
+    return found.pop() if len(found) == 1 else "" if found else _account_code(account)
 
 
 def _balance_columns(name: str, header: list[str], rows: list, account_at: int) -> list[int]:

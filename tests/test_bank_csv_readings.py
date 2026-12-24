@@ -114,6 +114,23 @@ READABLE = {
         "Comision transfer extern: 10,00 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "")]),
     "an opening balance in euros above the header is the currency": (
         "Sold initial;1.000,00 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "EUR")]),
+    "a section that writes its currency as a word": (
+        "Cont RON\nData;Suma;Descriere\n2026-12-01;-254,50;Hotel\nCont in euro;;\n2026-12-02;1.000,00;Sal\n"
+        "Cont curent $;;\n2026-12-03;5,00;Sal\nCont UAH;;\n2026-12-04;6,00;Sal\n",
+        [("12-01", -254.5, "RON"), ("12-02", 1000.0, "EUR"), ("12-03", 5.0, "USD"), ("12-04", 6.0, "UAH")]),
+    "a section with its currency in the column of the amounts": (
+        "Cont RON\nData;Suma;Descriere\n2026-12-01;-254,50;Hotel\n;Cont EUR;\n2026-12-02;1.000,00;Sal\n",
+        [("12-01", -254.5, "RON"), ("12-02", 1000.0, "")]),
+    "a description with a currency as a word leaves the currency open": (
+        "Cont RON\nData;Suma;Descriere\n2026-12-01;-254,50;Hotel\nPlata in euro;;\n2026-12-02;1.000,00;Sal\n"
+        "50 euro;;\n2026-12-03;1,00;Sal\n", [("12-01", -254.5, "RON"), ("12-02", 1000.0, ""), ("12-03", 1.0, "")]),
+    "the currency above the header as a word": (
+        "Titular;Alfa Euro\nMoneda;Euro\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "EUR")]),
+    "a holder with a currency in the name and a fee state none": (
+        "Titular;Alfa Euro\nComision;€ 10,00\nTaxa;5 euro\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "")]),
+    "money that is available beside the currency": (
+        "Data;Suma;Disponibil;Moneda\n2026-12-01;-45,90;900,00;RON\n2026-12-02;-10,00;70,00;RON\n",
+        [("12-01", -45.9, "RON"), ("12-02", -10.0, "RON")]),
     "an amount in the currency of the account beside it": (
         "Data;Suma;Moneda;Suma in lei\n2026-12-01;-100,00;EUR;-509,00\n2026-12-02;-45,90;RON;-45,90\n",
         [("12-01", -100.0, "EUR"), ("12-02", -45.9, "RON")]),
@@ -195,6 +212,12 @@ BALANCES = {
     "two sides that agree": ("Cont;Sold;D/C;Semn sold\nA1;1.250,00;D;-\nA2;5,00;C;+\n", [("A1", -1250.0, ""), ("A2", 5.0, "")]),
     "the currency in the account's name": (
         "Cont;Sold\nCont curent EUR;100,00\nCont curent RON;50,00\n", [("Cont curent EUR", 100.0, "EUR"), ("Cont curent RON", 50.0, "RON")]),
+    "the currency as a word in the account's name": (
+        "Moneda: RON\nCont;Sold\nCont euro;5,00\nCont €;6,00\nCont lei;7,00\n",
+        [("Cont euro", 5.0, "EUR"), ("Cont €", 6.0, "EUR"), ("Cont lei", 7.0, "RON")]),
+    **{f"{column} between the balance and the currency": (
+        f"Cont;Sold;{column};Moneda\nA1;100,00;80,00;RON\nA2;50,00;50,00;EUR\n", [("A1", 100.0, "RON"), ("A2", 50.0, "EUR")])
+       for column in ("Disponibil", "Available", "Suma blocata", "Descoperit de cont", "Dobanda (%)", "Rata dobanzii")},
     "the currency above the header": ("Extras - EUR\n\nCont;Sold\nA1;100,00\n", [("A1", 100.0, "EUR")]),
     "which balance it is, and a limit": (
         "Cont;Sold;Tip sold;Limita\nA1;5,00;Disponibil;10,00\n", [("A1", 5.0, "")]),
@@ -217,6 +240,8 @@ BALANCES_REFUSED = {
         'the "Valuta" column may be the currency of the "Sold valuta" column and not of the "Sold" column',
     "Cont;Sold;Echivalent;Valuta\nA1;509,00;100,00;EUR\n":
         'may be the currency of the "Echivalent" column and not of the "Sold" column',
+    "Cont;Sold;Disponibil valuta;Moneda\nA1;509,00;100,00;EUR\n":
+        'may be the currency of the "Disponibil valuta" column and not of the "Sold" column',
     "Cont;Sold\nA1;5,00\nA2;7,00\nSumme;12,00\n": "line 4 holds the sum of the other accounts",
     "Konto;Saldo\nA1;5,00\n": 'has no line with the column names "account" and "balance"; give its columns these names',
 }
@@ -263,6 +288,11 @@ def test_words_beside_a_balance_that_are_not_understood_are_said_to_be_unread(tm
             assert rows[0]["balance"] == 1250.0
             unread = f'The "{column}" column is not read.' if column else "The unnamed column 4 is not read."
             assert notes == [f"{unread} If it says that a balance is owed, that balance is not money in the account."], word
+
+
+def test_a_section_may_have_its_currency_under_the_amounts(tmp_path):
+    rows, _ = _read(tmp_path, read_transactions, "Cont RON\nData;Suma\n2026-12-01;-254,50\nCont curent;EUR\n2026-12-02;1,00\n")
+    assert [r["currency"] for r in rows] == ["RON", "EUR"]
 
 
 def test_every_column_that_is_not_read_is_named_once(tmp_path):

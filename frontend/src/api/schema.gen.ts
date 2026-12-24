@@ -2991,6 +2991,27 @@ export interface paths {
         patch: operations["note_docs_update_block_api_notes_blocks__block_id__patch"];
         trace?: never;
     };
+    "/api/finance/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finance Accounts
+         * @description The owner's bank accounts for the Finance page: masked numbers with balances, or no
+         *     accounts and the reason they could not be read. Never example data.
+         */
+        get: operations["finance_accounts_api_finance_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/market/watchlist": {
         parameters: {
             query?: never;
@@ -30315,6 +30336,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finance_accounts_api_finance_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
