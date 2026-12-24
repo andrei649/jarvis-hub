@@ -6,6 +6,7 @@
    as disabled rather than blank, (c) that a module reporting available:false renders an
    explicit "unavailable" instead of a silent 0, and (d) that the panel is reachable from
    the Observe section. fetch is mocked (like pending-skills-panel.test.tsx). */
+import { resetClock, setClockLanguage, setOwnerZone } from '../clock';
 import { CONSOLE_PANELS } from '../console-routes';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
@@ -108,12 +109,14 @@ describe('CognitionPanel — the H21 subsystem is readable from the Console', ()
   it('shows the reviews of today and says in a plain sentence that no local model answered', async () => {
     mockApi(learning({ reviews_today: 3, daily_budget: 20, last_review_at: 1766570000,
       last_outcome: { ran: false, reason: 'llm_error', trigger: 'turn', kept: 0, ts: 1766580000 } }));
+    setOwnerZone('Asia/Tokyo'); setClockLanguage('en');
     render(<CognitionPanel />);
     await waitFor(() => expect(screen.getByText('3/20 reviews today')).toBeTruthy());
     const said = screen.getByText(/needs a local model and none answered/).textContent;
-    expect(said).toContain(new Date(1766580000 * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
-    expect(said).toContain(`Last review: ${new Date(1766570000 * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
+    expect(said).toContain('24/12/2025, 21:40:00)');          // 12:40 UTC on the owner's clock
+    expect(said).toContain('Last review: 24/12/2025, 18:53:20');
     expect(said).not.toContain('llm_error');
+    resetClock();
   });
 
   it.each([

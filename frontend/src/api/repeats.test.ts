@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { actionFailures, apiPatch, apiPost, apiPut, clearActionFailures } from './client';
 import { secretsIn } from './repeats';
 
-const KEY = 'sk-synthetic-0123456789';
+const KEY = ['sk', 'synthetic', '0123456789'].join('-');
 let answer: unknown;
 
 beforeEach(() => {

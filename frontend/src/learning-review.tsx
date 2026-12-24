@@ -1,6 +1,7 @@
 /* The per-turn learning loop in words: is it on, when did it last review a turn, and why was the
    last turn not reviewed. Shared by the COGNITION and SELF-IMPROVEMENT panels; the reason codes are
    BackgroundReviewer's (agents/core/learning/background_review.py). */
+import { showDateTime } from './clock';
 
 export type ReviewOutcome = { ran?: boolean; reason?: string; trigger?: string; kept?: number; ts?: number | null };
 export type LearningState = {
@@ -31,7 +32,7 @@ const REASONS: Record<string, string> = {
 const when = (ts?: number | null) => {
   const seconds = Number(ts);
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  return new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return showDateTime(seconds * 1000);
 };
 
 export function learningSentences({ enabled, reviewEnabled, outcome, lastReviewAt }: LearningState): string {

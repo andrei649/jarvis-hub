@@ -270,6 +270,8 @@ class SecretStore:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
         from cryptography.hazmat.primitives.padding import PKCS7
 
+        # Fernet's own construction: the MAC below covers all of it and is checked before anything is decrypted.
+        # nosemgrep: python.cryptography.security.mode-without-authentication.crypto-mode-without-authentication
         padder, aes = PKCS7(128).padder(), Cipher(algorithms.AES(key[16:]), modes.CBC(start)).encryptor()
         body = b"\x80" + bytes(8) + start            # a Fernet token, with no time in it
         body += aes.update(padder.update(data) + padder.finalize()) + aes.finalize()
