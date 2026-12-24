@@ -84,7 +84,7 @@ PUBLIC_ROWS_SQL = ("((id LIKE 'ch\\_widget\\_%' ESCAPE '\\' OR id LIKE 'ch\\_web
                    "OR id LIKE 'ch\\_mcp\\_%' ESCAPE '\\') "
                    "AND id NOT IN (SELECT session_id FROM session_speakers WHERE speaker='owner'))")
 #: Conversations in which nobody but a guest is recorded, whichever door they used.
-STRANGERS_SQL = ("((id IN (SELECT session_id FROM session_speakers GROUP BY session_id "
+STRANGERS_SQL = ("((id IN (SELECT session_id FROM session_speakers GROUP BY session_id "  # nosec B608 - a constant, no value goes in
                  "HAVING SUM(speaker NOT IN ('guest','house_guest'))=0) "
                  "AND id NOT IN (SELECT session_id FROM session_imports)) OR " + PUBLIC_ROWS_SQL + ")")
 
