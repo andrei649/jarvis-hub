@@ -12564,6 +12564,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Mcp List Tokens
+         * @description H618 — the live tokens this hub issued to MCP clients: id, client, scopes and times,
+         *     never the token.
+         */
+        get: operations["mcp_list_tokens_api_mcp_tokens_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Mcp Revoke All Tokens
+         * @description H618 — refuse every token issued so far, from the next request on.
+         */
+        delete: operations["mcp_revoke_all_tokens_api_mcp_tokens_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Mcp Revoke Token
+         * @description H618 — refuse one issued token, from its next request on.
+         */
+        delete: operations["mcp_revoke_token_api_mcp_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/server/rpc": {
         parameters: {
             query?: never;
@@ -21127,6 +21172,8 @@ export interface components {
             max_lifetime_seconds?: number | null;
             /** Supports Parallel Tool Calls */
             supports_parallel_tool_calls?: boolean | null;
+            /** Protocol */
+            protocol?: string | null;
             /** Require Tool Consent */
             require_tool_consent?: unknown | null;
             /** Max Chat Spend Usd */
@@ -43767,6 +43814,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    mcp_list_tokens_api_mcp_tokens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    mcp_revoke_all_tokens_api_mcp_tokens_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    mcp_revoke_token_api_mcp_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -1056,6 +1056,14 @@ class MCPServer:
             return self._http is not None and self._http.initialized and not self._connect_lock.locked()
         return self._proc is not None and self._proc.returncode is None
 
+    def gone(self, now: float | None = None) -> None:
+        """This server is wanted and was found not connected. Over HTTP there is no connection to
+        lose: it answered, and no longer keeps what was agreed."""
+        if self.transport == TRANSPORT_STREAMABLE_HTTP:
+            self.health.ended()
+        else:
+            self.health.lost("transport_lost", now=now)
+
     def config_findings(self) -> list[str]:
         """H555 — the launch shapes that refuse this server (empty = clean): checked when it
         is saved and again before every spawn. Secret values are not read for it; their
@@ -2707,7 +2715,7 @@ class MCPManager:
                 continue
             if srv.health.state == STATE_RECYCLED:
                 continue            # idle-stopped: its next call reconnects it
-            srv.health.lost("transport_lost", now=now)
+            srv.gone(now)
             if srv.health.retry_due(now):
                 due.append(srv)
         if due:
@@ -2836,7 +2844,7 @@ class MCPManager:
         if srv.wanted and not srv.is_connected() and not self._halted(srv.name):
             # H556 — a server that dropped is reconnected on its next use, when its
             # backoff allows; otherwise the call answers at once instead of waiting.
-            srv.health.lost("transport_lost")
+            srv.gone()
             if srv.health.retry_due():
                 await self._connect_one(srv, asyncio.Semaphore(1), supervised=True)
         if srv.wanted and not srv.is_connected():

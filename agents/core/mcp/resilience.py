@@ -137,6 +137,13 @@ class ServerHealth:
                 self.consecutive_failures = 0
             self.failed(reason, now=now)
 
+    def ended(self) -> None:
+        """A connected server answered that it no longer keeps what was agreed (it was replaced or
+        restarted, or forgot the session): nothing failed, so the next use may agree again at once."""
+        if self.state == STATE_CONNECTED:
+            self.state = STATE_BACKOFF
+            self.next_retry_at = None
+
     def stable(self, now: float | None = None) -> bool:
         """Connected for at least the breaker window."""
         now = time.time() if now is None else now

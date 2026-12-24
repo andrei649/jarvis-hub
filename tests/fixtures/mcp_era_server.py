@@ -14,9 +14,10 @@
 
 Every inbound message is appended to ``log.jsonl`` in the folder (with the headers over
 HTTP), before anything else is done with it. ``write`` appends to ``effects.jsonl``; with
-``marker: "lost"`` it then ends the connection without an answer, with ``"slow"`` it takes long. ``--bearer`` asks for that value on
-every request, and answers 401 once a file ``revoked`` exists there. Over HTTP the port is the
-first line of stdout.
+``marker: "lost"`` it then ends the connection without an answer, with ``"slow"`` it takes long.
+A call with ``marker: "refuse STATUS:CODE"`` is refused like that by a server that is otherwise
+well. ``--bearer`` asks for that value on every request, and answers 401 once a file ``revoked``
+exists there. Over HTTP the port is the first line of stdout.
 """
 
 import argparse
@@ -142,6 +143,15 @@ def call(params, stateless):
     return refuse(-32602, "unknown tool")
 
 
+def picky(params):
+    """``(status, reply)`` when the call asks to be refused."""
+    marker = str((params.get("arguments") or {}).get("marker"))
+    if not marker.startswith("refuse "):
+        return None
+    status, code = map(int, marker.removeprefix("refuse ").split(":"))
+    return status, refuse(code, "bad value")
+
+
 def serve(method, params, stateless):
     if method == "tools/list":
         return {"result": {"tools": [] if ARGS.empty else TOOLS}}
@@ -222,6 +232,8 @@ def answer(message, headers=None):
             return 200, {"result": {"resultType": "complete", "supportedVersions": [STATELESS],
                                     "capabilities": capabilities(), "ttlMs": 0, "cacheScope": "private",
                                     "_meta": {NS + "serverInfo": INFO}}}
+        if refused := picky(params):
+            return refused
         out = serve(method, params, True)
         if "result" in out:
             out["result"].setdefault("resultType", "complete")
@@ -237,7 +249,7 @@ def answer(message, headers=None):
     if not SEEN["initialized"]:
         status, code = map(int, ARGS.closed.split(":"))
         return status, refuse(code, "initialize first") if code else None
-    return 200, serve(method, params, False)
+    return picky(params) or (200, serve(method, params, False))
 
 
 class Handler(BaseHTTPRequestHandler):

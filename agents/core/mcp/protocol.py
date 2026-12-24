@@ -47,31 +47,45 @@ _MODE_NAMES = {
 
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
-#: Errors that say "not in this protocol": the agreement no longer holds.
-ERA_ERRORS = frozenset({HEADER_MISMATCH, UNSUPPORTED_PROTOCOL_VERSION})
-
+_INVALID_REQUEST = -32600
+_UNKNOWN_METHOD = -32601
 #: What a server that still keeps the agreement answers a request it cannot serve: unknown
 #: method, bad parameters, internal error, no such resource, a page the owner must open first,
 #: a client capability it needs.
-_SERVED_ERRORS = frozenset({-32601, -32602, -32603, -32002, -32042, -32021})
-_INVALID_REQUEST = -32600
+_SERVED_ERRORS = frozenset({_UNKNOWN_METHOD, -32602, -32603, -32002, -32042, -32021})
 #: HTTP refusals that can mean "not here, or not like this". The others are about sign-in (401,
 #: 403), size or load.
 _REFUSED_STATUSES = frozenset({400, 404, 405, 410, 426})
 
 
-def agreement_ended(status: int | None, error: object) -> bool:
-    """Does this HTTP answer say that the endpoint no longer speaks what was agreed: it was
+def agreement_in_doubt(status: int | None, error: object) -> bool:
+    """Can this HTTP answer mean that the endpoint no longer speaks what was agreed: it was
     replaced, upgraded, downgraded or restarted? A server that expects the handshake first
-    refuses the whole request (``-32600``), or with HTTP 400 and a code of its own."""
+    refuses the whole request (``-32600``), or with HTTP 400 and a code of its own. A server
+    that is well can use the same answers for one bad argument: :func:`harmless` tells."""
     code = error.get("code") if isinstance(error, dict) else None
-    if code in ERA_ERRORS or code == _INVALID_REQUEST:
+    if code in (HEADER_MISMATCH, UNSUPPORTED_PROTOCOL_VERSION, _INVALID_REQUEST):
         return True
     return status in _REFUSED_STATUSES and code not in _SERVED_ERRORS
 
 
-#: A server that answers ``server/discover`` with silence is given this long before the
-#: handshake is tried (never longer than its own request timeout).
+def harmless(params: object) -> tuple[str, dict]:
+    """The request without an effect that a server of the era of *params* must answer."""
+    if request_version(params) is None:
+        return "ping", {}
+    return "server/discover", {"_meta": params["_meta"]}
+
+
+def still_agreed(method: str, status: int | None, reply: dict) -> bool:
+    """Does this answer to a :func:`harmless` request keep the agreement? A handshake server
+    that never learned ``ping`` says so with HTTP 200."""
+    error = reply.get("error")
+    unknown = isinstance(error, dict) and error.get("code") == _UNKNOWN_METHOD
+    return "result" in reply or (method == "ping" and status == 200 and unknown)
+
+
+#: A server that answers ``server/discover`` or ``ping`` with silence is given this long
+#: (never longer than its own request timeout).
 PROBE_SECONDS = 5.0
 
 RESULT_COMPLETE = "complete"

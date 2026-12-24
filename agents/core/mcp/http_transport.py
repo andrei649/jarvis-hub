@@ -504,9 +504,9 @@ class StreamableHttpTransport:
                 reply = await deadline.run(self._post(body, req_id, max_bytes=max_bytes,
                                                       deadline=deadline, headers=headers,
                                                       on_send=on_send))
-                if protocol.agreement_ended(self.last_status, reply.get("error")):
-                    # Agree again before the next use. This request is not resent.
-                    self.initialized = False
+                if self.initialized and protocol.agreement_in_doubt(self.last_status, reply.get("error")):
+                    # Agree again before the next use if it ended. This request is not resent.
+                    self.initialized = await self._still_agreed(params)
                 return reply
             except MCPTransportError:
                 raise
@@ -521,6 +521,22 @@ class StreamableHttpTransport:
                     self.name, method, type(exc).__name__,
                 )
                 return {}
+
+    async def _still_agreed(self, params: dict | None) -> bool:
+        """The endpoint refused a request in a way that can mean "not in this protocol": ask it
+        something without an effect."""
+        method, params = protocol.harmless(params)
+        self._next_id += 1
+        body = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params}
+        try:
+            reply = await asyncio.wait_for(self._post(body, self._next_id),
+                                           min(self.timeout, protocol.PROBE_SECONDS))
+        except MCPUnauthorized:
+            return True                                 # about sign-in, which the next use renews
+        except Exception as exc:
+            logger.debug("MCP HTTP %s did not answer %s (type=%s)", self.name, method, type(exc).__name__)
+            return False
+        return protocol.still_agreed(method, self.last_status, reply)
 
     async def notify(self, method: str, params: dict | None = None) -> None:
         """Send a notification (no id); the server answers 202 with no body."""

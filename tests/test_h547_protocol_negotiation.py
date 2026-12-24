@@ -261,6 +261,7 @@ async def test_a_reconnect_never_repeats_a_write_whose_answer_was_lost(rig, kind
 ])
 async def test_a_replaced_http_server_is_agreed_with_again_without_a_replay(rig, before, now, closed, code):
     assert (await rig.add("http", "--era", before))["connected"]
+    rig.manager.servers["peer"].health.policy = ReconnectPolicy()     # the waits the hub has
     await rig.peer.start("--era", now, *(["--closed", closed] if closed else []))
     refused = await rig.manager.call_tool("write", {"marker": "one"})
     if code:
@@ -269,10 +270,36 @@ async def test_a_replaced_http_server_is_agreed_with_again_without_a_replay(rig,
         assert refused["error"] == "mcp_write_outcome_unknown"    # it did not say what it did
     assert rig.peer.effects() == []
     assert (await rig.row())["connected"] is False
-    # The next use reconnects; only this call is sent, not the refused one.
+    # The next use reconnects at once; only this call is sent, not the refused one.
     assert "content" in await rig.manager.call_tool("write", {"marker": "two"})
     assert (await rig.row())["protocol"]["era"] == now
     assert rig.peer.effects() == [{"marker": "two"}]
+    assert rig.manager.servers["peer"].health.consecutive_failures == 0
+
+
+async def test_a_replaced_server_nobody_calls_is_agreed_with_again_by_the_supervisor(rig):
+    assert (await rig.add("http"))["connected"]
+    rig.manager.servers["peer"].health.policy = ReconnectPolicy()
+    await rig.peer.start()
+    await rig.manager.call_tool("read", {})
+    assert await rig.manager.tick() == {"peer": "reconnected"}
+
+
+@pytest.mark.parametrize("answer", ["200:-32600", "400:-32600", "400:-32050", "404:-32050"])
+@pytest.mark.parametrize("era", ["handshake", "stateless"])
+async def test_a_server_that_refuses_a_bad_argument_stays_connected(rig, era, answer):
+    assert (await rig.add("http", "--era", era))["connected"]
+    server = rig.manager.servers["peer"]
+    server.health.policy = ReconnectPolicy()
+    opened = rig.peer.methods().count("initialize")
+    for _ in range(4):
+        refused = await rig.manager.call_tool("read", {"marker": f"refuse {answer}"})
+        assert refused["error"]["code"] == int(answer.partition(":")[2])
+        assert server.is_connected()
+    assert "content" in await rig.manager.call_tool("read", {"marker": "good"})
+    assert rig.peer.methods().count("initialize") == opened
+    assert rig.peer.methods().count("tools/call") == 5
+    assert server.health.consecutive_failures == 0
 
 
 @pytest.mark.parametrize("era", ["handshake", "stateless"])
