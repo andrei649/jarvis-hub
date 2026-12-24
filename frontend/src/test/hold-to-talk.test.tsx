@@ -339,6 +339,21 @@ describe('pressing again', () => {
     expect(players).toHaveLength(1);            // the first answer was not lost
   });
 
+  it('does not lose the sentence when the recorder has not reported its end yet', async () => {
+    HeldRecorder.silent = true;
+    const onTurn = vi.fn(async () => '');
+    const w = await wall({ onTurn });
+    await holdAndSpeak(w);
+    fireEvent.pointerUp(w.button());
+    fireEvent.pointerDown(w.button());          // before the fallback for a silent recorder
+    await tick(500);
+    fireEvent.pointerUp(w.button());
+    expect(w.button().textContent).toBe('one moment…');
+    await tick(3000);
+    expect(onTurn).toHaveBeenCalledTimes(1);
+    expect(recorders).toHaveLength(1);
+  });
+
   it('cuts a reply that is playing and listens for the next sentence', async () => {
     const onTurn = vi.fn(async () => 'Two meetings.');
     const w = await wall({ onTurn });
@@ -595,6 +610,90 @@ describe('pressing again', () => {
     expect(onTurn).not.toHaveBeenCalled();
     await letGo(w);
     expect(onTurn.mock.calls.map(([text]) => text)).toEqual(['and tomorrow']);
+  });
+});
+
+describe('muting while hands-free is on', () => {
+  async function handsFree(opts: any) {
+    const w = await wall(opts);
+    await act(async () => { voice.start(); });
+    await tick();
+    expect(w.container.textContent).toContain('MIC · OPEN');
+    return w;
+  }
+
+  it('stops the recording at once and sends nothing of it', async () => {
+    const onTurn = vi.fn();
+    const w = await handsFree({ onTurn });
+    level = SPEECH; await tick(600);
+    await w.change({ mic: 'off' });
+    level = 0; await tick(20000);
+    expect(calls('/api/voice/stt')).toHaveLength(0);
+    expect(onTurn).not.toHaveBeenCalled();
+    expect(voice.active).toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(calls('/api/voice/mic/stop')).toHaveLength(1);
+    expect(w.container.textContent).toContain('MIC · MUTED');
+  });
+
+  it('keeps the answer to what was asked, and does not listen again after it', async () => {
+    const w = await handsFree({ onTurn: vi.fn(async () => 'Two meetings.') });
+    level = SPEECH; await tick(600);
+    level = 0; await tick(1500);
+    expect(voice.status).toBe('speaking');
+    await w.change({ mic: 'off' });
+    expect(track.stop).toHaveBeenCalled();                 // closed while the reply still plays
+    expect(players[0].pause).not.toHaveBeenCalled();
+    await act(async () => { players[0].onended(); });
+    await tick(20000);
+    expect(recorders).toHaveLength(1);
+    expect(voice.status).toBe('off');
+  });
+
+  it('a start that still waits for the permission prompt never opens the microphone', async () => {
+    let grant: any;
+    openMic = () => new Promise((resolve) => { grant = () => resolve({ getTracks: () => [track] }); });
+    const w = await wall({ onTurn: vi.fn() });
+    await act(async () => { voice.start(); });
+    await tick();
+    await w.change({ mic: 'off' });
+    grant();
+    await tick(500);
+    expect(recorders).toHaveLength(0);
+    expect(track.stop).toHaveBeenCalled();
+    expect(calls('/api/voice/mic/stop')).toHaveLength(1);
+  });
+});
+
+describe('the hub\'s lease of the microphone', () => {
+  it('stays with the second hold when the first one was let go before the hub had answered', async () => {
+    const answers: any[] = [];
+    const base = global.fetch as any;
+    global.fetch = vi.fn((url: any, init: any) => (String(url).startsWith('/api/voice/mic/arm')
+      ? new Promise((resolve) => { answers.push(() => resolve(json({}))); }) : base(url, init))) as any;
+    const w = await wall({ onTurn: vi.fn(async () => '') });
+    fireEvent.pointerDown(w.button()); await tick();
+    fireEvent.pointerUp(w.button()); await tick();
+    fireEvent.pointerDown(w.button()); await tick();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[0](); }); await tick();
+    await act(async () => { answers[1](); }); await tick();
+    expect(recorders).toHaveLength(1);
+    expect(calls('/api/voice/mic/stop')).toHaveLength(0);     // the second recording runs under it
+    await letGo(w);
+    expect(calls('/api/voice/mic/stop')).toHaveLength(1);
+  });
+
+  it('is given back when every hold was let go before the hub had answered', async () => {
+    const answers: any[] = [];
+    const base = global.fetch as any;
+    global.fetch = vi.fn((url: any, init: any) => (String(url).startsWith('/api/voice/mic/arm')
+      ? new Promise((resolve) => { answers.push(() => resolve(json({}))); }) : base(url, init))) as any;
+    const w = await wall({ onTurn: vi.fn() });
+    for (let i = 0; i < 2; i++) { fireEvent.pointerDown(w.button()); await tick(); fireEvent.pointerUp(w.button()); await tick(); }
+    for (const answer of answers) { await act(async () => { answer(); }); await tick(); }
+    expect(calls('/api/voice/mic/stop')).toHaveLength(1);
+    expect(recorders).toHaveLength(0);
   });
 });
 

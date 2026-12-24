@@ -122,7 +122,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
-physical/soft mute is on, the loop won't start.
+physical/soft mute is on, the loop won't start. Muting while it runs closes the microphone at once: what is being recorded is thrown away, a question already asked keeps its answer, and hands-free does not listen again.
 
 ### The voice orb (what the loop *looks* like)
 

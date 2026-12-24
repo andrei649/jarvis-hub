@@ -93,6 +93,10 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const [micHolder, setMicHolder] = useState<string | null>(null);
   const renewRef = useRef<any>(null);
   const leasedRef = useRef(false);
+  // The lease is the tab's, not one start's: whether the hub has given it to this tab since it was last
+  // handed back, and how many starts still wait for the hub or for the permission prompt.
+  const armedRef = useRef(false);
+  const startsRef = useRef(0);
 
   const streamRef = useRef(null);
   const acRef = useRef(null);
@@ -534,7 +538,13 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // H247: the lease is released with the loop, whatever ends it.
   function dropLease() {
     if (renewRef.current) { clearInterval(renewRef.current); renewRef.current = null; }
-    if (leasedRef.current) { leasedRef.current = false; releaseMic(); }
+    if (leasedRef.current || armedRef.current) { leasedRef.current = false; armedRef.current = false; releaseMic(); }
+  }
+
+  /** An overtaken or refused start hands the lease back, unless a newer start or a running loop needs it. */
+  function giveBack() {
+    if (startsRef.current > 1 || activeRef.current || !armedRef.current) return;   // the caller still counts as one
+    dropLease();
   }
 
   const start = useCallback(async (opts?: any) => {
@@ -550,26 +560,31 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     setError(null); setMicHolder(null);
     const gen = ++startGenRef.current;
     holdRef.current = hold; endingRef.current = false; handedRef.current = false;
-    // H247: ask the hub for this device's microphone before opening it.
-    const lease = await armMic(!!(opts && opts.takeOver === true));
-    if (gen !== startGenRef.current) { if (lease.ok) releaseMic(); return; }
-    if (lease.ok === false) {
-      setError(lease.message); setMicHolder(lease.code === 'mic_busy' ? (lease.holder || null) : null); setStat('error');
-      return;
-    }
-    leasedRef.current = true;
-    let stream = null;
-    try { stream = await ensureStream(gen); } catch {
-      // A rejection from a SUPERSEDED start must stay silent: it would otherwise overwrite
-      // the OFF state a stop() just set, or report an error over a newer capture that is
-      // already running. Only the current generation may publish permission-denied.
-      if (gen !== startGenRef.current) return;
-      dropLease();
-      setError('Microphone permission denied'); setStat('error'); return;
-    }
-    // cancelled while the permission prompt was up: never go active, never enter the loop
-    if (!stream || gen !== startGenRef.current) { dropLease(); return; }
-    activeRef.current = true; setActive(true); setMicLive(true); setStat('idle');
+    startsRef.current++;
+    try {
+      // H247: ask the hub for this device's microphone before opening it.
+      const lease = await armMic(!!(opts && opts.takeOver === true));
+      if (lease.ok) armedRef.current = true;
+      if (gen !== startGenRef.current) { giveBack(); return; }
+      if (lease.ok === false) {
+        giveBack();
+        setError(lease.message); setMicHolder(lease.code === 'mic_busy' ? (lease.holder || null) : null); setStat('error');
+        return;
+      }
+      leasedRef.current = true;
+      let stream = null;
+      try { stream = await ensureStream(gen); } catch {
+        // A rejection from a SUPERSEDED start must stay silent: it would otherwise overwrite
+        // the OFF state a stop() just set, or report an error over a newer capture that is
+        // already running. Only the current generation may publish permission-denied.
+        if (gen !== startGenRef.current) { giveBack(); return; }
+        dropLease();
+        setError('Microphone permission denied'); setStat('error'); return;
+      }
+      // cancelled while the permission prompt was up: never go active, never enter the loop
+      if (!stream || gen !== startGenRef.current) { giveBack(); return; }
+      activeRef.current = true; setActive(true); setMicLive(true); setStat('idle');
+    } finally { startsRef.current--; }
     // Renew the lease while the loop runs; a refusal (taken over, consent withdrawn) ends it.
     renewRef.current = setInterval(async () => {
       const again = await armMic(false);
@@ -597,9 +612,18 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const finish = useCallback(() => {
     if (!activeRef.current) { stopRef.current(); return; }
     endingRef.current = true;
-    if (endRecRef.current) endRecRef.current();   // before the tracks go, so the recorder keeps its audio
+    // Busy from here on: until the recorder has reported its end, a second press would throw the sentence away.
+    if (endRecRef.current) { setBusy(true); endRecRef.current(); }   // before the tracks go, so the recorder keeps its audio
     releaseStream(); setLevel(0);
   }, []);
+
+  // Muting closes the microphone at once, whatever opened it. A recording that is not a question yet is thrown away, a
+  // start that still waits never opens it, an asked question keeps its answer, and hands-free does not listen again.
+  useEffect(() => {
+    if (!micMuted || (!activeRef.current && !startsRef.current)) return;
+    if (!handedRef.current) { stopRef.current(); return; }
+    endingRef.current = true; releaseStream(); setLevel(0);
+  }, [micMuted]);
 
   /** Throw away a finished recording whose words are not a question yet; an asked one keeps its reply. */
   const discard = useCallback(() => {
