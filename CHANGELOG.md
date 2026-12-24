@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - A guide for writing skills ([docs/SKILL_AUTHORING.md](docs/SKILL_AUTHORING.md), also in the app) whose every example is run by a test. Before a skill package is installed, the page says what it may do or needs, and what an update asks for that the installed version did not; a ZIP is read before it can be installed. A skill with code of its own that nobody approved now waits in Pending Skills instead of being left out without a word.
+- A scheduled job no longer takes what a web page told it yesterday as your instruction today: its own earlier result is as trusted as the run that wrote it. A digest keeps its daily search, in the words of your instruction.
+- A daily reminder is sent once in the night the clock goes back, and once in the night it goes forward. A schedule for every hour follows real time.
 - `/worktree prune` recognises a branch that was merged into your local main branch or merged as one commit, says on each line whether the work is merged, and `--branches` also lists and removes Nerva's merged branches that no worktree uses.
 - Give an agent a picture on its page. The page and `nerva agents list` also show the folder of its persona, its description and how many skills it can use.
 - Moving a Kanban board to another computer (`nerva kanban boards export` and `import`) leaves everything of the old computer behind, keeps what waits for what, never lands on a board or a file you have, and starts nothing by itself: a card that could run waits until you unblock it. The page now names the archive and the new board instead of `undefined`.

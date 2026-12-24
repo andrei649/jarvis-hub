@@ -109,7 +109,7 @@ class _Scheduler:
         self.jobs = {}
 
     def add_job(self, func, trigger, **kwargs):
-        self.jobs[kwargs["id"]] = kwargs
+        self.jobs[kwargs["id"]] = {**kwargs, **{field.name: str(field) for field in getattr(trigger, "fields", ())}}
 
     def remove_job(self, job_id):
         self.jobs.pop(job_id, None)

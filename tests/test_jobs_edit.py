@@ -43,8 +43,8 @@ class _Scheduler:
     def __init__(self):
         self.jobs: dict[str, dict] = {}
 
-    def add_job(self, _fn, _trigger, *, id, replace_existing=False, args=None, **kwargs):
-        self.jobs[id] = dict(kwargs)
+    def add_job(self, _fn, trigger, *, id, replace_existing=False, args=None, **kwargs):
+        self.jobs[id] = {**kwargs, **{field.name: str(field) for field in getattr(trigger, "fields", ())}}
 
     def remove_job(self, job_id):
         if job_id not in self.jobs:

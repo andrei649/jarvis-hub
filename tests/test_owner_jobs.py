@@ -160,7 +160,8 @@ class _Scheduler:
         self.jobs: dict[str, dict] = {}
 
     def add_job(self, func, trigger, **kwargs):
-        self.jobs[kwargs["id"]] = {"func": func, "trigger": trigger, **kwargs}
+        fields = {field.name: str(field) for field in getattr(trigger, "fields", ())}
+        self.jobs[kwargs["id"]] = {"func": func, "trigger": trigger, **kwargs, **fields}
 
     def remove_job(self, job_id):
         del self.jobs[job_id]

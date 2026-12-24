@@ -495,6 +495,9 @@ async def jobs_inbox_continue(run_id: int, request: Request):
             agent_id=str(item["agent_id"]),
             channel="web",
         )
+        note = getattr(orch, "_note_turn_taint", None)
+        if item["tainted"] and callable(note):
+            await note(sid, "web_or_file_or_image")     # H457: nothing is learned from it without the owner
         orch.session_id = sid
     finally:
         reset_turn_principal(token)

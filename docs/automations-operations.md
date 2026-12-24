@@ -195,7 +195,15 @@ In Bucharest, `2026-03-29 03:30` never occurs. Choose another time.
 On October 25 the clock shows 03:30 twice. For `mâine la 03:30` the day before,
 the editor asks you to choose `2026-10-25T03:30+03:00` (first) or
 `2026-10-25T03:30+02:00` (second). A delay such as `peste 45 minute`
-always counts elapsed time. Recurring schedules use the scheduler’s cron rules.
+always counts elapsed time.
+
+A recurring schedule needs no choice:
+
+- A time that comes twice counts once, the first time. `în fiecare zi la 03:30` runs at the first 03:30 on October 25, sends one message to each destination, and runs next at 03:30 the following day.
+- A time that is skipped still runs once, as many minutes later as the clock jumped: on March 29 the same job runs at 04:30.
+- A schedule for every hour, such as `0 * * * *`, follows real time. It runs in both of the repeated hours, and nothing is missing in spring.
+
+A restart, a pause or a retry of one destination during that night changes nothing in this. If Nerva was off at the first 03:30, the usual [missed-run rules](#recover-after-downtime) apply to that one time.
 
 ## Check the scheduler and missed runs
 
@@ -542,15 +550,22 @@ remains fenced untrusted data.
 
 A run whose prompt includes another job's output is also authorized as untrusted,
 like a conversation that read untrusted text, because that output may repeat a page
-or a script's output written by someone else. While its model works, a tool that
+or a script's output written by someone else. The same holds for the job's own previous
+output when the run that wrote it had read a page, a file, a message or another untrusted
+source: what a page said yesterday does not become your instruction today. A result saved
+by an older version, or a legacy note, counts as untrusted too, since nothing says where it
+came from. While its model works, a tool that
 would send or publish something without asking (an email, a message, an HTTP post)
 waits for your approval instead, and with the Action Kernel on, any action the
 kernel would have run at once waits for approval too. Web access is limited: the
-run can open only pages that a web search returned, and it cannot start a new web
-search (a script or monitor job's model turn, already handled like an inbound
-message, keeps that rule's search allowance). The job's own previous output and its
-named notes do not limit it this way. If a chained job has to search the web, let
-the source job search and have the destination analyse what it publishes.
+run can open only pages that a web search returned, and it can start one web search,
+before it reads anything else, made only of words from your own instruction and of
+today's date, each once. So a daily digest that compares with yesterday's keeps
+searching; write the words it should search for into its instruction. (A script or
+monitor job's model turn, already handled like an inbound message, keeps that rule's
+search allowance.) The job's own clean previous output and its named notes do not limit
+it this way. If a chained job needs a freer search, let the source job search and have
+the destination analyse what it publishes.
 
 Approval requests, queued-task receipts, suppressed replies, failures and unknown
 attempts do not replace a source's latest useful result. Older legacy summaries

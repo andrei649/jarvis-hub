@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -293,15 +294,61 @@ def run_at(cron: object) -> datetime | None:
     return value.astimezone(UTC)
 
 
+@functools.cache
+def _owner_cron():
+    """The cron trigger of the owner's jobs. Made once, when it is first needed, like every use of
+    APScheduler here."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    class OwnerCron(CronTrigger):
+        """A cron on the owner's clock, also in the night that clock is changed (H620).
+
+        When the clock goes back, the times of one hour come twice. A schedule that names its
+        hours means each time once, so the second one is passed over: a reminder for 03:30 is one
+        reminder. A schedule for every hour follows real time and keeps both. When the clock goes
+        forward, a time that is skipped comes as many minutes later as the clock jumped.
+        """
+
+        every_hour = False
+
+        def get_next_fire_time(self, previous_fire_time, now):
+            start = now.astimezone(UTC)
+            if previous_fire_time:
+                start = min(start, previous_fire_time.astimezone(UTC) + timedelta(microseconds=1))
+            if start.microsecond:                      # whole seconds: the library rounds on the changed clock
+                start = start.replace(microsecond=0) + timedelta(seconds=1)
+            while (due := self._next_from(start)) is not None:
+                shown = due.astimezone(self.timezone)
+                if self.every_hour or shown.replace(fold=0).astimezone(UTC) >= due:
+                    return shown
+                start = due + timedelta(seconds=1)
+            return None
+
+        def _next_from(self, start: datetime) -> datetime | None:
+            """The first time (UTC) at or after *start*, asked on the clock as it stands and, just
+            after it jumped forward, also on the clock as it would have gone on."""
+            clocks = [start.astimezone(self.timezone)]
+            earlier = (start - timedelta(hours=3)).astimezone(self.timezone).utcoffset()
+            skipped = (start + earlier).replace(tzinfo=self.timezone, fold=0)
+            if earlier < clocks[0].utcoffset() and skipped.astimezone(UTC) == start:
+                clocks.append(skipped)
+            found = [CronTrigger.get_next_fire_time(self, None, clock) for clock in clocks]
+            return min((due.astimezone(UTC) for due in found if due is not None and due.astimezone(UTC) >= start),
+                       default=None)
+
+    return OwnerCron
+
+
 def schedule_trigger(cron: str, timezone):
     """The APScheduler trigger a stored schedule means: a date for a one-shot, else a cron."""
     if is_one_shot(cron):
         from apscheduler.triggers.date import DateTrigger
 
         return DateTrigger(run_date=run_at(cron), timezone=timezone)
-    from apscheduler.triggers.cron import CronTrigger
-
-    return CronTrigger(**cron_kwargs(cron), timezone=timezone)
+    kwargs = cron_kwargs(cron)
+    trigger = _owner_cron()(**kwargs, timezone=timezone)
+    trigger.every_hour = _field_values(kwargs["hour"], 0, 23) == 24
+    return trigger
 
 
 def fires_per_day(cron: str) -> float:
@@ -1501,7 +1548,7 @@ class JobStore:
     def finish_direct_run(self, run_id: int, job_id: str, *, status: str,
                           summary: str = "", notepad: str | None = None,
                           error_code: str = "", broker=None,
-                          publish_content: str | None = None,
+                          publish_content: str | None = None, publish_tainted: bool = True,
                           expected_created_at: str | None = None) -> tuple[JobRun, int]:
         """CAS the one pending row into its terminal outcome and incident."""
         from .jobs_incidents import safe_diagnostic
@@ -1543,7 +1590,7 @@ class JobStore:
                          finished, job_id))
                     if publish_content is not None and expected_created_at is not None:
                         self.outputs._publish_locked(conn, job_id, run_id, publish_content,
-                                                     finished, expected_created_at)
+                                                     finished, expected_created_at, tainted=publish_tainted)
                 else:
                     conn.execute("""UPDATE jobs SET last_run_at=?,last_status=?,last_summary=?,updated_at=?
                         WHERE id=?""", (finished, status, summary, finished, job_id))
@@ -1845,13 +1892,11 @@ class JobRunner:
             return True
         sched.add_job(
             self.fire_scheduled,
-            "cron",
+            schedule_trigger(job.cron, self.scheduler_timezone()),
             args=[job.id, job.cron],
             id=f"job-{job.id}",
             replace_existing=True,
             misfire_grace_time=300,
-            timezone=self.scheduler_timezone(),
-            **cron_kwargs(job.cron),
         )
         return True
 
@@ -2494,10 +2539,11 @@ class JobRunner:
                                          else "repeat limit exhausted")
         from .jobs_gates import JobSuppressed
         candidate: str | None = None
+        candidate_tainted = True
 
-        def publish(value: str) -> None:
-            nonlocal candidate
-            candidate = value
+        def publish(value: str, tainted: bool = True) -> None:
+            nonlocal candidate, candidate_tainted
+            candidate, candidate_tainted = value, tainted
 
         try:
             summary, notepad = await self._bounded_execute(replace(job, _delivery_run=pending.id), publish)
@@ -2510,7 +2556,7 @@ class JobRunner:
             raise
         run, _ = self.store.finish_direct_run(pending.id, job.id, status=STATUS_OK,
                                               summary=summary, notepad=notepad,
-                                              publish_content=candidate,
+                                              publish_content=candidate, publish_tainted=candidate_tainted,
                                               expected_created_at=job.created_at)
         with contextlib.suppress(KeyError):
             updated = self.store.get(job.id)
@@ -2662,7 +2708,7 @@ class JobRunner:
 
     # actions ----------------------------------------------------------------
 
-    async def _execute(self, job: Job, *, publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str | None]:
+    async def _execute(self, job: Job, *, publish_candidate: Callable[..., None] | None = None) -> tuple[str, str | None]:
         action = job.action
         kind = action.get("type")
         urgent = action.get("urgent") is True
@@ -2672,7 +2718,7 @@ class JobRunner:
                 message, action.get("channel"), job=job, urgent=urgent,
             )
             if publish_candidate is not None:
-                publish_candidate(message)
+                publish_candidate(message, tainted=False)       # the owner's own words
             if job.options.get("deliver") == []:
                 return str(action.get("message", ""))[:MAX_TEXT], None
             return f"reminder {delivered}", None
@@ -2691,7 +2737,7 @@ class JobRunner:
         raise ValueError(f"unknown action type {kind!r}")
 
     async def _ask(self, job: Job, action: Mapping[str, Any], *,
-                   publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str]:
+                   publish_candidate: Callable[..., None] | None = None) -> tuple[str, str]:
         agent = self._scheduled_agent(action)
         prompt = str(action.get("prompt", ""))
         from agents.core.security.quarantine import fence_tool_result
@@ -2734,7 +2780,12 @@ class JobRunner:
         sources = job._frozen_context
         if sources is None:
             sources = self.store.outputs.snapshot(job.id, job.options)
-        foreign = False
+        # H457: the job's own previous reply is its history, but only as clean as the run that wrote
+        # it: one that read a page can carry the page's instructions into this run. A note that is not
+        # the start of that reply has no known origin.
+        own_clean = bool(own_output) and not own_output.get("tainted", 1)
+        foreign = bool((prior and not own_clean)
+                       or (legacy_note and not (own_clean and own_output["content"].startswith(job.notepad))))
         for source in sources:
             if not self.store.outputs.still_live(source["job_id"], source["source_created_at"]):
                 continue
@@ -2763,14 +2814,18 @@ class JobRunner:
         from ..llm.howard_model import refresh_for
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
+        from ..security.recall_taint import turn_reads_scope
         from ..session_runtime import surface_scope
-        from .jobs_guard import job_turn_scope, loaded_source_taint
+        from .jobs_guard import job_turn_scope, loaded_source_taint, owner_search_scope
 
         policy = self._job_tool_policy(job.options)
-        # H457: a turn that reads another job's output, or the task lists, is authorized as tainted.
+        # H457: a turn that reads another job's output, a tainted one of its own, or the task lists, is
+        # authorized as tainted; what this turn reads decides how its own reply is kept.
         with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
-              loaded_source_taint(foreign)):
+              loaded_source_taint(foreign), turn_reads_scope() as reads,
+              owner_search_scope(str(job.action.get("prompt") or ""),
+                                 today=datetime.fromtimestamp(self._now(), self.scheduler_timezone()))):
             if selection is not None:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
@@ -2814,7 +2869,7 @@ class JobRunner:
             delivered = await self._deliver(message, None, job=job, urgent=action.get("urgent") is True)
             summary = f"[{delivered}] {summary}"[:MAX_TEXT]
         if callable(detailed) and not stop_reasons and publish_candidate is not None:
-            publish_candidate(reply)
+            publish_candidate(reply, tainted=foreign or reads.untrusted)
         return summary, reply[:MAX_NOTEPAD]
 
     async def _brief(self, kind: str) -> str:

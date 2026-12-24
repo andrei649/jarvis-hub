@@ -544,10 +544,13 @@ class ScriptRuntime:
                                    if not monitor and context_truncated else '') + fenced}
                         origin_token = bind_turn_action_origin('job')
                         candidates = []
+
+                        def publish(reply, tainted=True, kept=candidates):
+                            kept.append(reply)      # it speaks of a script's output, so it is kept as tainted
                         try:
                             summary, notes = await asyncio.wait_for(
                                 self.runner._ask(replace(frozen, action=action), action,
-                                                 publish_candidate=candidates.append), 120)
+                                                 publish_candidate=publish), 120)
                         finally:
                             reset_action_origin(origin_token)
                         final = {**data, 'output': summary, 'notepad': notes,

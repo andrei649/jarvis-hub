@@ -17,9 +17,12 @@ records written into the store by anything other than the validating API:
    authorization, through the turn's action origin that the Action Kernel and ToolRPC
    judge: a script's or a monitor's output is read under the untrusted ``inbound``
    origin, and output another job published (``context_from``) raises the origin to the
-   tainted-recall label (:func:`loaded_source_taint`). A turn that holds only the
-   owner's prompt and its own continuity starts with the trusted origin; the tool loop
-   raises it once a tool returns untrusted text.
+   tainted-recall label (:func:`loaded_source_taint`). So does the job's own previous
+   reply when the run that wrote it had read untrusted text, or nobody knows: otherwise a
+   page read yesterday would give today's run its instructions as the owner's. A turn that
+   holds only the owner's prompt and a clean reply starts with the trusted origin; the tool
+   loop raises it once a tool returns untrusted text. A run that starts tainted may still
+   send its one search, made of the owner's own words (:func:`owner_search`).
 2. **Credential pair re-validation at use.** Nerva jobs cannot carry an endpoint or a
    key: a pin names a configured adapter, and a non-built-in adapter must be the
    owner's signed selection, whose endpoint and credential generation are bound
@@ -234,8 +237,8 @@ def loaded_source_taint(foreign: bool):
     to approval, ToolRPC's quarantine holds an ungated irreversible tool for approval,
     and the web tools follow only search results and send no new query. Escalate-only
     (an origin that is already untrusted keeps its label) and scoped: the origin in
-    force on entry is restored on exit. The job's own continuity (its previous reply,
-    the owner's notes) is its history, as a chat's is, and does not raise it.
+    force on entry is restored on exit. The owner's notes do not raise it, and neither
+    does the job's own previous reply when its run had read nothing untrusted.
     """
     token = None
     if foreign:
@@ -251,6 +254,60 @@ def loaded_source_taint(foreign: bool):
             from agents.core.action_origin import reset_action_origin
 
             reset_action_origin(token)
+
+
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+           "december", "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie",
+           "octombrie", "noiembrie", "decembrie")
+MAX_OWNER_QUERY_WORDS = 12
+
+
+def _words(text: str) -> list[str]:
+    """The words of *text*, without case and accents."""
+    plain = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+    return re.findall(r"\w+", plain.casefold())
+
+
+class _OwnerSearch:
+    def __init__(self, prompt: str, today) -> None:
+        self.words = frozenset(_words(prompt)) | {str(today.year), str(today.month), str(today.day),
+                                                  _MONTHS[today.month - 1], _MONTHS[today.month + 11]}
+        self.left = 1
+
+
+_OWNER_SEARCH: ContextVar[_OwnerSearch | None] = ContextVar("job_owner_search", default=None)
+
+
+@contextmanager
+def owner_search_scope(prompt: str, *, today):
+    """The job's own instruction, for the one search a run that starts tainted may send."""
+    token = _OWNER_SEARCH.set(_OwnerSearch(prompt, today))
+    try:
+        yield
+    finally:
+        _OWNER_SEARCH.reset(token)
+
+
+def owner_search(query: str) -> bool | None:
+    """Whether *query* may leave a turn that was given untrusted text with its prompt; None when no job
+    runs here.
+
+    A digest compares with what it found yesterday, and yesterday's text came from pages, so without
+    this it could search only on its first day. It keeps what it had then: one search, before it has
+    read anything else in this run. The query may hold only words of the owner's own instruction and
+    of today's date, each once, so nothing the loaded text says and nothing private can be put into it.
+    """
+    from agents.core.security.recall_taint import turn_has_read_untrusted
+
+    scope = _OWNER_SEARCH.get()
+    if scope is None:
+        return None
+    words = _words(query)
+    if (scope.left < 1 or turn_has_read_untrusted() or not words or len(words) > MAX_OWNER_QUERY_WORDS
+            or len(set(words)) != len(words) or not scope.words.issuperset(words)):
+        return False
+    scope.left -= 1
+    return True
 
 
 # ── 2. provider/credential pair at use time ──────────────────────────────────
