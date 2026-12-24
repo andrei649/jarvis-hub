@@ -145,7 +145,11 @@ whatever that user can read, and Nerva does not sandbox it further. Approve only
 you trust.
 
 Every run is audited: an intent-log row `hook.run` (actor `hook:<id>`) with the outcome,
-reason, exit code and duration, and the last 200 runs in the HUD and `nerva hooks list`.
+reason, exit code and duration, and the last 200 runs in the HUD and `nerva hooks list`. The
+intent-log row also carries the run's receipt: `contract` (`hook.exec`), `approved_task_id` (the
+approval card that activated the hook), `binding_sha256` (the digest of everything that card
+showed), `argv_sha256`, and `kernel` (`on` or `off`). For a refused run these are what the hook's
+stored row claimed; the outcome says it was not accepted.
 
 ### Refusals that hold with the kernel on or off
 
@@ -161,7 +165,8 @@ does not start, the refusal is in its `hook.run` row, and a guard blocks the too
 | `governance_unavailable` | `governance_unavailable` | no approval policy is loaded |
 
 With the kernel off, Nerva reads these conditions itself and never calls the kernel, so no
-`authorize:hook.exec` audit row is written.
+`authorize:hook.exec` audit row is written. The `hook.run` row is then the whole record of the run,
+and its receipt names the approval that allowed it.
 
 ## Commands
 
