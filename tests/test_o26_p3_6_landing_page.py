@@ -23,6 +23,7 @@ DESIGN_BRIEF = ROOT / "docs" / "marketing" / "DESIGN_BRIEF.md"
 RUNBOOK = ROOT / "docs" / "marketing" / "FOOTAGE_RUNBOOK.md"
 FOOTAGE_RUNNER = ROOT / "scripts" / "hud_footage.mjs"
 FOOTAGE_SPEC = ROOT / "frontend" / "e2e" / "footage.spec.ts"
+FOOTAGE_HUB = ROOT / "frontend" / "e2e" / "support" / "footage_hub.py"
 HUD_SRC = ROOT / "frontend" / "src"
 STATUS = json.loads((ROOT / "project-status.json").read_text(encoding="utf-8"))
 
@@ -491,8 +492,12 @@ def test_landing_page_uses_brand_tokens_and_verified_copy():
         assert stale not in html
 
 
+# The one shot that acts. It crosses three pages, so it is not in the capture tool's list of pages.
+ACTION = "approved-action"
+
+
 def _filmed() -> dict[str, dict[str, str]]:
-    """The shots the capture tool records, read from its own list: clip id to title and page."""
+    """The page shots the capture tool records, read from its own list: clip id to title and page."""
     spec = _read(FOOTAGE_SPEC)
     listed = spec.split("const SHOTS")[1].split("\n];")[0]
     shots = {}
@@ -552,18 +557,21 @@ def _on_screen() -> list[tuple[str, str]]:
 
 def test_every_guide_lists_exactly_the_shots_the_tool_records():
     filmed = _filmed()
-    assert len(filmed) == 5
+    assert len(filmed) == 6
+    assert f"id: '{ACTION}'" in _read(FOOTAGE_SPEC)
     runbook, shot_list = _table(_read(RUNBOOK), "Clip"), _table(_read(SHOT_LIST), "Clip")
     section = _read(TEASER).split("## 6.")[1]
-    assert re.findall(r"^\d+\. `([\w-]+)`", section, re.M) == list(filmed)
+    assert re.findall(r"^\d+\. `([\w-]+)`", section, re.M) == [*filmed, ACTION]
     modes, _names = _pages()
     for rows in (runbook, shot_list):
+        *rows, action = rows
+        assert (_clip(action["Clip"]), action["Page"]) == (ACTION, "*Files*, *Home*, *Trust*")
         assert [_clip(row["Clip"]) for row in rows] == list(filmed)
         for row in rows:
             shot = filmed[_clip(row["Clip"])]
             assert row["Page"].endswith(f"*{modes[shot['mode']]}*"), row
             assert shot["title"].startswith(modes[shot["mode"]]), shot
-    for row in runbook:
+    for row in runbook[:-1]:
         shot = filmed[_clip(row["Clip"])]
         assert f"`{shot['path']}`" in row["Reached by"], row
         assert not shot["query"] or f"*{shot['query']}*" in row["Reached by"], row
@@ -576,7 +584,7 @@ def test_every_page_and_every_quoted_word_in_the_guides_is_in_the_interface():
     _modes, names = _pages()
     drawn = _drawn()
     sentences = _on_screen()
-    assert len(sentences) == 5 + 5 + 9 + 5
+    assert len(sentences) == 7 + 7 + 9 + 7
     for guide, sentence in sentences:
         for page in re.findall(r"(?<!\*)\*([^*]+)\*(?!\*)", sentence):
             assert page in names, (guide, page)
@@ -598,16 +606,17 @@ def test_the_script_films_only_recorded_clips_or_says_by_hand():
     modes, _names = _pages()
     seconds: dict[str, int] = {}
     for row in rows:
-        if row["Take"] in ("title card", "by hand"):
+        if row["Take"] == "title card":
             continue
         clip, source = re.fullmatch(r"`([\w-]+)`, (live|demo)", row["Take"]).groups()
-        assert f"*{modes[filmed[clip]['mode']]}*" in row["On screen"], row
+        page = "Home" if clip == ACTION else modes[filmed[clip]["mode"]]
+        assert f"*{page}*" in row["On screen"], row
         assert source in _sources()[clip], row
         start, end = (int(t.split(":")[0]) * 60 + int(t.split(":")[1]) for t in row["Time"].split("–"))
         seconds[clip] = seconds.get(clip, 0) + end - start
     # The phone's buttons are those of the runbook's recipe, whose own test presses them.
     recipe = _read(RUNBOOK).split("### §6.3")[1].split("\n## ")[0]
-    (phone,) = [row["On screen"] for row in rows if row["Time"].startswith("0:24")]
+    (phone,) = re.findall(r"\*\*The phone version of 0:24–0:32\*\*(.+?)\n\n", _read(TEASER), re.S)
     buttons = re.findall(r"\*\*([^*]+)\*\*", phone)
     assert buttons == ["Arată cererea", "Approve once"] and all(button in recipe for button in buttons)
     # The takes have to be long enough for the script.
@@ -642,13 +651,17 @@ def _sources() -> dict[str, set[str]]:
             sources[clip] = {"demo"}
         else:
             sources[clip] = {"live", "demo"}
+    # The demo sample cannot be signed, and the tool refuses to film the action from it.
+    assert "demo: 'Demo sample — signing is disabled.'" in _read(HUD_SRC / "docket" / "strings.ts")
+    sources[ACTION] = {"live"}
     return sources
 
 
 def test_the_guides_name_the_source_in_which_a_clip_shows_what_they_promise():
     expected = _sources()
     assert expected == {"hero": {"live", "demo"}, "trust-center": {"live"}, "governed-autonomy": {"demo"},
-                        "morning-brief": {"demo"}, "strict-local": {"demo"}}
+                        "morning-brief": {"demo"}, "strict-local": {"demo"}, "agents": {"live", "demo"},
+                        ACTION: {"live"}}
     for path in (RUNBOOK, SHOT_LIST):
         for row in _table(_read(path), "Clip"):
             assert set(row["Source"].split(" or ")) == expected[_clip(row["Clip"])], (path.name, row)
@@ -747,3 +760,96 @@ def test_the_manifest_keeps_live_and_demo_clips_apart(tmp_path):
     assert re.search(r"strict-local .*demo", said) and re.search(r"trust-center .*live", said)
     assert "These are DEMO clips" not in said and "These are LIVE clips" not in said
     assert "Demo sample on screen" in said
+
+
+@pytest.fixture
+def footage_run(tmp_path):
+    """The real runner in a folder of its own, with a Playwright that notes how it was started."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    runner = tmp_path / "scripts" / "hud_footage.mjs"
+    bundle = tmp_path / "agents" / "web" / "v2" / "index.html"
+    cli = tmp_path / "frontend" / "node_modules" / "@playwright" / "test" / "cli.js"
+    temp = tmp_path / "temp"
+    for path in (runner, bundle, cli, temp / "x"):
+        path.parent.mkdir(parents=True)
+    shutil.copyfile(FOOTAGE_RUNNER, runner)
+    bundle.write_text("<html></html>", encoding="utf-8")
+    cli.write_text("""
+        const fs = require('fs'); const run = process.env.FOOTAGE_RUN_DIR || null;
+        const calls = fs.existsSync('../calls.json') ? JSON.parse(fs.readFileSync('../calls.json', 'utf8')) : [];
+        calls.push({ args: process.argv.slice(2), source: process.env.FOOTAGE_SOURCE, run,
+                     empty: run && fs.readdirSync(run).length === 0, port: process.env.E2E_PORT || null });
+        fs.writeFileSync('../calls.json', JSON.stringify(calls));
+        if (run) fs.writeFileSync(`${run}/left-behind.txt`, 'x');
+        process.exit(run ? Number(process.env.FAKE_EXIT || 0) : 0);
+        """, encoding="utf-8")
+    env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temp))}
+    for name in ("FOOTAGE_RUN_DIR", "E2E_PORT"):
+        env.pop(name, None)
+
+    def film(*args, exits=0):
+        (tmp_path / "calls.json").unlink(missing_ok=True)
+        done = subprocess.run([node, str(runner), *args], env={**env, "FAKE_EXIT": str(exits)}, capture_output=True,
+                              text=True, encoding="utf-8", timeout=60, check=False)
+        calls = tmp_path / "calls.json"
+        return done, json.loads(calls.read_text(encoding="utf-8")) if calls.exists() else [], list(temp.iterdir())
+
+    return film
+
+
+@pytest.mark.parametrize("exits", [0, 7])
+def test_one_command_films_the_action_in_a_new_profile_that_is_gone_afterwards(footage_run, exits):
+    done, calls, left = footage_run("--shot", ACTION, exits=exits)
+    (call,) = calls
+    assert call["args"] == ["test", "--project=footage", "-g", ACTION] and call["source"] == "live"
+    assert call["empty"] is True and Path(call["run"]).name.startswith("nerva-footage-")
+    assert int(call["port"]) > 1023
+    assert not Path(call["run"]).exists() and left == []
+    assert done.returncode == exits, done.stderr
+    assert ("was not recorded this time" in done.stderr) is bool(exits)
+
+
+def test_the_page_shots_never_get_the_profile_and_the_action_is_never_a_demo(footage_run):
+    done, calls, _left = footage_run()
+    assert [bool(call["run"]) for call in calls] == [False, True] and done.returncode == 0
+    done, calls, _left = footage_run("--source", "demo")
+    assert [call["run"] for call in calls] == [None] and done.returncode == 0
+    done, calls, _left = footage_run("--source", "demo", "--shot", ACTION)
+    assert (done.returncode, calls) == (2, []) and "no demo version" in done.stderr
+
+
+def _footage_hub(monkeypatch):
+    import importlib.util
+
+    monkeypatch.syspath_prepend(str(ROOT))      # the module puts it there itself; this takes it back
+    spec = importlib.util.spec_from_file_location("footage_hub", FOOTAGE_HUB)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_filmed_hub_reads_nothing_of_the_person_who_films(tmp_path, monkeypatch):
+    hub = _footage_hub(monkeypatch)
+    hub.prepare(tmp_path)
+    assert (tmp_path / hub.FOLDER / hub.NOTE).is_file()
+    mine = {"PATH": "/bin", "JARVIS_HOME": "/mine", "NERVA_FILE_BROWSER_DIRS": "/mine", "NERVA_USER_TOKEN": "x",
+            "OPENAI_API_KEY": "x", "TELEGRAM_BOT_TOKEN": "x", "AUTONOMY_OWNER_CHAT_ID": "1", "https_proxy": "http://p",
+            "SOME_SERVICE_LOGIN": "x", "HOME": "/mine", "APPDATA": "/mine", "FOOTAGE_RUN_DIR": str(tmp_path)}
+    env = hub.environment(tmp_path, 45000, mine)
+    assert env["PATH"] == "/bin" and not {name for name in mine if mine[name] == env.get(name)} - {"PATH"}
+    assert not {"OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "https_proxy", "SOME_SERVICE_LOGIN"} & set(env)
+    assert "/mine" not in env.values() and env["PYTHON_DOTENV_DISABLED"] == "1"
+    assert env["JARVIS_HOST"] == "127.0.0.1" and env["JARVIS_STRICT_LOCAL"] == "1"
+    assert env["NERVA_FILE_BROWSER_DIRS"] == str(tmp_path / hub.FOLDER)
+
+
+def test_the_filmed_hub_refuses_a_folder_that_holds_anything(tmp_path, monkeypatch):
+    hub = _footage_hub(monkeypatch)
+    kept = tmp_path / "mine.txt"
+    kept.write_text("mine", encoding="utf-8")
+    for wrong in (tmp_path, kept, tmp_path / "missing", Path("")):
+        with pytest.raises(SystemExit, match="new, empty folder"):
+            hub.prepare(wrong)
+    assert [path.name for path in tmp_path.iterdir()] == ["mine.txt"]

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FilesPanel, humanSize } from './files';
 import { CONSOLE_PANELS } from '../console-routes';
+import { useDocket } from '../docket/useDocket';
 
 const ROOTS = { roots: [{ id: 'r1', label: 'share', path: '/srv/share' }], max_bytes: 104857600, preview_bytes: 262144,
   configured_by: 'JARVIS_FILE_BROWSER_DIRS' };
@@ -68,6 +69,26 @@ describe('Files panel', () => {
     fireEvent.click(screen.getByText('ask'));
     expect(await screen.findByText(/card #42/)).toBeTruthy();
     expect(calls.find((c) => c.url.includes('/api/files/rename')).body).toEqual({ root: 'r1', path: 'notes.txt', new_name: 'renamed.txt' });
+  });
+
+  it('puts the card on the docket as soon as the hub has it, without waiting for the next poll', async () => {
+    const waiting = [];
+    hub((url, method) => {
+      if (url.includes('/api/files/delete') && method === 'POST') {
+        waiting.push({ id: 41, agent: 'owner', kind: 'files.delete', title: 'Delete notes.txt in share', status: 'blocked', risk_tier: 3, payload: {} });
+      }
+      return url.includes('/autonomy/tasks') ? { status: 200, body: { tasks: [...waiting], total: waiting.length } } : standard(url, method);
+    });
+    function Waiting() {
+      const docket = useDocket({ demo: false });
+      return <output>{`${docket.state} · ${(docket.value?.entries || []).map((e) => e.task.title).join()}`}</output>;
+    }
+    const { container } = render(<><FilesPanel /><Waiting /></>);
+    await screen.findByLabelText('open notes.txt');
+    await waitFor(() => expect(container.querySelector('output').textContent).toMatch(/^empty/));
+    fireEvent.click(screen.getAllByText('delete…')[1]);
+    await screen.findByText(/card #41 in the decision inbox/);
+    await waitFor(() => expect(container.querySelector('output').textContent).toContain('Delete notes.txt in share'));
   });
 
   it('says why an upload was refused, and sends the raw bytes', async () => {

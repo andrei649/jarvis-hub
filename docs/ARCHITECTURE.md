@@ -1116,6 +1116,9 @@ Key env vars loaded at startup:
   under `FOOTAGE=1`, and every other project carries `testIgnore: /footage\.spec\.ts$/` — so no
   ordinary run records video. It gates nothing; it is a capture tool that asserts the shot list's
   honesty rule (exactly two sources, `live` and `demo`, each proved in its own direction).
+  Its `approved-action` shot acts: it asks for a file delete, signs the card, and saves a clip only
+  when the audit chain holds the approval and then the finished task. Its hub is
+  `frontend/e2e/support/footage_hub.py` in a new temporary profile, never the one you use.
 
 ### Branch / PR workflow
 

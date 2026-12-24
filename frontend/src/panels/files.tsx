@@ -12,6 +12,7 @@
      still the one on the card. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiGetBlob, apiPost, apiPutBytes } from '../api/client';
+import { refreshDecisions } from '../api/decisions';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 
 export const FILES_ROOTS_PATH = '/api/files/roots';
@@ -110,7 +111,10 @@ export function FilesPanel() {
       .then(() => { setFolder(''); setNote(`folder ${name} made`); load(); })
       .catch((x: any) => setNote(`not made · ${why(x)}`));
   };
-  const queued = (r: any, what: string) => setNote(`${what} waits for your decision · card #${r?.pending}${r?.existing ? ' (already waiting)' : ''} in the decision inbox`);
+  const queued = (r: any, what: string) => {
+    setNote(`${what} waits for your decision · card #${r?.pending}${r?.existing ? ' (already waiting)' : ''} in the decision inbox`);
+    void refreshDecisions(); // the docket shows the card now, not at its next poll
+  };
   const remove = (e: Entry) => {
     apiPost('/api/files/delete', { root, path: join(e.name) }, { admin: true })
       .then((r) => queued(r, `delete ${e.name}`))

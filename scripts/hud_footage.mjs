@@ -16,13 +16,21 @@
  *   node scripts/hud_footage.mjs --source demo       # seeded corpus, notice in frame
  *   node scripts/hud_footage.mjs --seconds 12        # longer takes
  *   node scripts/hud_footage.mjs --shot trust-center # just one
+ *   node scripts/hud_footage.mjs --shot approved-action
+ *                                 # one real action: asked, signed, run, on the record
  *
  * The backend is booted by Playwright's own webServer (serve.py on E2E_PORT), so
  * this needs no running hub — but it does need the v2 bundle built into
  * agents/web/v2/, because that is the thing being filmed.
+ *
+ * `approved-action` deletes a file for real, so it has its own hub: a new profile in a
+ * temporary folder, on a free port, removed after the take. It never touches your hub.
+ * It has no demo version. A live run without --shot records it after the page shots.
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +39,8 @@ const FRONTEND = join(REPO, 'frontend');
 const OUT = join(FRONTEND, 'e2e', 'artifacts', 'footage');
 
 const SOURCES = ['live', 'demo'];
+/* The one shot that acts (footage.spec.ts films it when it is given a throwaway profile). */
+const ACTION = 'approved-action';
 
 function parseArgs(argv) {
   const out = { source: 'live', seconds: null, shot: null, help: false };
@@ -61,12 +71,16 @@ if (!SOURCES.includes(args.source)) {
   console.error('badged; use it, or use real data." There is no third source.');
   process.exit(2);
 }
+if (args.shot === ACTION && args.source === 'demo') {
+  console.error(`${ACTION} has no demo version: the demo sample cannot be signed. Run it without --source demo.`);
+  process.exit(2);
+}
 if (args.seconds !== null && !(Number(args.seconds) >= 1)) {
   console.error(`--seconds must be a number >= 1 — got "${args.seconds}".`);
   process.exit(2);
 }
 
-// The bundle is what gets filmed. Fail with the fix rather than recording five clips
+// The bundle is what gets filmed. Fail with the fix rather than recording clips
 // of the "HUD v2 not built" page, which would look plausible in a file listing.
 const BUNDLE = join(REPO, 'agents', 'web', 'v2', 'index.html');
 if (!existsSync(BUNDLE)) {
@@ -87,22 +101,52 @@ if (!existsSync(CLI)) {
   process.exit(1);
 }
 
-const cmd = [CLI, 'test', '--project=footage'];
-if (args.shot) cmd.push('-g', args.shot);
-
 console.log(`▶ footage · source=${args.source}${args.seconds ? ` seconds=${args.seconds}` : ''}`
   + `${args.shot ? ` shot=${args.shot}` : ''}`);
 
-const run = spawnSync(process.execPath, cmd, { cwd: FRONTEND, env, stdio: 'inherit' });
-if (run.error) {
-  console.error(`could not launch Playwright: ${run.error.message}`);
-  process.exit(1);
+function film(shot, extra = {}) {
+  const cmd = [CLI, 'test', '--project=footage'];
+  if (shot) cmd.push('-g', shot);
+  const done = spawnSync(process.execPath, cmd, { cwd: FRONTEND, env: { ...env, ...extra }, stdio: 'inherit' });
+  if (done.error) {
+    console.error(`could not launch Playwright: ${done.error.message}`);
+    return 1;
+  }
+  return done.status === null ? 1 : done.status;
+}
+
+function freePort() {
+  return new Promise((found, failed) => {
+    const probe = createServer().once('error', failed);
+    probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => found(port)); });
+  });
+}
+
+async function filmAction() {
+  // Ctrl+C reaches Playwright too. Outlive it, so that the profile is removed then as well.
+  const wait = () => {};
+  process.on('SIGINT', wait);
+  const profile = mkdtempSync(join(realpathSync(tmpdir()), 'nerva-footage-'));
+  try {
+    return film(ACTION, { FOOTAGE_RUN_DIR: profile, E2E_PORT: String(await freePort()) });
+  } finally {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    process.off('SIGINT', wait);
+  }
+}
+
+let status = 0;
+let acted = null; // how the action's take ended, when there was one
+if (args.shot !== ACTION) status = film(args.shot);
+if (args.shot === ACTION || (!args.shot && args.source === 'live')) {
+  acted = await filmAction();
+  status = acted || status;
 }
 
 /* Collect whatever actually landed. This runs even on a non-zero exit: a run where
-   four shots recorded and one failed should still leave a manifest describing the
-   four, and the exit code below still reports the failure. A manifest that quietly
-   claimed five would be worse than none. */
+   some shots recorded and one failed should still leave a manifest describing those
+   that did, and the exit code below still reports the failure. A manifest that quietly
+   claimed them all would be worse than none. */
 const shots = [];
 if (existsSync(OUT)) {
   for (const f of readdirSync(OUT).sort()) {
@@ -121,7 +165,7 @@ if (shots.length) {
     // particular producer's clips were made, for their own bookkeeping.
     captured_at: new Date().toISOString(),
     source: sources.length === 1 ? sources[0] : 'mixed',
-    exit_code: run.status,
+    exit_code: status,
     shots,
   }, null, 2) + '\n');
   console.log(`\n${shots.length} clip(s) in ${OUT}`);
@@ -133,8 +177,15 @@ if (shots.length) {
   if (sources.length > 1) console.log(`This folder holds live and demo clips. In the demo ones, ${demo}`);
   else if (sources[0] === 'demo') console.log(`These are DEMO clips — ${demo}`);
   else console.log('These are LIVE clips — they show this machine\'s real state, empty surfaces included.');
+  if (shots.some((s) => s.profile === 'throwaway')) {
+    console.log(`${ACTION} is live too: a real action, in a new profile made for the take and removed after it.`);
+  }
 } else {
   console.error('\nno clips were produced.');
 }
 
-process.exit(run.status === null ? 1 : run.status);
+if (acted) {
+  console.error(`\n${ACTION} was not recorded this time. A clip of it in this folder is from an earlier take.`);
+}
+
+process.exit(status);

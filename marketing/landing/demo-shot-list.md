@@ -7,7 +7,7 @@ static landing page.
 Owner records the actual footage in M4. Demo mode must be clearly badged whenever the shot is not
 captured from real product data.
 
-These are the five clips `node scripts/hud_footage.mjs` records. "On screen" gives the words the page
+These are the seven clips `node scripts/hud_footage.mjs` records. "On screen" gives the words the page
 draws, some of them in capitals. How to run it, and why each clip needs its source:
 `docs/marketing/FOOTAGE_RUNBOOK.md`.
 
@@ -15,12 +15,14 @@ draws, some of them in capitals. How to run it, and why each clip needs its sour
 |------|------|-----------|--------|-------|
 | `hero` | *Home*, *Today* | The day, the conversation and the docket side by side | live or demo | Use for the first landing/social hero image. |
 | `trust-center` | *Trust* | "Chain intact", and under "Where work ran" the runs "sent to local runners" | live | This is the governance proof point. |
-| `governed-autonomy` | *Work*, *Autonomy* | "Morning brief", "Observer log" and "Autonomy mode" | demo | Sells proactivity. It shows no approval; that one is filmed by hand, see below. |
+| `governed-autonomy` | *Work*, *Autonomy* | "Morning brief", "Observer log" and "Autonomy mode" | demo | Sells proactivity. It shows no approval; that one is `approved-action`. |
 | `morning-brief` | *Agents*, *Vision · Knowledge* | "Research queue", "Daily digest" and "Saved" | demo | Vision's research, despite the clip's name. |
 | `strict-local` | *Agents*, *Frigga · Family* | The banner "Local-only space" | demo | Privacy proof point; do not show personal family data unless owner-approved. |
+| `agents` | *Agents*, *Roster* | The agents by name | live or demo | Behind the line that counts them. |
+| `approved-action` | *Files*, *Home*, *Trust* | A file delete that "awaits your signature", "Signed.", the file gone, and both entries under "The record" | live | One real action, in a throwaway profile. This is the clip the video turns on. |
 
-Three more takes are recorded by hand: one action waiting for you, your approval on the phone, and the
-*Agents* page. The first two are in the runbook's section 6.3, step by step.
+One more take is recorded by hand, and only if you want it: the same approval on the phone. It is in the
+runbook's section 6.3, step by step.
 
 ## Capture rules
 
