@@ -9554,6 +9554,25 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "TELEGRAM_PROXY": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the hub's HTTPS_PROXY if set, else a direct connection",
+   "default_varies": false,
+   "applies": {
+    "feature": "Telegram",
+    "when": "the bot is connected (TELEGRAM_BOT_TOKEN)",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Telegram",
+   "purpose": "Proxy for the connection of your Telegram bot only (http or https); it can hold the proxy's password.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "TOKENPLAN_API_KEY": {
    "aliases": [],
    "namespace": "other",
