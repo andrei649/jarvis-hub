@@ -60,6 +60,22 @@ describe('Find a model', () => {
     expect(screen.queryByText(/To use opal-5-5/)).toBeNull();
   });
 
+  it('fills the model field of a provider whose model is chosen here, although its key alone puts it in use', async () => {
+    const claude = { ...CARD, id: 'model.anthropic', name: 'anthropic', display_name: 'Anthropic Claude', selectable: false,
+      model_facts: [], chosen_model: 'opal-4', any_model: true };
+    hub(({ url }) => (url.includes('/api/llm/catalog') ? { status: 200, body: FOUND }
+      : url.endsWith('/integrations') ? { status: 200, body: { integrations: [CARD, claude], search: null, model: { selected: '' } } } : null));
+    render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByLabelText('manage Anthropic Claude'));
+    expect(screen.getByLabelText('Model').value).toBe('opal-4');
+    type('Model name', 'opal');
+    fireEvent.click(screen.getByText('find'));
+    fireEvent.click(await screen.findByLabelText('open Anthropic Claude with opal-5-5'));
+    expect(screen.getByLabelText('Model').value).toBe('opal-5-5');
+    expect(screen.queryByText(/in the Admin settings/)).toBeNull();
+    expect(screen.getByText('use this model')).toBeTruthy();
+  });
+
   it('updates the list only when asked, and says why it did not', async () => {
     const calls = hub(({ url }) => url.includes('/catalog/refresh') && { status: 502, body: { ok: false, detail: 'models.dev did not send its list. The list you have stays in use.' } });
     render(<IntegrationsPanel />);

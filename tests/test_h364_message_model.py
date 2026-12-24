@@ -272,6 +272,17 @@ async def test_the_history_consent_is_for_the_model_the_message_is_sent_with(doo
     assert "the first message" not in json.dumps(cloud.wire[-1])
 
 
+@on_the_hub
+async def test_choosing_a_cloud_model_in_chat_says_what_it_costs(door, hub):  # noqa: F811
+    await Cloud().attach(hub.orch)
+    hub.set("llm", chat_cloud_models=True)
+    session = await door.conversation("price")
+    said = (await door.say("/chat", "/model gemini:gemini-2.5-pro", session))["reply"]
+    assert "List price $1.25 in, $10 out per million tokens (checked " in said
+    said = (await door.say("/chat", "/model gemini:gemini-0-unheard", session))["reply"]
+    assert "Nerva has no price for it." in said and "$" not in said
+
+
 # ── a message that waits ─────────────────────────────────────────────────────
 
 

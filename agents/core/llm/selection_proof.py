@@ -682,6 +682,7 @@ async def try_choice(router: Any, provider: str, model: str, orch: Any = None, *
     """What choosing *provider* and *model* would do, with nothing chosen: whose chats would
     use it, at which address and with which key; with *send*, one real call through it."""
     from . import selection_guards
+    from .model_facts import facts
 
     profile = _profile(provider)
     if router is None or not callable(getattr(router, "_admin_setting", None)):
@@ -708,7 +709,7 @@ async def try_choice(router: Any, provider: str, model: str, orch: Any = None, *
         shown = route.public()
         result = {"provider": route.provider, "name": route.name, "model": route.model, "host": route.host,
                   "dialect": profile.api_mode, "key": shown["key"], "when": route.when, "used": route.used,
-                  "data_policy": profile.data_policy_for(model)[0], "guards": [f.as_dict() for f in findings],
+                  "data_policy": profile.data_policy_for(model)[0], "about": facts(profile.id, model), "guards": [f.as_dict() for f in findings],
                   "now": {"name": now.name, "model": now.model} if now is not None else None, "proof": None}
         if send:
             if refused:

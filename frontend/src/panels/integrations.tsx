@@ -35,6 +35,8 @@ import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan } from './chatgpt-plan';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
 import { ModelFinder } from './model-finder';
+import { modelFacts, type ModelAbout } from '../model-facts';
+import { ProviderModels, type ModelRow } from './provider-models';
 import { ModelInUse, ProofResult, ProveRoute, sentence, type Proof, type RouteInUse } from './model-in-use';
 import { SecretSources } from './secret-sources';
 
@@ -51,6 +53,8 @@ export type Integration = {
   /** What the model field starts with; empty when the list is several vendors' models. */
   default_model?: string;
   last_test?: { ok: boolean; message: string } | null; key_page?: string; used?: string; key_label?: string; problem?: string;
+  /** H377: the provider's models with their price and abilities, as the hub knows them offline. */
+  model_facts?: ModelRow[]; chosen_model?: string; any_model?: boolean;
   /** Several keys of the hub's environment that chats use instead of a key saved here. */
   pool?: { name: string; count: number } | null;
 };
@@ -104,7 +108,7 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [testMsg, setTestMsg] = useState<string | null>(item.last_test ? item.last_test.message : null);
-  const [model, setModel] = useState(wanted || (item.default_model ?? item.models[0]) || '');
+  const [model, setModel] = useState(wanted || item.chosen_model || (item.default_model ?? item.models[0]) || '');
   const [consent, setConsent] = useState<{ refusal: GuardRefusal; forKey: boolean } | null>(null);
   const [shared, setShared] = useState<string | null>(null);
   // The key waiting for the owner's answer (same key for the siblings? the consent card),
@@ -147,9 +151,10 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
   };
   const sameKeyFlags = useRef<{ same_key?: true }>({});
   const removeKey = () => run(apiDelete(`/api/admin/integrations/${item.id}/key`, { admin: true }), 'key removed');
-  const test = () => {
+  // With a model: also whether the provider's own list has it (H377). Nothing is generated.
+  const test = (chosen = '') => {
     setBusy(true); setTestMsg('testing…');
-    apiPost(`/api/admin/integrations/${item.id}/test`, {}, { admin: true })
+    return apiPost(`/api/admin/integrations/${item.id}/test`, chosen ? { model: chosen } : {}, { admin: true })
       .then((r: any) => { setTestMsg(String(r?.test?.message || 'no answer')); onChanged(); })
       .catch((err: any) => setTestMsg(`the test could not run · ${refusalReason(err, String(err?.status || 'error'))}`))
       .finally(() => setBusy(false));
@@ -169,8 +174,10 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
         if (r?.error === 'model_alias') { setModel(r.model); setMsg(`not chosen yet · ${model.trim()} means ${r.model} here. Press the button again to choose it.`); return; }
         if (r?.error === 'model_ambiguous') { setMsg(`not chosen · ${r.detail}`); return; }
         setMsg(item.kind === 'search' ? 'searches use it now' : item.kind === 'video'
-          ? 'videos use it now · each video still asks your approval with its cost' : `in use now · ${model}`);
+          ? 'videos use it now · each video still asks your approval with its cost'
+          : item.selectable ? `in use now · ${r?.model || model}` : `saved · ${item.display_name} uses ${r?.model || model} from now on`);
         onChanged();
+        return item.kind === 'model' ? test(r?.model || model.trim()) : undefined;
       })
       .catch((err: any) => setMsg(`not chosen · ${refusalReason(err, String(err?.status || 'error'))}`))
       .finally(() => setBusy(false));
@@ -240,25 +247,29 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
       )}
 
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
-        <button className="tool-btn" disabled={busy || !item.key.set} onClick={test} aria-label={`test ${item.display_name}`}>test</button>
-        {item.kind === 'model' && item.selectable && (
+        <button className="tool-btn" disabled={busy || !item.key.set} onClick={() => void test()} aria-label={`test ${item.display_name}`}>test</button>
+        {item.kind === 'model' && (item.selectable || !!item.model_facts) && (
           <>
             <label htmlFor={modelId} style={{ fontSize: 'var(--n-fs-meta)' }}>Model</label>
             <input id={modelId} list={`${modelId}-list`} value={model} onChange={(ev) => setModel(ev.target.value)} style={{ ...inpS, minWidth: 160 }} />
             <datalist id={`${modelId}-list`}>{item.models.map((m) => <option key={m} value={m} />)}</datalist>
           </>
         )}
-        {(item.selectable || item.kind === 'search') && (
+        {(item.selectable || item.kind === 'search' || !!item.model_facts) && (
           <button className="tool-btn" disabled={busy || !item.key.set || ((item.kind === 'search' || item.kind === 'video') && !item.choice_editable)
             || (item.kind === 'model' && !model.trim())} onClick={() => use()}>
-            {item.kind === 'search' ? 'use for searches' : item.kind === 'video' ? 'use for videos' : 'use this provider'}
+            {item.kind === 'search' ? 'use for searches' : item.kind === 'video' ? 'use for videos'
+              : item.selectable ? 'use this provider' : 'use this model'}
           </button>
         )}
         {!item.selectable && item.kind === 'model' && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>used as soon as its key is set</span>}
-        {!item.selectable && wanted && <span style={{ fontSize: 'var(--n-fs-meta)' }}>To use {wanted}, set it as this provider's model in the Admin settings, or run nerva model --pick.</span>}
+        {!item.selectable && !item.model_facts && wanted && <span style={{ fontSize: 'var(--n-fs-meta)' }}>To use {wanted}, set it as this provider's model in the Admin settings, or run nerva model --pick.</span>}
         {item.kind === 'search' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the search choice is set in .env (JARVIS_WEB_BACKEND)</span>}
         {item.kind === 'video' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the video choice is set in .env (JARVIS_VIDEO_PROVIDER)</span>}
       </div>
+      {item.kind === 'model' && item.model_facts && <ProviderModels id={item.id} name={item.display_name} rows={item.model_facts}
+        chosen={item.selected ? item.chosen_model || '' : ''} value={model} readable={item.key.set || item.name === 'openrouter'}
+        anyModel={item.any_model !== false} onPick={setModel} />}
       {item.kind === 'model' && item.selectable && !item.selected && <TryChoice item={item} model={model} />}
       {item.used && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{item.used}</div>}
       {route && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
@@ -276,7 +287,7 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
 }
 
 type Trial = { name: string; model: string; host: string; when: string; key: { name: string; hint: string | null };
-  data_policy: string; guards: { message: string }[]; now: { name: string; model: string } | null; proof: Proof | null };
+  data_policy: string; about?: ModelAbout | null; guards: { message: string }[]; now: { name: string; model: string } | null; proof: Proof | null };
 
 /** H360: what choosing this provider and model would do, before it is chosen (`POST …/{id}/try`).
     Looking sends nothing; the test message is one real call. Neither changes the choice. */
@@ -301,6 +312,7 @@ function TryChoice({ item, model }: { item: Integration; model: string }) {
       {trial && <div role="group" aria-label={`${item.display_name}, if you choose it`} style={small}>
         <b>If you choose it:</b> model <span style={mono}>{trial.model}</span> at <span style={mono}>{trial.host}</span> with{' '}
         <span style={mono}>{trial.key.name}{trial.key.hint ? ` (${trial.key.hint})` : ''}</span>. {trial.when}
+        {trial.about && <> {modelFacts(trial.about)}.</>}
         {trial.now && <> Now {trial.now.name} (<span style={mono}>{trial.now.model}</span>) answers there.</>}
         {trial.guards.map((g) => <div key={g.message} style={{ color: 'var(--amber)' }}>Choosing it asks you first: {g.message}</div>)}
         <div>
@@ -423,6 +435,10 @@ export function IntegrationsPanel() {
           return (
             <React.Fragment key={r.id}>
             {(i === 0 || shown[i - 1].kind !== r.kind) && <Heading>{GROUPS[r.kind] || r.kind}</Heading>}
+            {r.kind === 'model' && (i === 0 || shown[i - 1].kind !== 'model') && <li style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', padding: '2px 0 4px' }}>
+              A model on this computer has no price per message.{' '}
+              <button className="tool-btn" onClick={() => navigateHud('/v2/console/lm-studio')}>choose a local model</button>
+            </li>}
             <li id={`integration-${r.id}`} style={{ borderBottom: '1px solid var(--panel-line)' }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '5px 0', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 'var(--n-fs-meta)' }}>{r.display_name}</span>

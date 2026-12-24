@@ -222,7 +222,7 @@ async def message_models(orch: Any) -> dict[str, Any]:
     provider that is set up, with why it cannot be used now. No provider is contacted."""
     from .llm.fallback_settings import fixed_models
     from .llm.local_model_inventory import get_local_model_inventory
-    from .llm.model_facts import about
+    from .llm.model_facts import facts
     from .llm.providers import get_profile
 
     router = getattr(orch, "llm_router", None)
@@ -248,7 +248,7 @@ async def message_models(orch: Any) -> dict[str, Any]:
         models = [current, *(offered if provider in ("gemini", "anthropic", "openrouter") else ())]
         problem = runtime.cloud_problem(router, provider, current, allowed=allowed)
         cloud.append({"provider": provider, "name": name, "problem": problem or "", "models": [
-            {"model": model, "about": about(provider, model)} for model in dict.fromkeys(filter(None, models))]})
+            {"model": model, "about": facts(provider, model)} for model in dict.fromkeys(filter(None, models))]})
     return {"local": local, "cloud": cloud}
 
 
@@ -277,12 +277,24 @@ async def model_command(ctx: Any) -> str:
         where = "It runs on the server this hub calls local; if that server is down, the message is refused, not sent elsewhere."
     else:
         where = (f"Your messages here now leave this machine for {runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}. "
-                 "Agents that only work locally (frigga, ultron, howard) still answer locally.")
+                 "Agents that only work locally (frigga, ultron, howard) still answer locally."
+                 + _price_words(choice))
     from .context_engines import switch_warning
 
     smaller = await switch_warning(ctx.orch, _session(ctx), was, await _reads(ctx)) if was else ""      # H434
     return (f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
             + smaller + _still_next(ctx, scope, "model"))
+
+
+def _price_words(choice: dict[str, str]) -> str:
+    """H377: what the model costs, said where it is chosen."""
+    from .llm.model_facts import facts
+
+    cost = facts(choice["provider"], choice["model"]) or {}
+    if cost.get("input_usd") is None:
+        return " Nerva has no price for it."
+    return (f" List price ${cost['input_usd']:g} in, ${cost['output_usd']:g} out per million tokens "
+            f"(checked {cost['price_checked']}).")
 
 
 async def _reads(ctx: Any) -> int | None:

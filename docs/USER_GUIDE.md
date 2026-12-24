@@ -122,6 +122,18 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   provider bills it and it counts towards the day's cost. Nothing is sent where no chat could go
   (`JARVIS_STRICT_LOCAL`, the daily limit reached, no agent that uses the provider).
   The result disappears when the key, the address or the model changes.
+- **Its models, with price and abilities.** Open a provider's line and you see the models Nerva
+  offers there, from its own records and the model list below: the list price for a million tokens in and out, how much each reads at once, whether
+  it takes images and tools, and which reasoning efforts it accepts. What nobody has recorded reads
+  "unknown". No provider is asked for this. "read the list from …" asks the provider once for all
+  the models it has; OpenRouter's list is public and comes with its own current prices, before you
+  have a key there. Pick a row or type a model ID, then choose it. Gemini and Claude answer as soon
+  as their key is set, so there the button changes only their model.
+  After a choice Nerva asks the provider, for free, whether the key works and whether its list has that
+  model. A name it does not have stays as you chose it, with the closest names beside it. When a list
+  cannot be read whole, Nerva says that it does not know. This proves the name and the key; only a
+  test message (above) proves an answer.
+  In a terminal, `nerva model` shows the same facts and `nerva model --pick` chooses and checks.
 - **Try it without choosing it**, on a provider's own line: type a model and Nerva shows which
   agents' chats it would answer, where they would go, with which key, and what choosing it asks
   first. "send one test message" then makes one real, billed call through it. What you use now
@@ -130,7 +142,7 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   for the message.
 - **Find a model**, under the list: type a name such as "opus" or "glm" to see which providers
   serve it, with each one's ID, limits and list price. A click opens that provider with the ID
-  filled in; for Gemini and Claude it says where to set the model. The list comes with Nerva and
+  filled in. The list comes with Nerva and
   works offline; "update the list from models.dev" reads the public one once. More in [Choose a cloud model](model-fallbacks.md).
 - **Another model in the settings.** A model, provider or address saved in the Admin settings, an
   import, a reset or its undo is in use as soon as it is saved. One written another way (the

@@ -63,6 +63,9 @@ its date. The hub never updates it by itself: `--refresh-catalog`, or the button
 yours. A list that arrives damaged or without Nerva's providers is not used. A provider
 that is missing there, has another address or lost most of its models keeps the rows it
 had. Prices in it are list prices to compare with. What a chat cost is counted separately.
+`nerva model`, `/model` and a provider's line on the Integrations page show what Nerva itself
+records and works with, and this list for the rest: a context size there can be smaller than
+the one **Find a model** shows, because it is the size Nerva uses.
 
 A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and
 OpenAI Responses accept only the listed models. The command shows the

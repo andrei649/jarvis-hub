@@ -230,17 +230,17 @@ def search_entries() -> list[Entry]:
 
 
 def _model_entry(profile, origin: str, selectable: bool) -> Entry:
-    from agents.core.llm.model_catalog import offered
-    from agents.core.llm.selection_guards import price_of
+    from agents.core.llm.model_facts import offered
+    from agents.core.llm.model_facts import price as price_at
 
     models = offered(profile.id)
-    priced = sum(1 for model in models if price_of(model) is not None)
+    priced = sum(1 for model in models if price_at(profile.id, model) is not None)
     if models and priced == len(models):
-        known, note = "yes", "Nerva knows the price of its listed models"
+        known, note = "yes", "its listed models are in Nerva's own price table"
     elif priced:
-        known, note = "some", f"Nerva knows the price of {priced} of {len(models)} listed models"
+        known, note = "some", f"{priced} of {len(models)} listed models are in Nerva's own price table"
     else:
-        known, note = "no", "Nerva has no price for this provider's models"
+        known, note = "no", "its models are not in Nerva's own price table"
     keys = tuple(profile.env_vars) or ((profile.auth_env,) if profile.auth_env else ())
     return Entry(
         id=entry_id(KIND_MODEL, profile.id), kind=KIND_MODEL, name=profile.id,
@@ -541,8 +541,24 @@ def as_dict(entry: Entry, *, selected: str, backend: str, primary: str,
                      else (selected == entry.name if entry.selectable else (key["set"] and key["own"]) or bool(pool_of(entry)))),
         "choice_editable": not choice_env,
         "models": list(entry.models), "default_model": entry.extra.get("default_model", ""),
+        **_model_choice(entry, selected),
         "last_test": LAST_TEST.get(entry.id),
     }
+
+
+def _model_choice(entry: Entry, selected: str) -> dict:
+    """H377: what the owner reads before choosing a model of this provider, and which one is
+    chosen there now. No provider is asked."""
+    if entry.kind != KIND_MODEL:
+        return {}
+    from agents.core.llm import model_facts
+    from agents.core.llm.providers import COMPATIBLE_MODEL, get_profile
+    from agents.core.settings_db import get_value
+
+    setting = get_profile(entry.name).model_setting
+    chosen = str(get_value("llm", setting, "") or "") if setting != COMPATIBLE_MODEL or selected == entry.name else ""
+    return {"model_facts": model_facts.rows(entry.name, model_facts.offered(entry.name, chosen)),
+            "chosen_model": chosen, "any_model": model_facts.takes_any(entry.name)}
 
 
 def skills_summary() -> dict:

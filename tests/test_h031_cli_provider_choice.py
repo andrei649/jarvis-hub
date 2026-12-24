@@ -13,6 +13,7 @@ import pytest
 from agents.cli import nerva
 from agents.cli.client import HubClient
 from agents.core import managed_scope, settings_db
+from agents.core.llm import provider_models, provider_probe
 from agents.core.llm.fallback_settings import read_local_fallbacks
 from tests.test_h374_provider_chain import (
     CLAUDE,
@@ -38,6 +39,14 @@ async def cli(hub, monkeypatch):  # noqa: F811
     monkeypatch.setenv("DEEPINFRA_API_KEY", "set-first")
     monkeypatch.delenv("DEEPINFRA_API_KEY")
     monkeypatch.setattr(hub.web.app.state, "runtime_profile", ("default", "default"), raising=False)
+
+    async def no_list(*_args):                      # H377 asks the provider what it has; none answers here
+        return provider_models.Listing(problem="the provider could not be reached")
+
+    async def no_answer(profile, *_args):
+        return provider_probe._result(profile, "unreachable")
+    monkeypatch.setattr(provider_models, "_ask", no_list)
+    monkeypatch.setattr(provider_probe, "_send", no_answer)
     loop = asyncio.get_running_loop()
     seen = []
 

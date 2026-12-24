@@ -19,6 +19,9 @@ MEASURE = "/api/models/local/measure"
 TRY = "/api/admin/integrations/model.{}/try"
 CATALOG = "/api/llm/catalog"
 REFRESH_SECONDS = 60.0       # the public list is several megabytes
+CHECK = "/api/admin/integrations/model.{}/test"
+LIST = "/api/admin/integrations/model.{}/models"
+LIST_SECONDS = 45.0          # the hub waits up to 15 for the list, after the check of the key
 TRY_SECONDS = 120.0          # the hub waits up to 90 for the provider's answer
 POLL_SECONDS = 2.0
 
@@ -144,7 +147,7 @@ def _builtin(client, unavailable):
         active = row.get("active_model")
         models = [(_label(entry["model"]), entry["data_policy"], entry.get("about")) for entry in row["models"]]
         if row["any_model"] is True:
-            models.append((None, row["data_policy"], None))  # the owner types the model
+            models.append((None, row["data_policy"], None))  # the owner types the model ID
         for model, policy, about in models:
             if policy not in POLICIES:
                 raise ValueError("unknown policy")
@@ -178,13 +181,15 @@ def _without_key(setup):
     return ", ".join(said)
 
 
-def _about_line(about):
+def _named(about):
+    """The model's own name, and whether its maker has retired it or not yet released it."""
+    return [_plain(about.get("name") or ""), "retired by its maker" if about.get("retired") else "",
+            "preview" if about.get("preview") else ""]
+
+
+def _offer_line(about):
     """What the hub's model list says of one model: list prices, not what a call will cost."""
-    said = [_plain(about.get("name") or "")]
-    if about.get("retired"):
-        said.append("retired by its maker")
-    if about.get("preview"):
-        said.append("preview")
+    said = _named(about)
     if type(about.get("context_tokens")) is int and about["context_tokens"]:
         said.append(f"reads {about['context_tokens']:,} tokens")
     if about.get("efforts"):
@@ -212,7 +217,7 @@ def _find(client, text, ctx):
         for offer in model["offers"]:
             state = "key set" if offer["keyed"] else "no key"
             ctx.say(_plain(f"   {offer['provider']}  {offer['model']}  {state}"))
-            ctx.say("      " + _about_line(offer))
+            ctx.say("      " + _offer_line(offer))
     if found["more"]:
         ctx.say(f"{found['more']} more. Add a word, or start with a provider, as in openrouter:{_plain(text)[:40]}.")
     if not found["models"]:
@@ -246,6 +251,55 @@ def _means(client, provider, model):
         if exc.status != 404:
             raise
         return None
+
+
+def _about_line(about):
+    """One cloud model's list price and what it can do; what nobody recorded is said to be unknown."""
+    prices = about.get("input_usd"), about.get("output_usd")
+    if all(type(price) in (int, float) for price in prices):
+        checked = about.get("price_checked")
+        said = [f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens"
+                + (f" (checked {_plain(checked)})" if checked else "")]
+    else:
+        said = ["price unknown"]
+    context, efforts = about.get("context_tokens"), about.get("efforts")
+    said.append(f"context {context:,} tokens" if type(context) is int and context > 0 else "context unknown")
+    for key, label in (("vision", "images"), ("tools", "tools")):
+        said.append(f"{label} " + {True: "yes", False: "no"}.get(about.get(key), "unknown"))
+    said.append("effort " + ("unknown" if not isinstance(efforts, list) else
+                             "/".join(_plain(level) for level in efforts) or "not adjustable"))
+    return ", ".join(part for part in (*_named(about), *said) if part)
+
+
+def _typed(client, provider, model, ctx):
+    """What the provider's own list says of a model the owner typed (H377), or None."""
+    ctx.say(f"Looking for it in {provider}'s own model list. This is a free read and sends no chat.")
+    try:
+        listed = client.post(LIST.format(quote(provider, safe="")), {}, timeout=LIST_SECONDS)
+    except HubError as exc:
+        if exc.status not in (404, 409, 422):
+            raise
+        ctx.say(_plain(f"{model} was not looked up: {exc.reason}"))
+        return None
+    names = [row["model"] for row in listed["models"]]
+    if model in names:
+        return listed["models"][names.index(model)]["about"]
+    def spelled(name):
+        return re.sub(r"[^a-z0-9]+", "-", name.lower())
+    near = [name for name in names if spelled(model) in spelled(name)][:10]
+    ctx.say(_plain(f"{provider} does not list {model}." + (f" It has: {', '.join(near)}" if near else "")))
+    return None
+
+
+def _check(client, item, ctx):
+    """After a choice: ask the provider whether the key works and whether it has the model."""
+    try:
+        test = client.post(CHECK.format(quote(item["provider"], safe="")), {"model": item["model"]},
+                           timeout=LIST_SECONDS)["test"]
+        said = "Checked with the provider, nothing was generated. " + test["message"]
+    except (HubError, KeyError, TypeError) as exc:       # the choice stands whatever the check says
+        said = f"Not checked: {exc.reason if isinstance(exc, HubError) else 'this hub cannot check it'}"
+    ctx.say(_plain(said))
 
 
 def _plain(text):
@@ -419,6 +473,8 @@ def _try(client, provider, model, send, ctx):
     ctx.say(_plain(trial["when"]))
     if now:
         ctx.say(_plain(f"Now {now['name']} ({now['model']}) answers there."))
+    if isinstance(trial.get("about"), dict):
+        ctx.say(_about_line(trial["about"]))
     for guard in trial["guards"]:
         ctx.say(_plain("Choosing it asks you first: " + guard["message"]))
     if proof is None:
@@ -526,8 +582,10 @@ def run(ns, ctx):
                               + ", ".join(map(_plain, means["candidates"])) + ". Choose again and name one of them.\n")
                 return EXIT_FAILED
             item = {**item, "model": _label(means["model"] if means else typed)}
-            if means and means["about"]:
-                item["about"] = means["about"]
+            about = _typed(client, item["provider"], item["model"], ctx) or (means["about"] if means else None)
+            if about:
+                item["about"] = about
+                ctx.say(_about_line(about))
         ctx.say(json.dumps(item, ensure_ascii=False))
         word = "select"
         if item["kind"] != "local":
@@ -539,6 +597,8 @@ def run(ns, ctx):
                     "This replaces the compatible model choice. Future requests may leave this machine."
                 )
             ctx.say(
+                "Accept the displayed price and data policy. Other routing and history rules still apply."
+                if (item.get("about") or {}).get("input_usd") is not None else
                 "Accept unknown pricing and the displayed data policy. Other routing and history rules still apply."
             )
             if item["kind"] == "custom" and item["destination"] != "loopback":
@@ -553,6 +613,9 @@ def run(ns, ctx):
         writing = True
         if _select_builtin(client, item, ctx) if item["kind"] == "builtin" else _select(client, item):
             ctx.say("Hub confirmed the selection.")
+            writing = False
+            if item["kind"] == "builtin":
+                _check(client, item, ctx)
             return EXIT_OK
     except _Declined:
         ctx.say("Cancelled.")

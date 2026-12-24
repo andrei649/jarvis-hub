@@ -773,7 +773,7 @@ def _builtin_view(identity):
         provider_host,
     )
     from agents.core.llm.catalog_identity import group_of
-    from agents.core.llm.model_catalog import about
+    from agents.core.llm.model_facts import facts
     from agents.core.llm.providers import get_profile, provider_catalog
 
     profile, scope = identity
@@ -805,7 +805,7 @@ def _builtin_view(identity):
             "any_model": provider != "gemini" and fixed_models(provider) is None,
             "managed": any(managed_scope.setting_pin("llm", key, policy) is not None
                            for key in _builtin_values(provider, "")),
-            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0], "about": about(provider, m)}
+            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0], "about": facts(provider, m)}
                        for m in models],
             "group": group_of(provider),
             "data_policy": item["data_policy"]["policy"],

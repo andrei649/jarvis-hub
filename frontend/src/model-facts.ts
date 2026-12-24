@@ -1,7 +1,7 @@
 /* What the hub knows of one cloud model (agents/core/llm/model_facts.py), as one line of words.
    A fact nobody recorded reads "unknown": it is never drawn as zero or as "no". */
 export type ModelAbout = { context_tokens?: number; vision?: boolean | null; tools?: boolean | null; efforts?: string[] | null;
-  input_usd?: number | null; output_usd?: number | null; price_checked?: string | null };
+  input_usd?: number | null; output_usd?: number | null; price_checked?: string | null; retired?: boolean };
 
 const usd = (amount: number) => `$${amount.toLocaleString('en-US', { maximumFractionDigits: 3 })}`;
 export const priced = (about: ModelAbout | null | undefined): about is ModelAbout & { input_usd: number; output_usd: number } =>

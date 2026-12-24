@@ -734,7 +734,22 @@ _SEARCH_SAYS = {
 }
 
 
-async def _test_model(entry) -> dict:
+async def _model_listed(entry, model: str) -> dict:
+    """H377: whether the provider has *model*, by its own list. Nothing is generated."""
+    from agents.core.llm import provider_models
+
+    got = await provider_models.listing(entry.name)
+    has = provider_models.lists(got, model)
+    near = [name for name in provider_models.closest(got, model) if name != model] if has is False else []
+    said = (f"It lists {model}." if has else
+            f"It does not list {model}, so a message to that model would most likely fail."
+            + (f" Closest in its list: {', '.join(near)}." if near else "") if has is False else
+            f"Whether it has {model} is not known: "
+            f"{got.problem or 'its list is longer than what was read'}.")
+    return {"model": model, "model_listed": has, "closest": near, "model_message": said}
+
+
+async def _test_model(entry, model: str = "") -> dict:
     from agents.core import integrations_catalog
     from agents.core.llm import provider_probe
 
@@ -757,8 +772,11 @@ async def _test_model(entry) -> dict:
         message = f"{message} It lists {result['models']} model(s)."
     if result.get("throttled"):
         message = f"{message} (Checked moments ago; showing that result.)"
-    return {"ok": ok, "verdict": verdict, "message": message,
-            "status_code": result.get("status_code")}
+    tested = {"ok": ok, "verdict": verdict, "message": message, "status_code": result.get("status_code")}
+    if model and verdict in ("ok", "no_listing", "not_proven", "listing_denied"):
+        tested.update(await _model_listed(entry, model))
+        tested["message"] = f"{message} {tested['model_message']}"
+    return tested
 
 
 def _may_probe(entry, key: dict) -> bool:
@@ -842,15 +860,46 @@ async def _test_key_only(entry) -> dict:
             "message": f"{said}." + (f" Next: {row['action']}." if row["action"] else "")}
 
 
+class TestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    #: H377: also look for this model in the provider's own list.
+    model: StrictStr = Field("", max_length=256)
+
+
+@router.post("/api/admin/integrations/{entry_id}/models", dependencies=WRITE_GUARDS)
+async def integration_models(entry_id: str = Path(pattern=ENTRY_PATTERN)):
+    """H377: the models this provider says it has now, each with its price and capabilities. The
+    owner asks for it: it is one free read, with the key given for this provider."""
+    from agents.core import integrations_catalog
+    from agents.core.llm import model_facts, provider_models
+
+    entry = _entry(entry_id)
+    if entry is None or entry.kind != integrations_catalog.KIND_MODEL:
+        return _not_found()
+    key = integrations_catalog._key_state(entry)
+    if key["set"] and entry.name != "openrouter" and not _may_probe(entry, key):
+        return nocache_json({"error": "shared_key", "detail": f"the key in effect ({key['name']}) was not given for "
+                             f"{entry.display_name}, so it is not sent there"}, status_code=409)
+    got = await provider_models.listing(entry.name)
+    if got.problem:
+        return nocache_json({"error": "models_unavailable", "detail": f"{entry.display_name}'s list was not read: "
+                             f"{got.problem}"}, status_code=409)
+    # Only what can be chosen is offered: some adapters send a fixed set of models.
+    fixed = None if model_facts.takes_any(entry.name) else set(model_facts.offered(entry.name))
+    names = [name for name in got.rows if fixed is None or name in fixed]
+    return nocache_json({"models": await asyncio.to_thread(model_facts.rows, entry.name, names, got.rows),
+                         "complete": got.complete, "read_at": got.at})
+
+
 @router.post("/api/admin/integrations/{entry_id}/test", dependencies=WRITE_GUARDS)
-async def integration_test(entry_id: str = Path(pattern=ENTRY_PATTERN)):
+async def integration_test(body: TestBody | None = None, entry_id: str = Path(pattern=ENTRY_PATTERN)):
     from agents.core import integrations_catalog
 
     entry = _entry(entry_id)
     if entry is None:
         return _not_found()
     try:
-        result = await (_test_model(entry) if entry.kind == integrations_catalog.KIND_MODEL
+        result = await (_test_model(entry, body.model.strip() if body else "") if entry.kind == integrations_catalog.KIND_MODEL
                         else _test_video(entry) if entry.kind == integrations_catalog.KIND_VIDEO
                         else _test_key_only(entry) if entry.kind in (integrations_catalog.KIND_IMAGE,
                                                                      integrations_catalog.KIND_VOICE)
@@ -907,16 +956,19 @@ async def _use_search(entry, body: UseBody):
 async def _use_model(entry, body: UseBody):
     from . import admin
 
-    if not entry.selectable:
-        return nocache_json({"error": "not_selectable",
-                             "detail": "this provider is used as soon as its key is set"}, status_code=409)
     model = body.model.strip() or entry.extra["default_model"]
     if not model:
         return nocache_json({"error": "model_required", "detail": "name the model to use"}, status_code=422)
     refused = admin._other_name(entry.name, model)
     if refused is not None:
         return refused
-    values = {"compatible_provider": entry.name, "compatible_model": model}
+    # Gemini and Anthropic answer as soon as their key is set: here only their model is chosen (H377).
+    values = admin._builtin_values(entry.name, model)
+    from agents.core.settings_db import validate_category
+
+    if problems := validate_category("llm", values):
+        return nocache_json({"error": "model_refused", "detail": f"This cannot be chosen. {problems[0]}"},
+                            status_code=422)
     changes = {"llm": values}
     from agents.core.managed_scope import ManagedRefused, check_setting_write
 

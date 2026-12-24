@@ -339,6 +339,9 @@ IN_HANDLER_TIER_SITES = {
         "test_a_guest_cannot_open_continue_name_clear_or_speak_in_the_owners_conversation",),
     "agents/web.py:_web_principal": (
         "tests/test_commands_catalog.py::test_bad_owner_token_and_query_flag_cannot_reveal_owner_commands",),
+    "agents/web.py:_message_model": (
+        "tests/test_h364_message_model.py::"
+        "test_a_message_that_cannot_have_its_model_is_refused_before_anything_is_kept_or_sent",),
     "agents/web.py:_history_source": (
         "tests/test_session_transcript.py::test_history_reference_owner_cloud_command_and_stale_refusals_before_model",),
     "agents/web.py:_pin_sourced_destination": (
