@@ -290,9 +290,11 @@ def test_every_name_the_shipped_panels_write_is_still_accepted():
         f"{refused}: a name a shipped panel writes is on the shared denylist (agents/core/code_env.py). "
         "Either the panel must not write it, or (for one of the hub's own variables) it has to be "
         "added to code_env.WRITABLE_HUB_NAMES on purpose.")
-    # The only hub variables any surface may persist are the panel's two non-secret choices.
-    panel_choices = {integrations_catalog.WEB_BACKEND, integrations_catalog.VIDEO_CHOICE}
-    assert panel_choices == code_env.WRITABLE_HUB_NAMES
+    # The only hub variables any surface may persist are the panel's two non-secret choices and
+    # the two sign-in values that carry a hub prefix (H158): the Codex image sign-in, the Nous client id.
+    panel = {integrations_catalog.WEB_BACKEND, integrations_catalog.VIDEO_CHOICE,
+             "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID"}
+    assert panel == code_env.WRITABLE_HUB_NAMES
 
 
 def test_no_other_environment_boundary_refuses_a_name_this_list_lets_through():

@@ -395,6 +395,8 @@ async def _switch_local_model_locked(
         EPOCHS.invalidate_selection()
     try:
         put_category("llm", {"default_model": model_id})
+        if callable(settled := getattr(router_, "settings_moved", None)):
+            settled()                   # H208: the router notes that it holds this choice
     except Exception:
         # Persistence is best-effort; the live switch already took effect.
         logger.warning("active model switched but settings persistence failed")

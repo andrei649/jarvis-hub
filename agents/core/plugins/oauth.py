@@ -142,6 +142,7 @@ def _get_fernet() -> Fernet:
 
 
 def save_token(service: str, data: dict):
+    data.pop("_unreadable", None)
     if "access_token" in data:
         data["access_token"] = _get_fernet().encrypt(data["access_token"].encode()).decode()
     if "refresh_token" in data:
@@ -156,9 +157,23 @@ def load_token(service: str) -> Optional[dict]:
     path = _token_path(service)
     if not path.exists():
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as exc:
+        # Damaged (a crash while writing, a hand edit): the account is not connected, the hub
+        # still starts, and the owner can remove the file with "disconnect" (H158).
+        logger.warning("The stored sign-in for %s cannot be read (type=%s); connect it again",
+                       service, type(exc).__name__)
+        return None
     if data.get("_encrypted"):
-        f = _get_fernet()
+        try:
+            f = _get_fernet()
+        except Exception as exc:  # noqa: BLE001 — a damaged key file reads nothing
+            logger.warning("The stored sign-in for %s cannot be opened (type=%s); connect it again",
+                           service, type(exc).__name__)
+            return None
         if "access_token" in data:
             try:
                 data["access_token"] = f.decrypt(data["access_token"].encode()).decode()
@@ -172,6 +187,7 @@ def load_token(service: str) -> Optional[dict]:
                 logger.warning(
                     "OAuth access_token decrypt failed for %s — re-authorize the "
                     "service (the secret key may have changed)", service)
+                data["_unreadable"] = True        # what is left is ciphertext, no sign-in
         if "refresh_token" in data:
             try:
                 data["refresh_token"] = f.decrypt(data["refresh_token"].encode()).decode()
@@ -181,7 +197,37 @@ def load_token(service: str) -> Optional[dict]:
                 logger.warning(
                     "OAuth refresh_token decrypt failed for %s — re-authorize the "
                     "service (the secret key may have changed)", service)
+                data["_unreadable"] = True        # what is left is ciphertext, no sign-in
     return data
+
+
+def has_token(service: str) -> bool:
+    """Whether a sign-in of *service* is stored, readable or not."""
+    return _token_path(service).exists()
+
+
+def forget_token(service: str) -> bool:
+    """Remove the stored sign-in of *service*; whether there was one."""
+    try:
+        _token_path(service).unlink()
+    except FileNotFoundError:
+        return False
+    logger.info("The stored sign-in for %s was removed", service)
+    return True
+
+
+async def revoke_google(data: dict) -> bool:
+    """Ask Google to end this sign-in (RFC 7009); False when it could not be asked or refused."""
+    value = data.get("refresh_token") or data.get("access_token")
+    if not value:
+        return False
+    try:
+        resp = await PluginHTTPClient.for_plugin("google-calendar").post(
+            "https://oauth2.googleapis.com/revoke", data={"token": value}, timeout=15.0, follow_redirects=False)
+        return bool(resp.is_success)
+    except Exception as exc:  # noqa: BLE001 — the local sign-in is gone either way; the answer says so
+        logger.warning("Google could not be asked to end the sign-in (type=%s)", type(exc).__name__)
+        return False
 
 
 GOOGLE_CLIENT_ID = ""
@@ -201,12 +247,27 @@ def init_from_env():
     SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 
 
+#: The permission each Google service needs.
+GOOGLE_SCOPES = {
+    "gmail": "https://www.googleapis.com/auth/gmail.modify",
+    "calendar": "https://www.googleapis.com/auth/calendar",
+}
+
+
+def google_grants(data: Optional[dict], service: str) -> bool:
+    """Whether the stored Google sign-in *data* carries the permission for *service*. Google
+    names what the owner allowed in ``scope`` (one box can be left unticked); a sign-in
+    stored without that field cannot be judged and is taken as it is."""
+    if not data:
+        return False
+    scope = data.get("scope")
+    return not isinstance(scope, str) or not scope.strip() or GOOGLE_SCOPES[service] in scope.split()
+
+
 def get_google_auth_url(service: str = "gmail") -> str:
-    scope_map = {
-        "gmail": "https://www.googleapis.com/auth/gmail.modify",
-        "calendar": "https://www.googleapis.com/auth/calendar",
-    }
-    scope = scope_map.get(service, scope_map["gmail"])
+    # One sign-in is stored for both services and a later one replaces it, so each asks for
+    # both permissions: signing in for one must not take the other's away (H158).
+    scope = "%20".join(GOOGLE_SCOPES.values())
     verifier, challenge = _generate_pkce()
     state = _make_state(f"google:{service}")
     _pending_verifiers[state] = verifier
@@ -307,6 +368,8 @@ async def refresh_google_token() -> Optional[str]:
     )
     if resp.is_success:
         data = resp.json()
+        if not _token_path("google").exists():
+            return None          # disconnected while Google was answering: stays disconnected
         merged = {**token_data, **data}
         save_token("google", merged)
         return data.get("access_token", "")
@@ -332,6 +395,8 @@ async def refresh_spotify_token() -> Optional[str]:
     )
     if resp.is_success:
         data = resp.json()
+        if not _token_path("spotify").exists():
+            return None
         merged = {**token_data, **data}
         save_token("spotify", merged)
         return data.get("access_token", "")

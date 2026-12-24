@@ -2309,6 +2309,11 @@ class Orchestrator:
         while True:
             await asyncio.sleep(30)
             self.load_runtime_settings()
+            # H208: a model, provider or address stored by another way in (the terminal, a
+            # restored backup) is in use within one round too; nothing moved, nothing is asked.
+            from agents.core.routers.integrations_setup import apply_model_settings
+
+            await apply_model_settings()
 
     # ── Autonomy / Proactive Cortex (H6.1–H6.3) ────────────────────
     # Autonomy wiring (inbox→Telegram), the executor build, and the worker

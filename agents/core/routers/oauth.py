@@ -21,13 +21,14 @@ singleton remains.
 import asyncio
 import html
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
-from agents.core.env_config import env_flag, truthy as _env_truthy
+from agents.core.env_config import env_flag, env_str, truthy as _env_truthy
 from agents.core.routers._deps import admin_guard, audit_door, user_guard
+from agents.core.routers.integrations_setup import WRITE_GUARDS, _audit
 from agents.core.web_helpers import nocache_json
 
 # The plugin manager's own copy of the module (H273): it re-reads the client ids after the
@@ -37,7 +38,7 @@ from agents.core.plugins.oauth import (
     init_from_env, get_google_auth_url, get_spotify_auth_url,
     exchange_google_code, exchange_spotify_code,
     refresh_google_token, refresh_spotify_token, load_token,
-    verify_state,
+    verify_state, clear_not_authenticated, forget_token, google_grants, has_token, revoke_google,
 )
 
 init_from_env()
@@ -50,6 +51,13 @@ OAUTH_SERVICES = {
     "spotify": {"label": "Spotify", "url": get_spotify_auth_url},
 }
 
+def forget_auth_urls() -> None:
+    """The owner's app changed (H158): an address made for the old one is not offered again."""
+    _cached_auth_urls.clear()
+
+
+_CLIENT_IDS = {"google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+               "spotify": ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")}
 
 router = APIRouter(tags=["oauth"])
 
@@ -66,8 +74,12 @@ async def oauth_status():
         # Google tokens (gmail/calendar) are persisted under the "google"
         # service name; the old ternary was a no-op that looked them up under
         # gmail/calendar, so status was always "connected: false".
-        token = load_token("google" if sid != "spotify" else "spotify")
-        connected = token is not None and bool(token.get("access_token"))
+        stored = "google" if sid != "spotify" else "spotify"
+        token = load_token(stored)
+        signed_in = token is not None and bool(token.get("access_token")) and not token.get("_unreadable")
+        # One Google sign-in is stored for both services; each is connected only with its own
+        # permission (H158: one stored before, or with a box left unticked, may lack it).
+        connected = signed_in and (stored != "google" or google_grants(token, sid))
         if connected:
             auth_url = None
         else:
@@ -75,8 +87,14 @@ async def oauth_status():
             if auth_url is None:
                 auth_url = info["url"]()
                 _cached_auth_urls[sid] = auth_url
+        needs = [name for name in _CLIENT_IDS["spotify" if sid == "spotify" else "google"] if not env_str(name)]
         result[sid] = {
             "connected": connected,
+            "configured": not needs,       # H158: the owner's own app at the provider
+            "needs": needs,
+            # A sign-in is stored and cannot be read (a damaged file, a changed key).
+            "damaged": not signed_in and has_token(stored),
+            "missing_permission": signed_in and not connected,
             "label": info["label"],
             "auth_url": auth_url,
         }
@@ -88,12 +106,35 @@ class OAuthCodeBody(BaseModel):
     state: str = ""
 
 
+def _adopt(service: str, data: dict) -> dict:
+    """The running plugins use the new sign-in now, each as far as its permission goes;
+    ``{"connected": [...], "missing": [...]}`` in the owner's words."""
+    stored = "spotify" if service == "spotify" else "google"
+    covers, plugins, _variables = _SIGN_INS[stored]
+    live, said = getattr(get_orch(), "plugins", None) or {}, {"connected": [], "missing": []}
+    for name, plugin_name in zip(covers, plugins, strict=True):
+        granted = stored != "google" or google_grants(data, name)
+        said["connected" if granted else "missing"].append(OAUTH_SERVICES[name]["label"])
+        # An address made for the sign-in that just ended is not offered again.
+        _cached_auth_urls.pop(name, None)
+        if granted:
+            clear_not_authenticated(OAUTH_SERVICES[name]["label"])
+        plugin = live.get(plugin_name)
+        for attr in ("access_token", "refresh_token"):
+            if hasattr(plugin, attr):
+                setattr(plugin, attr, data.get(attr, "") if granted else "")
+    return said
+
+
 async def _complete(request: Request, code: str, state: str):
-    """Exchange a provider's authorization code; (ok, service or error, has_refresh)."""
+    """Exchange a provider's authorization code; (ok, service or error, has_refresh, granted)."""
     service_id = verify_state(state)
     if service_id is None:
         audit_door(request, "oauth", ok=False, supplied=bool(state))   # H512
-        return False, "Invalid or expired state", False
+        return False, "Invalid or expired state", False, {}
+    # The address holds a state that is spent now, whatever the exchange says: the next
+    # status poll makes a new one, so a failed sign-in can be tried again.
+    _cached_auth_urls.pop(service_id.removeprefix("google:"), None)
     if service_id.startswith("google:"):
         service = service_id.split(":")[1]
         result = await exchange_google_code(code, state)
@@ -101,20 +142,19 @@ async def _complete(request: Request, code: str, state: str):
         service = "spotify"
         result = await exchange_spotify_code(code, state)
     else:
-        return False, f"Unknown service: {service_id}", False
+        return False, f"Unknown service: {service_id}", False, {}
     if not result:
-        return False, "Token exchange failed", False
-    # Flow completed — drop the cached auth URL so the next status poll
-    # mints a fresh state if the service ever disconnects again.
-    _cached_auth_urls.pop(service, None)
-    return True, service, "refresh_token" in result
+        return False, "Token exchange failed", False, {}
+    # What was stored, not what the exchange returned: saving encrypts that one in place.
+    stored = await asyncio.to_thread(load_token, "spotify" if service == "spotify" else "google")
+    return True, service, "refresh_token" in result, _adopt(service, stored or {})
 
 
 @router.post("/api/oauth/callback")
 async def oauth_callback(body: OAuthCodeBody, request: Request):
-    ok, detail, has_refresh = await _complete(request, body.code, body.state)
+    ok, detail, has_refresh, granted = await _complete(request, body.code, body.state)
     if ok:
-        return {"ok": True, "service": detail, "has_refresh": has_refresh}
+        return {"ok": True, "service": detail, "has_refresh": has_refresh, **granted}
     return JSONResponse({"ok": False, "error": detail}, status_code=400)
 
 
@@ -129,9 +169,14 @@ async def oauth_callback_redirect(request: Request, code: str = "", state: str =
     if error or not code:
         return HTMLResponse(_CALLBACK_PAGE.format("Sign-in was not completed. You can close this tab."),
                             status_code=400)
-    ok, detail, _ = await _complete(request, code, state)
+    ok, detail, _, granted = await _complete(request, code, state)
     if ok:
-        return HTMLResponse(_CALLBACK_PAGE.format(f"{html.escape(detail)} is connected. You can close this tab."))
+        on, off = (" and ".join(granted[part]) for part in ("connected", "missing"))
+        said = f"{on} {'are' if len(granted['connected']) > 1 else 'is'} connected." if on else ""
+        if off:
+            said = (f"{said} Google gave no permission for {off}: to use it, connect again in Nerva and "
+                    "leave every box ticked.").strip()
+        return HTMLResponse(_CALLBACK_PAGE.format(f"{html.escape(said)} You can close this tab."))
     return HTMLResponse(_CALLBACK_PAGE.format(f"Sign-in failed: {html.escape(detail)}."), status_code=400)
 
 
@@ -196,6 +241,42 @@ async def oauth_refresh(service: str = ""):
     return {"ok": token is not None, "service": service}
 
 
+#: What a disconnect ends, per stored sign-in: the services it covers, the live plugins that
+#: hold a copy, and the variables a sign-in can also come from (they win again at a restart).
+_SIGN_INS = {
+    "google": (("gmail", "calendar"), ("gmail", "google-calendar"), ("GMAIL_ACCESS_TOKEN", "GOOGLE_CALENDAR_TOKEN")),
+    "spotify": (("spotify",), ("spotify",), ("SPOTIFY_ACCESS_TOKEN", "SPOTIFY_REFRESH_TOKEN")),
+}
+
+
+@router.post("/api/oauth/{service}/disconnect", dependencies=WRITE_GUARDS)
+async def oauth_disconnect(service: str = Path(pattern=r"^(gmail|calendar|spotify)$")):
+    """H158 — sign out of an account: the stored sign-in (a damaged one too) and the copies the
+    running plugins hold are dropped first, then Google is asked to end it on its side (Spotify has no such
+    request; the owner removes the app on Spotify's own page). Gmail and Google Calendar are
+    one Google sign-in, so ending one ends both, and the answer names them."""
+    stored = "spotify" if service == "spotify" else "google"
+    covers, plugins, variables = _SIGN_INS[stored]
+    data = await asyncio.to_thread(load_token, stored)
+    had = await asyncio.to_thread(forget_token, stored)
+    live = getattr(get_orch(), "plugins", None) or {}
+    for name in plugins:
+        plugin = live.get(name)
+        for attr in ("access_token", "refresh_token"):
+            if getattr(plugin, attr, None):
+                setattr(plugin, attr, "")
+    for name in covers:
+        _cached_auth_urls.pop(name, None)
+        clear_not_authenticated(OAUTH_SERVICES[name]["label"])      # the name the plugins report
+    readable = bool(data) and not data.get("_unreadable")
+    revoked = await revoke_google(data) if had and readable and stored == "google" else False
+    await _audit(f"account sign-in removed: {', '.join(covers)} (ended at the provider: {revoked})",
+                 "account_disconnected")
+    return nocache_json({"ok": True, "was_connected": had, "services": list(covers),
+                         "ended_at_provider": revoked,
+                         "env_still_set": [name for name in variables if env_str(name)]})
+
+
 # Nous accounts are owned by Nerva; provider credentials never cross these APIs.
 _NOUS_PROFILE = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 
@@ -222,7 +303,8 @@ async def _nous_call(method, *args):
         from agents.core.llm.nous_auth import NousAuthError
         reason = exc.reason if isinstance(exc, NousAuthError) else "nous_auth_unavailable"
         message = {
-            "client_id_required": "Set JARVIS_NOUS_CLIENT_ID on the hub before signing in",
+            "client_id_required": "Set JARVIS_NOUS_CLIENT_ID on the hub, or enter the client id on the "
+                                  "Integrations page, before signing in",
             "reauth_required": "Sign in to Nous again",
             "authorization_denied": "Nous authorization was denied",
             "login_not_found": "This Nous login is no longer active; start login again",

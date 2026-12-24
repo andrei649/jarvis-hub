@@ -94,6 +94,7 @@ describe('Integrations panel', () => {
     expect(document.body.textContent).not.toContain(SECRET);
     expect(screen.getByLabelText(/Replace the key for Exa/).value).toBe('');
     fireEvent.click(screen.getByText('remove key'));
+    fireEvent.click(screen.getByText('yes, remove the key'));   // H158: asked once more
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/search.exa/key'))).toBe(true));
   });
 

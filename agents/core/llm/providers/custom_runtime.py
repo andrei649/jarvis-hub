@@ -23,6 +23,7 @@ from .. import custom_endpoint_options as options_shape
 from .. import custom_endpoints as metadata
 from ..egress import _record, is_custom_request, llm_async_client, mark_custom_request
 from ..key_checks import DENIED, may_not_list
+from ..wire_witness import show_wire_request
 from . import selection_gates
 from .packages import ProviderPackageError
 
@@ -439,6 +440,7 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
                     raise ProviderPackageError('custom direct transport unavailable')
             entered = True
             entry = physical_transport_entry(wire)
+            show_wire_request(wire)
             try:
                 with _endpoint_io():
                     response = await pool.handle_async_request(wire)

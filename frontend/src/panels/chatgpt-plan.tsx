@@ -30,7 +30,8 @@ function useRomanian(): boolean {
   return romanian;
 }
 
-export function ChatGptPlan() {
+/** *onChanged*: the page around this row shows which model is in use. */
+export function ChatGptPlan({ onChanged }: { onChanged?: () => void } = {}) {
   const ro = useRomanian();
   const [connected, setConnected] = useState<boolean | null>(null);
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
@@ -132,7 +133,7 @@ export function ChatGptPlan() {
       const result = await apiPost<{ model: string }>('/api/admin/chatgpt-plan/select', { model, ...flags }, { admin: true });
       if (ticket !== sequence.current) return;
       if (result.model !== model) throw new Error('selection changed');
-      setSelectedModel(model); setChoice(null);
+      setSelectedModel(model); setChoice(null); onChanged?.();
       setMessage(ro
         ? `${model} a fost selectat pentru conversații prin planul ChatGPT. Mesajele anterioare cer în continuare acord separat.`
         : `${model} selected for chat through ChatGPT plan. Prior turns still require separate consent.`);
@@ -153,6 +154,7 @@ export function ChatGptPlan() {
       if (ticket === sequence.current) {
         setConnected(false);
         setSelectedModel(null);
+        onChanged?.();
         setMessage(ro ? 'Conexiunea ChatGPT a fost eliminată local din acest hub.'
           : 'ChatGPT connection removed from this hub locally.');
       }

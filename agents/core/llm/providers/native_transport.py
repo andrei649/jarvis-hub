@@ -19,6 +19,7 @@ import httpx
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
 from ..egress import _record, _recorder, llm_async_client, mark_admitted_request
+from ..wire_witness import show_wire_request
 from .admitted_profiles import AdmittedProviderProfile, current_signed_preparation
 from .hook_runtime import ProviderHookRuntimeError
 
@@ -301,6 +302,7 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                         verify=trust, trust_env=False)
                 entered = True
                 entry = physical_transport_entry(request)
+                show_wire_request(wire)
                 try:
                     response = await attempt_inner.handle_async_request(wire)
                 finally:

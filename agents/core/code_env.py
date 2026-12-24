@@ -76,6 +76,11 @@ _MANAGED_NAMES = frozenset({
     "JARVIS_LM_STUDIO_URL", "JARVIS_OLLAMA_URL", "GITHUB_TOKEN",
     # Nerva's native search key (the HUD's Integrations panel can set it).
     "TAVILY_API_KEY",
+    # H158: the image and voice services whose keys the panel sets.
+    "KREA_API_KEY", "ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY", "NERVA_CODEX_IMAGE_OAUTH_TOKEN",
+    # H158: the owner's own app at an account provider, set on the same page.
+    "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
+    "JARVIS_NOUS_CLIENT_ID",
     # G19: the FAL key (cloud images and the adopted FAL video provider; the panel sets it).
     "FAL_KEY",
     # G21: the channel secrets the HUD's Channels panel can set (channel_config.secret_names),
@@ -178,11 +183,14 @@ _LAUNCH_PREFIXES = ("GIT_", "NPM_CONFIG_", "BASH_FUNC_")
 _HUB_PREFIXES = ("JARVIS_", "NERVA_", "HERMES_", "AUXILIARY_")
 #: A hub policy switch without a hub prefix.
 _HUB_POLICY_NAMES = frozenset({"DEV_MODE"})
-#: The only hub variables a settings surface may persist: the Integrations panel's two
-#: non-secret choices (``integrations_catalog.WEB_BACKEND`` / ``VIDEO_CHOICE``), under the
-#: spelling it writes. A start applies each only with a value the panel offers
-#: (``integration_keys.apply_stored``).
-WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER"})
+#: The only hub variables a settings surface may persist, under the spelling it writes: the
+#: Integrations panel's two non-secret choices (``integrations_catalog.WEB_BACKEND`` /
+#: ``VIDEO_CHOICE``; a start applies each only with a value the panel offers,
+#: ``integration_keys.apply_stored``), and the two sign-in values of providers that carry a hub
+#: prefix (H158: the Codex image sign-in, which goes to its one fixed address only, and the
+#: public Nous client id). None of them widens what the hub may do.
+WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER",
+                                "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID"})
 
 _WRITE_REFUSALS = {
     "invalid_name": "an environment variable name is capital letters, digits and underscores, "

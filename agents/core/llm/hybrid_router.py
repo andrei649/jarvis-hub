@@ -335,6 +335,15 @@ class HybridRouter(LLMRouter):
         )
 
     async def detect(self):
+        # What this pass reads of the ``llm`` settings, kept so that a later change of one of
+        # them can be told from a value already in use (``settings_moved``, H208).
+        held: dict = {}
+
+        def setting(key: str, default):
+            value = self._admin_setting(key, default)
+            held[key] = (default, value)
+            return value
+
         previous_custom = getattr(self, '_custom_endpoint_runtime', None)
         if previous_custom is not None:
             previous_custom.retire()
@@ -367,21 +376,21 @@ class HybridRouter(LLMRouter):
         # detect() honors them: backend pin + URLs.  Explicit process-level URL
         # overrides take precedence so operators and hermetic test runners can
         # isolate local backends without mutating the persisted admin database.
-        self.backend_type = self._admin_setting("backend_type", "auto")
-        self.lm_studio_url = os.getenv("JARVIS_LM_STUDIO_URL") or self._admin_setting(
+        self.backend_type = setting("backend_type", "auto")
+        self.lm_studio_url = os.getenv("JARVIS_LM_STUDIO_URL") or setting(
             "lm_studio_url", "http://localhost:1234"
         )
-        self.ollama_url = os.getenv("JARVIS_OLLAMA_URL") or self._admin_setting(
+        self.ollama_url = os.getenv("JARVIS_OLLAMA_URL") or setting(
             "ollama_url", "http://localhost:11434"
         )
         self._deep_model = model_config.deep_model_name()
-        self._gemini_model = self._admin_setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)
+        self._gemini_model = setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)
         await super().detect()
         self._local_available = self._backend is not None
         if isinstance(self._backend, OllamaBackend):
-            self._backend.num_ctx = max(0, int(self._admin_setting("ollama_num_ctx", 0) or 0))
+            self._backend.num_ctx = max(0, int(setting("ollama_num_ctx", 0) or 0))
         # A provider catalog can list multiple models in arbitrary order.
-        configured = self._admin_setting("default_model", DEFAULT_LOCAL_MODEL)
+        configured = setting("default_model", DEFAULT_LOCAL_MODEL)
         if self._backend is not None and configured in self._served_models:
             self._detected_model = configured
         self._local_model = self._detected_model or configured
@@ -401,14 +410,14 @@ class HybridRouter(LLMRouter):
 
             self._gemini_backend = GeminiBackend(
                 api_key=self.gemini_api_key, model=self._gemini_model, auth_pool=self._gemini_pool,
-                reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                effort_declarations=self._admin_setting("gemini_effort_declarations", ""),
+                reasoning_effort=setting("reasoning_effort", ""),
+                effort_declarations=setting("gemini_effort_declarations", ""),
             )
 
         # Explicit cloud adapter choice; this never changes agent/local policy.
         self._compatible_backend = None
-        self._compatible_model = self._admin_setting("compatible_model", "")
-        provider_id = self._admin_setting("compatible_provider", "")
+        self._compatible_model = setting("compatible_model", "")
+        provider_id = setting("compatible_provider", "")
         self._compatible_provider_id = provider_id
         if provider_id == "chatgpt-plan" and self._compatible_model:
             from agents.core import chatgpt_connection
@@ -424,8 +433,8 @@ class HybridRouter(LLMRouter):
             key = env_str("XAI_API_KEY", "")
             if key:
                 self._compatible_backend = XAIBackend(
-                    key, reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                    effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
+                    key, reasoning_effort=setting("reasoning_effort", ""),
+                    effort_declarations=setting("compatible_effort_declarations", ""),
                 )
                 self._cloud_available = True
         if provider_id == "openai-responses" and self._compatible_model:
@@ -433,7 +442,7 @@ class HybridRouter(LLMRouter):
             key = env_str("OPENAI_API_KEY", "")
             if key:
                 self._compatible_backend = ResponsesBackend(
-                    key, retention=self._admin_setting("responses_cache_retention", "in_memory"),
+                    key, retention=setting("responses_cache_retention", "in_memory"),
                 )
                 self._cloud_available = True
         if provider_id == "deepinfra" and self._compatible_model:
@@ -447,8 +456,8 @@ class HybridRouter(LLMRouter):
                 if key:
                     self._compatible_backend = DeepInfraBackend(
                         api_key=key, base_url=base_url,
-                        reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                        effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
+                        reasoning_effort=setting("reasoning_effort", ""),
+                        effort_declarations=setting("compatible_effort_declarations", ""),
                     )
                     self._cloud_available = True
             except ValueError:
@@ -459,7 +468,7 @@ class HybridRouter(LLMRouter):
             # (hermes_profiles). Off until one of its own keys is set; pinned to its host.
             from .hermes_profiles import build_backend
             try:
-                backend = build_backend(provider_id, settings=self._admin_setting)
+                backend = build_backend(provider_id, settings=setting)
             except Exception as exc:  # noqa: BLE001 — a refused route stays off, never another
                 from .hermes_profiles import AdoptedKeyRefused
                 logger.error("Adopted provider %s refused: %s", provider_id,
@@ -485,17 +494,17 @@ class HybridRouter(LLMRouter):
                 logger.error("Compatible provider %s refused: %s", profile.id, refusal)
             elif key:
                 caps = set(profile.capabilities)
-                if self._admin_setting("compatible_reasoning_enabled", False):
+                if setting("compatible_reasoning_enabled", False):
                     caps.add("reasoning-effort")
-                if self._admin_setting("compatible_prompt_cache_key", False):
+                if setting("compatible_prompt_cache_key", False):
                     caps.add("prompt-cache-key")
                 profile = replace(profile, capabilities=frozenset(caps))
                 from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
                 try:
                     self._compatible_backend = OpenRouterBackend(
                         api_key=key, base_url=base_url,
-                        profile=profile, reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                        effort_declarations=self._admin_setting("compatible_effort_declarations", ""),
+                        profile=profile, reasoning_effort=setting("reasoning_effort", ""),
+                        effort_declarations=setting("compatible_effort_declarations", ""),
                         # H583 — a reader of the owner's llm.openrouter_* rows, re-read
                         # before every request so a HUD / `nerva config set` change
                         # governs the next request, not the next detect(). Ignored for
@@ -508,10 +517,16 @@ class HybridRouter(LLMRouter):
                     # refused must not silently widen which providers may serve. (A
                     # row tampered with after this point refuses each request instead.)
                     logger.error("OpenRouter provider routing refused, compatible route disabled: %s", exc)
+                    provider_routing_from_settings(setting)      # held: correcting one brings the route back
 
         # Claude model is admin-configurable (/admin → llm.claude_model).
-        self._claude_model = self._admin_setting("claude_model", DEFAULT_CLAUDE_MODEL)
-        self.set_cloud_fallback_mode(self._admin_setting("cloud_fallback", "on-demand"))
+        self._claude_model = setting("claude_model", DEFAULT_CLAUDE_MODEL)
+        # Not in ``held``: the settings watcher hands this one to the router by itself. A
+        # system profile that keeps inference local (gaming) holds on a re-detect as well.
+        from ..system_profiles import preferred_model_tier
+
+        self.set_cloud_fallback_mode("never" if preferred_model_tier() != "auto"
+                                     else self._admin_setting("cloud_fallback", "on-demand"))
         self._claude_available = bool(self.anthropic_api_key) or self._anthropic_pool.size > 0
         if self._claude_available:
             from .anthropic import ClaudeBackend
@@ -523,8 +538,8 @@ class HybridRouter(LLMRouter):
                 api_key=self.anthropic_api_key,
                 model=self._claude_model,
                 auth_pool=self._anthropic_pool,
-                reasoning_effort=self._admin_setting("reasoning_effort", ""),
-                effort_overrides=self._admin_setting("reasoning_effort_overrides", ""),
+                reasoning_effort=setting("reasoning_effort", ""),
+                effort_overrides=setting("reasoning_effort_overrides", ""),
             )
             logger.info(
                 f"Claude API available ({self._claude_model}; {self._anthropic_pool.size} auth profile(s))"
@@ -535,7 +550,7 @@ class HybridRouter(LLMRouter):
             )
 
         self._ollama_backend = OllamaBackend(
-            base_url=self.ollama_url, num_ctx=self._admin_setting("ollama_num_ctx", 0)
+            base_url=self.ollama_url, num_ctx=setting("ollama_num_ctx", 0)
         )
         self._ollama_available = await self._check(f"{self.ollama_url}/api/tags")
         if self._ollama_available:
@@ -561,6 +576,26 @@ class HybridRouter(LLMRouter):
         # Claude and Ollama flags above were measured after that. The age reported by
         # `/readyz` must cover every flag this method sets, not just the first.
         self._mark_probed()
+        self._settings_held = held
+
+    def settings_moved(self, written=()) -> bool:
+        """Whether an ``llm`` setting that only ``detect()`` puts in use has another value now
+        than the one this router holds. *written*: the settings the owner has just saved; the
+        default local model among them counts when the server lists it and another one is
+        running (a model loaded since), so saving it again puts it back in use."""
+        held = getattr(self, "_settings_held", None)
+        if held is None:
+            return False                     # not detected yet: the start reads them all
+        for key, (default, value) in list(held.items()):
+            now = self._admin_setting(key, default)
+            if key == "default_model":       # a switch on the live router is saved afterwards
+                if now == self._local_model:
+                    held[key] = (default, now)
+                elif now != value or (key in written and now in self._served_models):
+                    return True
+            elif now != value:
+                return True
+        return False
 
     async def refresh_selected(self, service):
         """Apply an owner CAS locally without probing providers or changing local routes."""

@@ -16,14 +16,23 @@
      unverified data policy, an unknown price) one consent card shows the facts and one
      "I understand, use it" sends the same acknowledgements the hub's selection guards
      require; the hub records the consent in the audit log and stays the one that decides.
-   - The Hermes skills catalog is summarised and opens in Skills Import, where it lives. */
+   - The Hermes skills catalog is summarised and opens in Skills Import, where it lives.
+
+   H158 / H208: the page starts with the models in use now and the proof that one uses its
+   saved key (model-in-use.tsx); account sign-ins are rows of the same list (accounts.tsx,
+   chatgpt-plan.tsx); local servers and your own endpoints follow (local-endpoints.tsx); the
+   rarely needed panels are under Advanced. */
 import React, { useMemo, useRef, useState } from 'react';
 import { readDemoMode } from '../demo-mode';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { navigateHud } from '../hud-routing';
+import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Card, Tag, inpS, mono, note, refusalReason, useApi } from '../panel-kit';
 import { guardFlags, guardRefusal, type GuardFlags, type GuardRefusal } from '../selection-guard';
+import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan } from './chatgpt-plan';
+import { LocalEndpoints, type LocalServer } from './local-endpoints';
+import { ModelInUse, ProveRoute, type RouteInUse } from './model-in-use';
 
 export const INTEGRATIONS_PATH = '/api/admin/integrations';
 
@@ -32,10 +41,12 @@ type KeyState = { names: string[]; name: string; primary?: string; set: boolean;
 type Facts = { host: string; host_country: string | null; data_policy: string; data_policy_note: string;
   price_known: 'yes' | 'some' | 'no'; price_note: string; receives: string };
 export type Integration = {
-  id: string; kind: 'search' | 'model' | 'video'; name: string; display_name: string; origin: 'native' | 'hermes';
+  id: string; kind: 'search' | 'model' | 'video' | 'image' | 'voice'; name: string; display_name: string; origin: 'native' | 'hermes';
   status: 'not_set_up' | 'key_set' | 'shared' | 'active' | 'error'; key: KeyState; facts: Facts;
   selectable: boolean; selected: boolean; choice_editable: boolean; models: string[];
-  last_test?: { ok: boolean; message: string } | null;
+  last_test?: { ok: boolean; message: string } | null; key_page?: string; used?: string; key_label?: string; problem?: string;
+  /** Several keys of the hub's environment that chats use instead of a key saved here. */
+  pool?: { name: string; count: number } | null;
 };
 
 const STATUS: Record<string, [string, string]> = {
@@ -82,7 +93,7 @@ export function ConsentCard({ item, refusal, onConfirm, onCancel }: {
   );
 }
 
-function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: () => void }) {
+function IntegrationDetail({ item, route, onChanged }: { item: Integration; route?: RouteInUse; onChanged: () => void }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -113,7 +124,8 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
     apiPut(`/api/admin/integrations/${item.id}/key`, { value: v, ...extra }, { admin: true })
       .then((r: any) => {
         pending.current = '';
-        setMsg(r?.applied === 'now' ? 'key saved · in effect now' : 'key saved');
+        setMsg(r?.pool ? `key saved · chats go on with the keys in ${r.pool.name}, not with this one`
+          : r?.applied === 'now' ? 'key saved · in effect now' : 'key saved');
         onChanged();
       })
       .catch((err: any) => {
@@ -128,7 +140,7 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
       .finally(() => setBusy(false));
   };
   const sameKeyFlags = useRef<{ same_key?: true }>({});
-  const removeKey = () => void run(apiDelete(`/api/admin/integrations/${item.id}/key`, { admin: true }), 'key removed');
+  const removeKey = () => run(apiDelete(`/api/admin/integrations/${item.id}/key`, { admin: true }), 'key removed');
   const test = () => {
     setBusy(true); setTestMsg('testing…');
     apiPost(`/api/admin/integrations/${item.id}/test`, {}, { admin: true })
@@ -177,22 +189,33 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
                   : item.key.source === 'env' ? <> · in <span style={mono}>.env</span>, edit it there ({item.key.name})</> : ' · stored encrypted by Nerva'}</>
             : <>No key yet{item.key.names.length ? <> · <span style={mono}>{item.key.names.join(' / ')}</span></> : null}</>}
       </div>
+      {item.pool && <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
+        Chats use the {item.pool.count === 1 ? 'key' : `${item.pool.count} keys`} in <span style={mono}>{item.pool.name}</span> (the hub's environment), not a key saved here. To change that, edit it there and restart the hub.
+      </div>}
+      {item.problem && <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4, color: 'var(--amber)' }}>It cannot be used now: {item.problem}</div>}
       {item.key.stored_copy && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
           Nerva still holds an older copy of this key from this panel; the .env key is the one in use.
-          <button className="tool-btn" style={{ marginLeft: 6 }} disabled={busy} onClick={removeKey}>remove the stored copy</button>
+          <button className="tool-btn" style={{ marginLeft: 6 }} disabled={busy} onClick={() => void removeKey()}>remove the stored copy</button>
         </div>
       )}
       {item.key.editable && (
         <form onSubmit={(ev) => { ev.preventDefault(); saveKey(sameKeyFlags.current); }} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <label htmlFor={inputId} style={{ fontSize: 'var(--n-fs-meta)' }}>{item.key.set && item.key.own ? 'Replace the key' : 'API key'} for {item.display_name}</label>
+          <label htmlFor={inputId} style={{ fontSize: 'var(--n-fs-meta)' }}>{item.key.set && item.key.own ? 'Replace the key' : item.key_label || 'API key'} for {item.display_name}</label>
           <input id={inputId} type="password" autoComplete="off" spellCheck={false} value={value}
             onChange={(ev) => setValue(ev.target.value)} style={{ ...inpS, minWidth: 180 }} />
           <button className="tool-btn" type="submit" disabled={busy || !value.trim()}>save key</button>
           {item.key.set && item.key.own && item.key.source === 'hub' && (
-            <button className="tool-btn" type="button" disabled={busy} onClick={removeKey}>remove key</button>
+            <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="remove key" armedLabel="yes, remove the key" busy={busy}
+              onConfirm={removeKey} prompt={item.pool ? `Nerva forgets this key. Chats go on with the keys in ${item.pool.name}. The key itself stays valid at the provider.`
+                : `${item.display_name} stops working at once${route || item.selected ? ', and chats that use it with it' : ''}. The key itself stays valid at the provider.`} />
           )}
         </form>
+      )}
+      {item.key_page && item.key.source !== 'managed' && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
+          <a href={item.key_page} target="_blank" rel="noopener noreferrer">get or end a key at {item.display_name}</a>
+        </div>
       )}
       {shared && (
         <div role="alertdialog" aria-label="the same key for other providers" style={{ marginTop: 6, padding: 6, border: '1px solid var(--amber)', borderRadius: 4, fontSize: 'var(--n-fs-meta)' }}>
@@ -223,6 +246,11 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
         {item.kind === 'search' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the search choice is set in .env (JARVIS_WEB_BACKEND)</span>}
         {item.kind === 'video' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the video choice is set in .env (JARVIS_VIDEO_PROVIDER)</span>}
       </div>
+      {item.used && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{item.used}</div>}
+      {route && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
+        In the running hub now, model <span style={mono}>{route.model}</span>. {route.when} {route.behind}
+        <ProveRoute route={route} onDone={onChanged} />
+      </div>}
       {testMsg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>{testMsg}</div>}
       {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4, color: msg.startsWith('not ') ? 'var(--amber)' : 'var(--ink-2)' }}>{msg}</div>}
       {consent && <ConsentCard item={item} refusal={consent.refusal} onCancel={drop}
@@ -233,11 +261,28 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
   );
 }
 
-const KINDS = [['all', 'all'], ['search', 'search'], ['model', 'models'], ['video', 'video']] as const;
+const KINDS = [['all', 'all'], ['account', 'accounts'], ['model', 'models'], ['search', 'search'], ['image', 'images'],
+  ['video', 'video'], ['voice', 'voice']] as const;
+type Kind = typeof KINDS[number][0];
+/** The heading of each group of keys; the hub sends the rows group by group. */
+const GROUPS: Record<Integration['kind'], string> = {
+  search: 'Web search', model: 'Model providers', video: 'Video services', image: 'Image services', voice: 'Voice services' };
+const SECTIONS = [['in-use', 'In use now'], ['keys', 'Accounts and keys'], ['endpoints', 'Local and your own endpoints'], ['advanced', 'Advanced']] as const;
+const ADVANCED = [
+  ['provider-check', 'Provider check', 'asks every provider whether its key works'],
+  ['auth-profiles', 'Several keys per provider', 'shows the pools of GEMINI_API_KEYS and ANTHROPIC_API_KEYS'],
+  ['llm-routing', 'Routing', 'when a chat goes to the cloud'],
+  ['provider-packages', 'Provider packages', 'providers installed as signed packages'],
+  ['model-setup', 'Model setup', 'chooses a model for each role'],
+] as const;
+
+function Heading({ children }: { children: React.ReactNode }) {
+  return <li><h3 style={{ margin: '10px 0 2px', fontSize: 'var(--n-fs-label)' }}>{children}</h3></li>;
+}
 
 export function IntegrationsPanel() {
   const { d, e, reload } = useApi(INTEGRATIONS_PATH, true, true);
-  const [kind, setKind] = useState<'all' | 'search' | 'model' | 'video'>('all');
+  const [kind, setKind] = useState<Kind>('all');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -247,7 +292,11 @@ export function IntegrationsPanel() {
   const video = (d as any)?.video;
   const shown = useMemo(() => rows.filter((r) => (kind === 'all' || r.kind === kind)
     && (!q.trim() || `${r.display_name} ${r.name} ${r.facts.host}`.toLowerCase().includes(q.trim().toLowerCase()))), [rows, kind, q]);
-  const showChatGptPlan = !readDemoMode(window.location.search) && (kind === 'all' || kind === 'model')
+  const demo = readDemoMode(window.location.search);
+  const routes: RouteInUse[] = Array.isArray((d as any)?.in_use) ? (d as any).in_use : [];
+  const servers: LocalServer[] = Array.isArray((d as any)?.local) ? (d as any).local : [];
+  const showAccounts = !demo && (kind === 'all' || kind === 'account') && accountsMatch(q);
+  const showChatGptPlan = !demo && (kind === 'all' || kind === 'model' || kind === 'account')
     && (!q.trim() || 'chatgpt plan account connection model cont conectare'.includes(q.trim().toLowerCase()));
   const counts = rows.reduce((acc: Record<string, number>, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {});
   const auto = () => apiDelete('/api/admin/integrations/search-choice', { admin: true })
@@ -257,7 +306,16 @@ export function IntegrationsPanel() {
     .then(() => { setNote('video generation is off'); reload(); })
     .catch((err: any) => setNote(`not changed · ${refusalReason(err, String(err?.status || 'error'))}`));
 
-  return (
+  return (<>
+    <nav aria-label="sections of this page" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+      {SECTIONS.map(([id, label]) => (
+        <button key={id} className="tool-btn" onClick={() => document.getElementById(`integrations-${id}`)?.scrollIntoView({ block: 'start' })}>{label}</button>
+      ))}
+    </nav>
+    <section id="integrations-in-use" aria-label="In use now">
+      {routes.length > 0 && <ModelInUse routes={routes} fallbacks={Array.isArray((d as any)?.fallbacks) ? (d as any).fallbacks : []} onChanged={reload} />}
+    </section>
+    <section id="integrations-keys" aria-label="Accounts and keys">
     <Card title="INTEGRATIONS" live={d ? 'live' : undefined} onReload={reload}
       sub={d ? `${counts.active || 0} active · ${counts.key_set || 0} key set · ${counts.error || 0} error` : null}>
       {e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(e)}</div>}
@@ -296,12 +354,16 @@ export function IntegrationsPanel() {
         <input id="integrations-filter" value={q} onChange={(ev) => setQ(ev.target.value)} style={{ ...inpS, minWidth: 120 }} />
       </div>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="integrations">
-        {showChatGptPlan && <ChatGptPlan />}
-        {shown.map((r) => {
+        {(showChatGptPlan || showAccounts) && <Heading>Accounts you sign in to</Heading>}
+        {showChatGptPlan && <ChatGptPlan onChanged={reload} />}
+        {showAccounts && <AccountRows q={q} apps={((d as any)?.apps || {}) as AccountApps} onChanged={reload} />}
+        {shown.map((r, i) => {
           const [label, color] = STATUS[r.status] || [r.status, 'var(--ink-2)'];
           const expanded = open === r.id;
           return (
-            <li key={r.id} style={{ borderBottom: '1px solid var(--panel-line)' }}>
+            <React.Fragment key={r.id}>
+            {(i === 0 || shown[i - 1].kind !== r.kind) && <Heading>{GROUPS[r.kind] || r.kind}</Heading>}
+            <li style={{ borderBottom: '1px solid var(--panel-line)' }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '5px 0', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 'var(--n-fs-meta)' }}>{r.display_name}</span>
                 <Tag>{r.kind}</Tag>
@@ -314,12 +376,30 @@ export function IntegrationsPanel() {
                   aria-label={`${expanded ? 'close' : r.status === 'not_set_up' ? 'set up' : 'manage'} ${r.display_name}`}
                   onClick={() => setOpen(expanded ? null : r.id)}>{expanded ? 'close' : r.status === 'not_set_up' ? 'set up' : 'manage'}</button>
               </div>
-              {expanded && <IntegrationDetail item={r} onChanged={reload} />}
+              {expanded && <IntegrationDetail item={r} onChanged={reload}
+                route={r.kind === 'model' ? routes.find((used) => used.provider === r.name && used.ready) : undefined} />}
             </li>
+            </React.Fragment>
           );
         })}
       </ul>
-      {d && !shown.length && !showChatGptPlan && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
+      {d && !shown.length && !showChatGptPlan && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
     </Card>
-  );
+    </section>
+    <section id="integrations-endpoints" aria-label="Local and your own endpoints">
+      {servers.length > 0 && <LocalEndpoints servers={servers} onChanged={reload} />}
+    </section>
+    <section id="integrations-advanced" aria-label="Advanced">
+      <details>
+        <summary style={{ fontSize: 'var(--n-fs-label)' }}>Advanced</summary>
+        <ul style={{ margin: '6px 0 0', padding: 0, listStyle: 'none', fontSize: 'var(--n-fs-meta)' }}>
+          {ADVANCED.map(([id, label, says]) => (
+            <li key={id} style={{ padding: '3px 0' }}>
+              <button className="tool-btn" onClick={() => navigateHud(`/v2/console/${id}`)}>{label}</button> {says}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  </>);
 }

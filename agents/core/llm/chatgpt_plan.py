@@ -23,6 +23,7 @@ from .egress import _record, llm_async_client, mark_custom_request
 from .providers import DEFAULT_REGISTRY
 from .responses import ENDPOINT, TIMEOUT, ResponsesBackend
 from .responses_dialect import ResponsesRefused, encoded, parse_response, text
+from .wire_witness import show_wire_request
 
 _PROVIDER = "chatgpt-plan"
 
@@ -66,6 +67,7 @@ class _PlanTransport(httpx.AsyncBaseTransport):
             raise
 
         entry = physical_transport_entry(request)
+        show_wire_request(wire)
         try:
             return await self.inner.handle_async_request(wire)
         finally:

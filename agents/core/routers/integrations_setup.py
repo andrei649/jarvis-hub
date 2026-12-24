@@ -28,13 +28,25 @@ malformed request cannot echo a key either.
   row, then stores ``JARVIS_VIDEO_PROVIDER``; ``DELETE /api/admin/integrations/video-choice``
   turns video generation off again. Its test needs no request: a video costs money, so it
   only checks that the key is set (each video is its own approval card with its cost).
+* H158: the **image** and **voice** rows (Krea, ElevenLabs, Fish Audio) take a key and are
+  tested like the provider doctor tests them; there is no choice to make for them here.
+* ``PUT/DELETE /api/admin/integrations/apps/{service}`` — H158: the owner's own app at Google,
+  Spotify or Nous (client id, and secret where there is one), without which a sign-in cannot
+  start: stored and removed like a key, in effect at once.
+* ``PUT  /api/admin/integrations/local`` — H208: where LM Studio and Ollama listen, this
+  machine or the local network only, saved as the ``llm`` settings and in effect at once.
+* ``POST /api/admin/integrations/proof`` — H208: send one fixed message through a route
+  chats use now and say whether the saved key or address left with it
+  (``llm.selection_proof``; the list carries these routes as ``in_use``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
@@ -46,11 +58,11 @@ from agents.core.app_state import get_orch
 from agents.core.managed_scope import ManagedRefused
 from agents.core.web_helpers import nocache_json
 
-from ._deps import admin_guard
+from ._deps import admin_guard, owner_web_principal
 
 logger = logging.getLogger("jarvis.routers.integrations_setup")
 
-ENTRY_PATTERN = r"^(search|model|video)\.[a-z0-9][a-z0-9._-]{0,127}$"
+ENTRY_PATTERN = r"^(search|model|video|image|voice)\.[a-z0-9][a-z0-9._-]{0,127}$"
 TEST_QUERY = "Nerva connection test"
 
 
@@ -171,8 +183,9 @@ async def _audit(preview: str, action: str, *, required: bool = False) -> None:
         logger.warning("could not audit an integrations change (%s)", action)
 
 
-async def _redetect_router() -> bool:
-    """Rebuild the LLM router's backends from the keys and settings now in effect."""
+async def _redetect_router(when=None) -> bool:
+    """Rebuild the LLM router's backends from the keys and settings now in effect; with
+    *when* (a question to the router), only if it says so once no other switch is running."""
     from agents.core.env_config import env_str
 
     orch = get_orch()
@@ -182,12 +195,30 @@ async def _redetect_router() -> bool:
     from .models_llm import _model_switch_lock
 
     async with _model_switch_lock:
+        if when is not None and not when(llm):
+            return False
         if hasattr(llm, "gemini_api_key"):
             llm.gemini_api_key = env_str("GEMINI_API_KEY")
         if hasattr(llm, "anthropic_api_key"):
             llm.anthropic_api_key = env_str("ANTHROPIC_API_KEY")
         await llm.detect()
     return True
+
+
+async def apply_model_settings(written=()) -> str | None:
+    """Put the stored ``llm`` settings in use in the running hub (H208): ``now``, ``next use``
+    when the router could not reload, None when it already uses them all. It is asked what it
+    holds, so it does not matter which way in changed them; *written* are the ones the owner
+    has just saved, which count when they are saved again too."""
+    orch = get_orch()
+    moved = getattr(getattr(orch, "llm_router", None), "settings_moved", None)
+    if not callable(moved):
+        return None
+    try:
+        return "now" if await _redetect_router(lambda llm: llm.settings_moved(written)) else None
+    except Exception:  # noqa: BLE001 — the settings are stored; the settings watcher tries again
+        logger.warning("the model settings are saved but the router did not reload", exc_info=False)
+        return "next use"
 
 
 async def _apply_live(entry) -> str:
@@ -202,8 +233,12 @@ async def _apply_live(entry) -> str:
             if plugin is not None:
                 plugin.tavily_api_key = env_str("TAVILY_API_KEY")
         return "now"           # the adopted providers read their key on every call
-    selected = integrations_catalog._selected_compatible()
-    if entry.name in ("gemini", "anthropic") or entry.name == selected:
+    # By key name, not by row: the chosen provider may read a key that was saved in another
+    # row (one vendor's two endpoints, a video provider), and must not keep the old one.
+    from agents.core.llm.selection_proof import key_names
+
+    held = {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", *key_names(integrations_catalog._selected_compatible())}
+    if held.intersection(entry.keys):
         try:
             await _redetect_router()
         except Exception:      # noqa: BLE001 — the key is stored; the router keeps its last state
@@ -219,11 +254,248 @@ def _row(entry_id: str) -> dict | None:
     return next((r for r in listing["integrations"] if r["id"] == entry_id), None)
 
 
-@router.get("/api/admin/integrations", dependencies=[Depends(admin_guard)])
-async def integrations_list():
+def _account_app(service: str):
     from agents.core import integrations_catalog
 
-    return nocache_json(await asyncio.to_thread(integrations_catalog.listing))
+    return next(app for app in integrations_catalog.ACCOUNT_APPS if app.id == service)
+
+
+def _apply_app(app) -> None:
+    """The running hub signs in with the app now in effect."""
+    from agents.core.env_config import env_str
+    from agents.core.plugins import oauth
+
+    from .oauth import forget_auth_urls
+
+    oauth.init_from_env()
+    forget_auth_urls()
+    if app.id == "spotify":
+        orch = get_orch()
+        plugin = (getattr(orch, "plugins", {}) or {}).get("spotify") if orch else None
+        if plugin is not None:
+            plugin.client_id, plugin.client_secret = env_str(app.client_id), env_str(app.client_secret)
+
+
+class AppBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    client_id: SecretStr | None = Field(default=None, max_length=4096)
+    client_secret: SecretStr | None = Field(default=None, max_length=4096)
+
+
+APP_PATTERN = r"^(google|spotify|nous)$"
+
+
+@router.put("/api/admin/integrations/apps/{service}", dependencies=WRITE_GUARDS)
+async def account_app_put(body: AppBody, service: str = Path(pattern=APP_PATTERN)):
+    from agents.core import integration_keys, integrations_catalog
+
+    app = _account_app(service)
+    given = {name: value.get_secret_value().strip() for name, value in
+             ((app.client_id, body.client_id), (app.client_secret, body.client_secret))
+             if name and value is not None and value.get_secret_value().strip()}
+    if not given or (body.client_secret is not None and not app.client_secret):
+        return nocache_json({"error": "nothing_to_save", "detail": "give the client id"
+                             + (" and the client secret" if app.client_secret else " (this provider has no secret)")},
+                            status_code=422)
+    for refused in (await _managed_env(*given), *[await _denied_env(name) for name in given]):
+        if refused is not None:
+            return refused
+    owned = next((name for name in given if integration_keys.env_owned(name)), None)
+    if owned:
+        return _env_managed(owned)
+    missing = [name for name in integrations_catalog.app_names(app)
+               if name not in given and not integration_keys.status(name)["set"]]
+    if missing:
+        return nocache_json({"error": "incomplete_app", "detail": f"{app.display} needs {' and '.join(missing)} "
+                             "too; nothing was saved"}, status_code=422)
+    try:
+        for value in given.values():
+            integration_keys.check_value(value)           # both are good, or neither is stored
+        for name, value in given.items():
+            await asyncio.to_thread(integration_keys.set_key, name, value,
+                                    allowed=integrations_catalog.managed_keys(), owner=f"app.{app.id}")
+    except integration_keys.EnvManaged as exc:
+        return _env_managed(str(exc))
+    except ManagedRefused as exc:
+        return await _managed_refused(exc)
+    except integration_keys.InvalidKey as exc:
+        return nocache_json({"error": "invalid_key", "detail": str(exc)}, status_code=422)
+    _apply_app(app)
+    await _audit(f"integrations: the {app.display} app was set ({', '.join(given)}; stored encrypted; "
+                 "values not logged)", "account_app_set")
+    return nocache_json({"ok": True, "applied": "now", "app": integrations_catalog.account_apps()[app.id]})
+
+
+@router.delete("/api/admin/integrations/apps/{service}", dependencies=WRITE_GUARDS)
+async def account_app_delete(service: str = Path(pattern=APP_PATTERN)):
+    """Remove the app values saved here; one set in ``.env`` stays and is named."""
+    from agents.core import integration_keys, integrations_catalog
+
+    app = _account_app(service)
+    names = integrations_catalog.app_names(app)
+    refused = await _managed_env(*names)
+    if refused is not None:
+        return refused
+    removed = []
+    for name in names:
+        if integration_keys.stored_copy(name):
+            await asyncio.to_thread(integration_keys.release_key, name, f"app.{app.id}",
+                                    allowed=integrations_catalog.managed_keys())
+            removed.append(name)
+    _apply_app(app)
+    if removed:
+        await _audit(f"integrations: the {app.display} app was removed ({', '.join(removed)})", "account_app_removed")
+    return nocache_json({"ok": True, "removed": removed,
+                         "env_still_set": [n for n in names if integration_keys.env_owned(n)],
+                         "app": integrations_catalog.account_apps()[app.id]})
+
+
+def _live_router():
+    orch = get_orch()
+    return getattr(orch, "llm_router", None) if orch else None
+
+
+#: The local model servers: setting key, the variable that wins over it, name, its default.
+LOCAL_SERVERS = (
+    ("lm_studio_url", "JARVIS_LM_STUDIO_URL", "LM Studio", "http://localhost:1234", "lm-studio"),
+    ("ollama_url", "JARVIS_OLLAMA_URL", "Ollama", "http://localhost:11434", "ollama"),
+)
+
+
+def _local_servers(router_) -> list[dict]:
+    """Where the local model servers are looked for, and whether one answered last time."""
+    from agents.core.env_config import env_str
+    from agents.core.settings_db import get_value, managed_setting_names
+
+    pinned = set(managed_setting_names("llm"))
+    rows = []
+    for key, variable, name, default, provider in LOCAL_SERVERS:
+        env = env_str(variable, "").strip()
+        answers = getattr(router_, "_backend_name", "") == provider and bool(getattr(router_, "_local_available", False))
+        if provider == "ollama":
+            answers = answers or bool(getattr(router_, "_ollama_available", False))
+        url = env or str(get_value("llm", key, default) or default)
+        # Saved by another way in (a command, an import, the settings file) and not yet used:
+        # whether a server answers there is not known, and must not be said.
+        asked = str(getattr(router_, key, "") or "")
+        pending = bool(asked) and asked.rstrip("/") != url.rstrip("/")
+        rows.append({"key": key, "name": name, "url": url, "pending": pending, "asked": asked if pending else "",
+                     "default": default, "variable": variable,
+                     "source": "env" if env else "managed" if f"llm.{key}" in pinned else "setting",
+                     "answers": answers and not pending})
+    return rows
+
+
+def _listing() -> dict:
+    from agents.core import integrations_catalog
+    from agents.core.llm import selection_proof
+
+    router_ = _live_router()
+    return {**integrations_catalog.listing(), "in_use": selection_proof.in_use(router_, get_orch()),
+            "fallbacks": selection_proof.fallbacks(router_), "local": _local_servers(router_)}
+
+
+@router.get("/api/admin/integrations", dependencies=[Depends(admin_guard)])
+async def integrations_list():
+    return nocache_json(await asyncio.to_thread(_listing))
+
+
+class LocalBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lm_studio_url: StrictStr | None = Field(default=None, max_length=2048)
+    ollama_url: StrictStr | None = Field(default=None, max_length=2048)
+
+
+def _local_address(value: str, default: str, variable: str) -> str:
+    """The server's address without a trailing ``/v1``; "" is the default. ``ValueError``
+    says what is wrong with it, without repeating it (an address can hold a password)."""
+    from urllib.parse import urlsplit
+
+    from agents.core.llm.custom_endpoints import CustomEndpointInvalid, classify_url
+
+    address = value.strip().rstrip("/").removesuffix("/v1").rstrip("/") or default
+    try:
+        kind = classify_url(address + "/v1")
+    except CustomEndpointInvalid:
+        try:
+            # The same address on an accepted host: when that is fine, only the host is the reason.
+            parts = urlsplit(address)
+            host = parts.netloc[1:].partition("]")[0] if parts.netloc.startswith("[") else parts.netloc.partition(":")[0]
+            port = f":{parts.port}" if parts.port is not None else ""
+            if (parts.netloc not in (host + port, f"[{host}]{port}") or host.endswith(".")
+                    or not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", host)):
+                raise ValueError
+            classify_url(address.replace(parts.netloc, "localhost" + port, 1) + "/v1")
+        except (ValueError, CustomEndpointInvalid):
+            raise ValueError("write the address like http://localhost:1234, with no user name "
+                             "or password") from None
+        raise ValueError(
+            f"Nerva does not recognise {host} as this machine or your own network (it knows localhost, addresses "
+            "like 192.168.1.20, one-word names, and names that end in .local or .lan). If it is yours, set "
+            f"{variable} on the hub and restart it") from None
+    if kind not in ("loopback", "lan"):
+        raise ValueError("a local model server is on this machine or on your own network; add a server on "
+                         "the internet as your own endpoint, below")
+    return address
+
+
+@router.put("/api/admin/integrations/local", dependencies=WRITE_GUARDS)
+async def local_servers_put(body: LocalBody):
+    from agents.core import integration_keys
+
+    from . import admin
+
+    values = {}
+    for key, variable, _name, default, _provider in LOCAL_SERVERS:
+        value = getattr(body, key)
+        if value is None:
+            continue
+        if integration_keys.env_owned(variable):
+            return _env_managed(variable)
+        try:
+            values[key] = _local_address(value, default, variable)
+        except ValueError as exc:
+            return nocache_json({"error": "invalid_address", "field": key, "detail": str(exc)}, status_code=422)
+    if not values:
+        return nocache_json({"error": "nothing_to_save", "detail": "no address was given"}, status_code=422)
+    # The guarded, audited settings write; an administrator's pin is refused there.
+    saved = await admin.admin_put_category("llm", admin.AdminPutBody(values=values))
+    if isinstance(saved, JSONResponse):
+        return saved
+    if saved.get("skipped"):
+        return nocache_json({"error": "not_stored", "skipped": saved["skipped"]}, status_code=409)
+    applied = saved.get("applied")          # a changed address was put in use by that write
+    if applied is None:                     # the same address again: the server may have started since
+        try:
+            applied = "now" if await _redetect_router() else "next use"
+        except Exception:  # noqa: BLE001 — the address is stored; the router keeps its last state
+            logger.warning("router re-detect after a local address change failed", exc_info=False)
+            applied = "next use"
+    listing = await asyncio.to_thread(_listing)
+    return nocache_json({"ok": True, "applied": applied, "local": listing["local"], "in_use": listing["in_use"]})
+
+
+class ProofBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    route: StrictStr = Field(pattern=r"^(local|cloud|gemini|anthropic)$")
+
+
+@router.post("/api/admin/integrations/proof", dependencies=WRITE_GUARDS)
+async def selected_model_proof(body: ProofBody, principal: Annotated[Any, Depends(owner_web_principal)]):
+    """One real, billed call through a route chats use now (``selection_proof.prove``)."""
+    from agents.core.llm import selection_proof
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+
+    token = bind_turn_principal(principal)
+    try:
+        result = await selection_proof.prove(_live_router(), body.route, get_orch())
+    except selection_proof.ProofRefused as exc:
+        return nocache_json({"error": exc.reason, "detail": exc.detail}, status_code=409)
+    finally:
+        reset_turn_principal(token)
+    await _audit(f"integrations: connection check of {result['provider']} ({result['host']}): "
+                 f"{result['verdict']}", "model_connection_check")
+    return nocache_json({"proof": result, "in_use": await asyncio.to_thread(selection_proof.in_use, _live_router(), get_orch())})
 
 
 @router.put("/api/admin/integrations/{entry_id}/key", dependencies=WRITE_GUARDS)
@@ -243,6 +515,11 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
         return refused
     if integration_keys.env_owned(name):
         return _env_managed(name)
+    if entry.id == "image.codex":
+        from agents.core.media_backends import codex_image
+
+        if wrong := codex_image.problem(body.value.get_secret_value().strip()):
+            return nocache_json({"error": "invalid_key", "detail": wrong}, status_code=422)
     all_entries = integrations_catalog.entries()
     shared = [e for e in all_entries if e.id != entry.id and name in e.keys]
     if shared and not body.same_key:
@@ -279,10 +556,13 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
     for e in [entry, *shared]:
         integrations_catalog.LAST_TEST.pop(e.id, None)
     applied = await _apply_live(entry)
+    pool = integrations_catalog.pool_of(entry)
+    if pool:                    # stored, and chats go on with the environment's own keys
+        applied = "not used"
     await _audit(f"integrations: key {name} set for {entry_id}"
                  + (f" (also read by {', '.join(e.id for e in shared)})" if shared else "")
                  + " (stored encrypted; value not logged)", "integration_key_set")
-    return nocache_json({"ok": True, "applied": applied, "integration": _row(entry_id)})
+    return nocache_json({"ok": True, "applied": applied, "pool": pool, "integration": _row(entry_id)})
 
 
 def _key_consent(entry) -> dict | None:
@@ -335,6 +615,8 @@ async def integration_key_delete(entry_id: str = Path(pattern=ENTRY_PATTERN)):
             env_set.append(name)
     integrations_catalog.LAST_TEST.pop(entry_id, None)
     applied = await _apply_live(entry)
+    if pool := integrations_catalog.pool_of(entry):
+        env_set.append(pool["name"])
     await _audit(f"integrations: key removed for {entry_id} (removed {removed}, kept for others {kept})",
                  "integration_key_removed")
     return nocache_json({"ok": True, "applied": applied, "removed": removed, "kept_for": kept,
@@ -463,6 +745,20 @@ async def _test_video(entry) -> dict:
                        "so the first video's approval card is the test."}
 
 
+async def _test_key_only(entry) -> dict:
+    """An image or voice service: the provider doctor's own request, which bills nothing."""
+    from agents.core import integrations_catalog
+    from agents.core.llm import provider_report
+
+    if not integrations_catalog._key_state(entry)["set"]:
+        return {"ok": False, "verdict": "not_configured", "message": "No key is set yet."}
+    row = await (provider_report._codex_row() if entry.name == "codex" else
+                 provider_report._service_row(entry.kind, entry.name, entry.display_name, entry.keys[0]))
+    said = row["message"][:1].upper() + row["message"][1:]
+    return {"ok": bool(row["working"]), "verdict": row["verdict"], "status_code": row["status_code"],
+            "message": f"{said}." + (f" Next: {row['action']}." if row["action"] else "")}
+
+
 @router.post("/api/admin/integrations/{entry_id}/test", dependencies=WRITE_GUARDS)
 async def integration_test(entry_id: str = Path(pattern=ENTRY_PATTERN)):
     from agents.core import integrations_catalog
@@ -473,6 +769,8 @@ async def integration_test(entry_id: str = Path(pattern=ENTRY_PATTERN)):
     try:
         result = await (_test_model(entry) if entry.kind == integrations_catalog.KIND_MODEL
                         else _test_video(entry) if entry.kind == integrations_catalog.KIND_VIDEO
+                        else _test_key_only(entry) if entry.kind in (integrations_catalog.KIND_IMAGE,
+                                                                     integrations_catalog.KIND_VOICE)
                         else _test_search(entry))
     except Exception as exc:  # noqa: BLE001 — a test failure is a result, never a 500
         logger.warning("integration test for %s failed (type=%s)", entry_id, type(exc).__name__)
@@ -606,6 +904,8 @@ async def integration_use(body: UseBody, entry_id: str = Path(pattern=ENTRY_PATT
         return await _use_search(entry, body)
     if entry.kind == integrations_catalog.KIND_VIDEO:
         return await _use_video(entry, body)
+    if entry.kind in (integrations_catalog.KIND_IMAGE, integrations_catalog.KIND_VOICE):
+        return nocache_json({"error": "not_selectable", "detail": entry.extra["used"]}, status_code=409)
     return await _use_model(entry, body)
 
 

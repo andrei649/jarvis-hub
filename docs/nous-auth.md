@@ -6,7 +6,8 @@ cloud routing. No live Nous login or provider registration has been verified her
 
 ## Connect an account
 
-Configure `JARVIS_NOUS_CLIENT_ID` on the hub with a public OAuth client identifier
+Configure `JARVIS_NOUS_CLIENT_ID` on the hub, or enter it on the Nous Portal line of
+**Console → Start → Integrations**, with a public OAuth client identifier
 registered for this application. The source reference uses its own `hermes-cli`
 registration; Nerva does not silently reuse that identity or invent a working ID.
 Without this setting, login explains the missing configuration before any request.
@@ -19,6 +20,9 @@ python -m agents.cli.nerva auth nous login --profile default
 python -m agents.cli.nerva auth nous status --profile default --json
 python -m agents.cli.nerva auth nous logout --profile default
 ```
+
+The desktop does the same in **Console → Start → Integrations**, on the Nous Portal line: connect
+shows the code and the link and notices when you are done; disconnect is the logout below.
 
 Login prints the Portal verification link and user code, then polls at the provider's
 interval. Complete authorization in your own browser. Ctrl-C stops waiting; the

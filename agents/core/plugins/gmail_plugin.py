@@ -15,6 +15,7 @@ from ..http_client import PluginHTTPClient
 from .oauth import (
     NotAuthenticated,
     clear_not_authenticated,
+    google_grants,
     load_token,
     log_not_authenticated,
     refresh_google_token,
@@ -43,7 +44,7 @@ class GmailPlugin:
         if self.access_token:
             return
         token_data = load_token("google")
-        if token_data and token_data.get("access_token"):
+        if token_data and token_data.get("access_token") and google_grants(token_data, "gmail"):
             self.access_token = token_data["access_token"]
             clear_not_authenticated("Gmail")
             logger.info("Gmail: token restored from persistent store")

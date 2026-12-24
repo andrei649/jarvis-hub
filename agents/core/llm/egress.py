@@ -39,6 +39,7 @@ import httpx
 from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
 
 from .host_protocol import HostProtocolRefused, protocol_refusal
+from .wire_witness import show_wire_request
 
 _ADMITTED_REQUEST = object()
 _CUSTOM_REQUEST = object()
@@ -111,6 +112,7 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
         if not is_admitted_request(request) and not is_custom_request(request):
             _record(backend, request, allowed=True)
             from agents.core.turn_usage import record_dispatch
+            show_wire_request(request)
             record_dispatch(backend, request)
 
     _hook._nerva_egress_recorder = True

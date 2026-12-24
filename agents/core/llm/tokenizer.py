@@ -3,6 +3,7 @@ tokenizer.py — Token estimator for hybrid routing decisions.
 Uses tiktoken cl100k_base when available, conservative Unicode fallback otherwise.
 """
 
+from __future__ import annotations
 
 try:
     import tiktoken
@@ -19,7 +20,21 @@ except Exception:
 IMAGE_TOKEN_COST = 1_600
 
 
+class MessageOfSize(str):
+    """A stand-in for a message of *tokens* tokens, to ask the router where one would go
+    (H208) without building half a megabyte of text. Its own text is empty."""
+
+    tokens: int
+
+    def __new__(cls, tokens: int) -> MessageOfSize:
+        self = super().__new__(cls)
+        self.tokens = tokens
+        return self
+
+
 def estimate_tokens(text: str) -> int:
+    if isinstance(text, MessageOfSize):
+        return text.tokens
     if _ENCODING:
         return len(_ENCODING.encode(text))
     # ASCII prose keeps the historical estimate. Without a tokenizer, count

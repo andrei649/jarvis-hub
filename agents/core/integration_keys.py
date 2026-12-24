@@ -200,6 +200,15 @@ def stored_copy(name: str) -> bool:
         return False
 
 
+def check_value(value: str) -> None:
+    """Raise :class:`InvalidKey` when *value* cannot be a key."""
+    if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
+        raise InvalidKey("a key is one line of at most 4096 characters")
+    if not all(32 <= ord(ch) <= 126 for ch in value):
+        # A pasted ellipsis or curly quote: no request header can carry it (H008).
+        raise InvalidKey("the key contains a character that no key has; copy it again, whole and without quotes")
+
+
 def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, owner: str = "",
             keep_owners: bool = False) -> dict:
     """Store *value* for key *name* (encrypted) and put it in effect now. *owner* is the
@@ -210,11 +219,7 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
     value = str(value or "").strip()
-    if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
-        raise InvalidKey("a key is one line of at most 4096 characters")
-    if not all(32 <= ord(ch) <= 126 for ch in value):
-        # A pasted ellipsis or curly quote: no request header can carry it (H008).
-        raise InvalidKey("the key contains a character that no key has; copy it again, whole and without quotes")
+    check_value(value)
     with _LOCK:
         if env_owned(name):
             raise EnvManaged(name)

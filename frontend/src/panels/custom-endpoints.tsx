@@ -78,7 +78,8 @@ function optionsText(options?: Options): string {
   return parts.filter(Boolean).join(' · ');
 }
 
-export function CustomEndpointsPanel() {
+/** *onChanged*: the page around this panel shows which endpoint is in use. */
+export function CustomEndpointsPanel({ onChanged }: { onChanged?: () => void } = {}) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -107,6 +108,7 @@ export function CustomEndpointsPanel() {
       if (credential) setSecret('');
       await reload();
       setMessage(typeof successful === 'string' ? successful : successful(result));
+      onChanged?.();
     } catch (err) {
       if (credential) setSecret('');
       setMessage(refusal(err) + ' · refresh the list before retrying');

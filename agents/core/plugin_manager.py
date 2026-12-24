@@ -23,6 +23,7 @@ from agents.core.env_provenance import load_hub_env
 
 from .env_config import env_str
 from .orchestrator_bindings import bind_external_orchestrator_attribute
+from .plugins.oauth import google_grants as _google_grants
 from .plugins.oauth import init_from_env as _oauth_init
 from .plugins.oauth import load_token as _load_token
 
@@ -289,7 +290,9 @@ class PluginManager:
             )
         _oauth_init()
         if permitted("gmail"):
-            gmail_token = env_str("GMAIL_ACCESS_TOKEN") or (_load_token("google") or {}).get("access_token", "")
+            google = _load_token("google") or {}
+            gmail_token = env_str("GMAIL_ACCESS_TOKEN") or (
+                google.get("access_token", "") if _google_grants(google, "gmail") else "")
             self.plugins["gmail"] = _plugin_class("GmailPlugin")(
                 access_token=gmail_token,
             )
@@ -303,7 +306,9 @@ class PluginManager:
                 refresh_token=spotify_refresh,
             )
         if permitted("google-calendar"):
-            cal_token = env_str("GOOGLE_CALENDAR_TOKEN") or (_load_token("google") or {}).get("access_token", "")
+            google = _load_token("google") or {}
+            cal_token = env_str("GOOGLE_CALENDAR_TOKEN") or (
+                google.get("access_token", "") if _google_grants(google, "calendar") else "")
             self.plugins["google-calendar"] = _plugin_class("GoogleCalendarPlugin")(
                 access_token=cal_token,
             )

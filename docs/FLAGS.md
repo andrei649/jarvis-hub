@@ -2718,7 +2718,7 @@ unreadable value whichever way it points.
 | `JARVIS_ORACLE_WATCH` | On polls a GitHub repository every 30 seconds | off | off | stays off |
 | `JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE` | On sends queued approvals to a remote judge model | off | off | stays off |
 | `JARVIS_ROLE_VIDEO_ALLOW_REMOTE` | On sends video to a remote model | off | off | stays off |
-| `NERVA_CODEX_IMAGE_OAUTH_ENABLED` | On sends image prompts to the Codex image service with your OAuth token | off | off | stays off |
+| `NERVA_CODEX_IMAGE_OAUTH_ENABLED` | On sends image prompts to the Codex image service with the OAuth token set in the environment; a sign-in saved on the Integrations page needs no switch, and off keeps that one off too | off | off | stays off |
 
 The list is in code as `boot_guards.POSTURE_FLAGS`. `tests/test_h274_posture_flags.py` keeps
 it honest. It reads every boolean flag read in `agents/` and `serve.py` and fails when a read

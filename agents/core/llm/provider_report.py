@@ -51,17 +51,12 @@ ROW_WAIT_SECONDS = 15.0
 
 #: The egress identity of a service's check (its manifest lists every host it may reach).
 CHECK_PLUGIN = "provider-key-check"
-#: Service keys that no catalog lists: (table, id, name, key).
-UNLISTED_KEYS: tuple[tuple[str, str, str, str], ...] = (
-    ("image", "krea", "Krea", "KREA_API_KEY"),
-    ("voice", "elevenlabs", "ElevenLabs", "ELEVENLABS_API_KEY"),
-    ("voice", "fish-audio", "Fish Audio", "FISH_AUDIO_API_KEY"),
-)
+#: Service keys that are asked about by one request each: (table, id, name, key). The Codex
+#: image sign-in is read by its own row (``_codex_row``).
+UNLISTED_KEYS: tuple[tuple[str, str, str, str], ...] = tuple(
+    (row.kind, row.name, row.display, row.key) for row in integrations_catalog.KEY_ONLY_ROWS if row.name != "codex")
 #: Where a service's owner makes a new key.
-_KEY_PAGES = {"tavily": "https://app.tavily.com", "exa": "https://dashboard.exa.ai/api-keys",
-              "parallel": "https://platform.parallel.ai", "brave-free": "https://api-dashboard.search.brave.com",
-              "fal": "https://fal.ai/dashboard/keys", "krea": "https://www.krea.ai/settings/api-tokens",
-              "elevenlabs": "https://elevenlabs.io/app/settings/api-keys", "fish-audio": "https://fish.audio/app/api-keys"}
+_KEY_PAGES = integrations_catalog.KEY_PAGES
 _MALFORMED = ("the saved key contains a character that no key has (a pasted ellipsis, a curly quote or a line break), "
               "so it was not sent")
 _FIRST_USE = "its first real use is the test"
@@ -633,7 +628,9 @@ async def report(provider: str | None = None, *, force: bool = False,
     if provider is not None:
         return await _model_rows(get_profile(provider), selected, force)
     profiles = list_profiles()
-    catalog = [e for e in integrations_catalog.entries() if e.kind != integrations_catalog.KIND_MODEL]
+    elsewhere_kinds = (integrations_catalog.KIND_MODEL, integrations_catalog.KIND_IMAGE,
+                       integrations_catalog.KIND_VOICE)      # each has its own rows below
+    catalog = [e for e in integrations_catalog.entries() if e.kind not in elsewhere_kinds]
     model_keys = {name for p in profiles for name in p.env_vars}
     elsewhere = await asyncio.to_thread(_asked_elsewhere, profiles, selected)
     models, others, unlisted, codex, roles, endpoints, signed = await asyncio.gather(

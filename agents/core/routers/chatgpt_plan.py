@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,6 +16,7 @@ from agents.core.routers.integrations_setup import _audit, _redetect_router, sam
 from agents.core.security.browser_session import same_origin
 from agents.core.web_helpers import nocache_json
 
+logger = logging.getLogger("jarvis.chatgpt_plan.routes")
 router = APIRouter(tags=["integrations"])
 BASE = "/api/admin/chatgpt-plan"
 CALLBACK = "/api/oauth/chatgpt/callback"
@@ -187,5 +189,9 @@ async def disconnect():
         await asyncio.to_thread(account.disconnect)
     except account.ConnectionError as exc:
         return nocache_json({"error": exc.reason}, exc.status)
+    try:                                          # H158: the running router lets go of the sign-in too
+        await _redetect_router()
+    except Exception:  # noqa: BLE001 — signed out already: each send reads the sign-in again
+        logger.warning("router re-detect after a disconnect failed", exc_info=False)
     await _audit("ChatGPT plan disconnected locally", "chatgpt_plan_disconnected")
     return nocache_json({"connected": False})

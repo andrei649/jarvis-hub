@@ -70,15 +70,63 @@ the **Admin panel → settings**, or opt a specific agent into a cloud provider 
 API key there. **Strict-local agents are never forced to make a cloud hop.** If the local
 server is down, Jarvis degrades gracefully with a clear message rather than hanging.
 
-### Integrations: keys for search and cloud models, in the HUD
+### Integrations: keys, accounts and endpoints, in the HUD
 
-**Console → Start → Integrations** is the one place for what needs your setup: the search
-services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that take a key
-(native and the ones adopted from Hermes Agent) and a link to the Hermes skills catalog.
+**Console → Start → Integrations** is the one place for what needs your setup: the models in
+use now, the accounts you sign in to (ChatGPT plan, Google, Spotify, Nous), the cloud model
+providers that take a key (native and the ones adopted from Hermes Agent), the search, image,
+video and voice services, your local model servers, your own endpoints, and a link to the
+Hermes skills catalog. The buttons at the top jump to each part.
 
+- **In use now** shows what a chat would use at this moment: the local model, the chosen cloud
+  provider (or Gemini, when it answers instead) and Anthropic, each with its model, host and
+  the last four characters of its key. Under each it says which agents' chats use it, and when
+  that changes (a long message, no local model running, a `/model` choice, an active
+  Mixture-of-Agents preset). This is the router's own answer, so with `llm.cloud_fallback` at
+  `never` it still names the agents that are set to a cloud model (athena, vision and steve as
+  shipped): `never` only stops the others from moving to the cloud. If a choice cannot work, the
+  line says why. Below the list is your fallback list, when you have one.
+- **Send a test message** proves it: Nerva sends one short fixed sentence (nothing of yours)
+  through that same route, looks at the request as it leaves, and tells you whether it carried
+  the key saved now, where it went and what the provider answered. It is a real call: a cloud
+  provider bills it and it counts towards the day's cost. Nothing is sent where no chat could go
+  (`JARVIS_STRICT_LOCAL`, the daily limit reached, no agent that uses the provider).
+  The result disappears when the key, the address or the model changes.
+- **Another model in the settings.** A model, provider or address saved in the Admin settings, an
+  import, a reset or its undo is in use as soon as it is saved. One written another way (the
+  terminal, a restored backup) is in use within half a minute; until then the line says what the
+  settings choose and what still runs, and a test message is not called "proven". The local line
+  also says when your server does not list the model you chose, or when another one was loaded
+  since; "use … now" goes back to yours.
+- **Accounts.** "connect" opens the provider's own page; "disconnect" removes the sign-in from
+  Nerva at once. Gmail and Google Calendar share one Google sign-in: Google asks for both
+  permissions, connecting one connects the other, and ending one ends both; Google is asked to
+  end it too. If you leave a box unticked on Google's page (or signed in before Nerva asked for
+  both), that service shows "no permission": connect it again. Spotify, Nous and ChatGPT keep their own record of the
+  sign-in; remove Nerva there as well if you want it gone everywhere. Google and Spotify ask for
+  your own app first, Nous for a client id registered with it: type the client id (and secret) in
+  the line and "connect" appears, without a restart. They are stored like a key and "remove your
+  app" takes them out. A stored sign-in that can no longer be read shows as "damaged sign-in":
+  connect again, or disconnect to remove it.
+- **Local servers.** Set where LM Studio and Ollama listen; it is used at once, here and in the
+  Admin settings. Accepted are this machine and names or addresses Nerva knows as your own network
+  (`192.168.…`, one-word names, `.local`, `.lan`). For another one that is yours, such as
+  `host.docker.internal` or a Tailscale address, set `JARVIS_LM_STUDIO_URL` or `JARVIS_OLLAMA_URL`
+  on the hub and restart; an address set there is shown on the page and edited there. "saved, not
+  in use yet" means that something else changed the setting: it is used within half a minute, or at
+  once when you press "save address".
+- **Your own endpoints.** Any other server that speaks the OpenAI protocol, with or without a key.
 - **Key.** Open a line, type the key, save. It is stored encrypted in Nerva's secret store
   (`<data>/security/secrets.enc`) and works at once, without a restart. It is never shown
-  again: only "set" and its last four characters. "remove key" takes it out at once.
+  again: only "set" and its last four characters. "remove key" asks once more, then takes it
+  out at once; the key stays valid at the provider, and the line links to the page where you
+  make or end keys. A key that several rows read reaches the model in use whichever row saved it.
+- **Codex OAuth** (images) takes a sign-in instead of a key: `tokens.access_token` from
+  `~/.codex/auth.json` after `codex login`. Saving it is the consent to use it; it runs out after a
+  while and the line then says so. Images also need the plugin `cloud-image-codex` switched on, as
+  Krea needs `cloud-image-krea`, and each image is still approved by you.
+- **Several keys for one provider.** While `GEMINI_API_KEYS` or `ANTHROPIC_API_KEYS` is set in the
+  hub's environment, chats use those keys and not one saved here; the line says so.
 - **`.env` still works and wins.** A key or search choice set in `.env` (or the hub's
   environment) is shown as "set in .env" and cannot be changed or removed from the panel.
   At start, a key stored from the panel is used only when `.env` does not set that name.
@@ -87,12 +135,13 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
   panels refuse, with a message naming the variable (never your value), any name that decides
   what programs load, launch or trust (`PATH`, `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`,
   `EDITOR`, `GIT_*` …), where traffic and packages come from (`HTTPS_PROXY`, `PIP_INDEX_URL`
-  …), or the hub's own configuration (`NERVA_*`, `JARVIS_*`, `HERMES_*`, `DEV_MODE`); the
+  …), or the hub's own configuration (`NERVA_*`, `JARVIS_*`, `HERMES_*`, `DEV_MODE`, except the
+  search and video choices, the Codex sign-in and the Nous client id); the
   refusal is in the audit log. A stored value under such a name (an older build, a hand edit)
   is skipped at start. If you really need one, set it in `.env` or the hub's environment: a
   value set there keeps working. The one list is `persistent_write_refusal` in
   `agents/core/code_env.py`. The panels also store only names they declare (a provider key the
-  Integrations panel lists, a Channels secret, the search and video choices); any other name is
+  Integrations panel lists, an account's app, a Channels secret, the search and video choices); any other name is
   refused before anything is stored (H270). Installing an MCP server from the catalog or a link
   meets the same list (`docs/MCP_CATALOG.md`).
 - **Shared key names.** A name several providers read (`DASHSCOPE_API_KEY`) is one key: the
