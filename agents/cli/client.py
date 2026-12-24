@@ -23,6 +23,28 @@ from agents.core import profile_endpoint
 
 DEFAULT_HUB_URL = "http://127.0.0.1:8080"
 
+#: The profile a write is meant for; the hub refuses it when it runs another one.
+PROFILE_HEADER = "X-Nerva-Profile"
+#: Requests that send a body but change no setting of a profile: talk, work, and the two
+#: things one installation shares. Everything else that is not a GET is announced with its
+#: profile first (H203), so a new command is announced until it is listed here.
+NOT_SETTINGS = ("/chat/", "/sessions/", "/api/vlm/composer/describe", "/api/channels/send", "/api/kanban/",
+                "/api/security/dependencies/audit", "/api/ops/estop/", "/api/admin/ops/update/")
+#: The emergency stop typed as a turn: it stops every profile, so it is tied to none.
+_STOP_TURN = re.compile(r"/(?:nerva\s+)?(?:pause|stop|estop)(?!\S)", re.IGNORECASE)
+
+
+def changes_settings(method: str, path: str, body: Any) -> bool:
+    """Whether a request can change a setting of the profile that answers. Of the turns, a
+    slash command can (``/approvals auto``, or an owner's own name for it): the hub knows
+    which, this client does not, so each of them counts."""
+    if method in ("GET", "HEAD"):
+        return False
+    if path in ("/chat", "/chat/stream"):
+        text = str(body.get("message") or "").strip() if isinstance(body, dict) else ""
+        return text.startswith("/") and _STOP_TURN.match(text) is None
+    return not path.startswith(NOT_SETTINGS)
+
 
 class HubError(Exception):
     """The hub answered with an error status."""
@@ -153,7 +175,7 @@ def hub_open(request, timeout: float = 30.0):
 
 #: Headers only the client itself sets (content type and credentials).
 _OWN_HEADERS = frozenset({"accept", "content-type", "x-admin-token", "x-user-token",
-                          profile_endpoint.HEADER.lower()})
+                          profile_endpoint.HEADER.lower(), PROFILE_HEADER.lower()})
 
 
 class HubClient:
@@ -172,6 +194,10 @@ class HubClient:
         self._opener = opener
         self._timeout = timeout
         self._profile_run: str | None = None
+        #: Called once, before the first request that edits settings. The name it returns
+        #: goes with every such request.
+        self.before_edit: Callable[[], str | None] | None = None
+        self._edits: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kwargs: Any) -> HubClient:
@@ -208,6 +234,15 @@ class HubClient:
         client._profile_run = run
         return client
 
+    def _announce(self, method: str, path: str, body: Any) -> dict[str, str]:
+        if not changes_settings(method, path, body):
+            return {}
+        if self.before_edit is not None:
+            # Taken first: the callback asks the hub through this same client.
+            say, self.before_edit = self.before_edit, None
+            self._edits = say()
+        return {PROFILE_HEADER: self._edits} if self._edits else {}
+
     def open_request(self, request: urllib.request.Request, *, timeout: float,
                      opener: Callable[..., Any] | None = None):
         dial = opener or self._opener
@@ -242,7 +277,7 @@ class HubClient:
         """*headers* are added to this call's own (never replacing the credential ones)."""
         data = None if body is None else json.dumps(body).encode("utf-8")
         sent = {**{k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS},
-                **self._headers()}
+                **self._announce(method, path, body), **self._headers()}
         request = urllib.request.Request(
             f"{self.base_url}{path}", data=data, method=method, headers=sent
         )
@@ -275,7 +310,7 @@ class HubClient:
         :class:`HubError` / :class:`HubUnavailable` that :meth:`request` raises."""
         data = json.dumps(body if body is not None else {}).encode("utf-8")
         sent = {**{k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS},
-                **self._headers(), "Accept": "text/event-stream"}
+                **self._announce("POST", path, body), **self._headers(), "Accept": "text/event-stream"}
         request = urllib.request.Request(f"{self.base_url}{path}", data=data, method="POST", headers=sent)
         try:
             response = self.open_request(request, timeout=self._timeout if timeout is None else timeout)

@@ -21,8 +21,9 @@ from agents.core.tool_profiles import _check_scope_key
 ])
 def test_cli_and_probe_scope_use_shared_alias_resolution(env, home, profile):
     ctx = SimpleNamespace(environ=env)
-    assert import_cmd._data_root_for(ctx) == Path(home)
-    assert skins._skins_dir_for(ctx) == Path(home) / "skins"
+    root = Path(f"{home}-profiles") / profile       # the selected profile's folder, never the default's (H203)
+    assert import_cmd._data_root_for(ctx) == root
+    assert skins._skins_dir_for(ctx) == root / "skins"
     assert _check_scope_key(env) == f"{home}::{profile}"
 
 

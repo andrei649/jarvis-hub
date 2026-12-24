@@ -279,6 +279,12 @@
 .n-profile-picker__row code { display: block; overflow-wrap: anywhere; user-select: text; }
 .n-profile-picker__row details { margin-top: var(--n-s-2); }
 @media (max-width: 759px) { .n-profile-picker__panel { position: fixed; top: 64px; right: 12px; } }
+
+/* "Applies to" (H203): the profile this page's edits change */
+.n-scope { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: var(--n-s-2); margin: 0; padding: var(--n-s-1) var(--n-page-x); border-bottom: var(--n-hair) solid var(--n-rule); }
+.n-scope__chip { display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--n-s-2); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); overflow-wrap: anywhere; }
+.n-scope__chip--current { border-width: 2px; font-weight: var(--n-w-semi); }
+.n-scope__others { margin-left: var(--n-s-3); }
 .n-masthead__stop { margin-left: calc(var(--n-s-2) + 2px); }
 .n-masthead__stop-icon { flex: none; width: 10px; height: 10px; }
 .n-masthead__halted {

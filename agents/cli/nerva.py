@@ -73,11 +73,66 @@ class Context:
     #: ``None`` is ``getpass``. Tests inject a reader.
     secret_reader: Callable[[str], str] | None = None
     _client: HubClient | None = None
+    _said_profile: bool = False
 
     def client(self) -> HubClient:
         if self._client is None:
             self._client = self.client_factory(self.environ)
+            if isinstance(self._client, HubClient):
+                self._client.before_edit = self._say_hub_profile
         return self._client
+
+    def _say_scope(self, line: str) -> None:
+        if not self._said_profile:
+            self._said_profile = True
+            self.err.write(line + "\n")
+
+    def say_profile(self) -> str | None:
+        """H203 — name the profile an edit on this computer writes to, before it writes, once
+        this installation has more than one. On stderr: the command's own output is unchanged."""
+        from agents.core.local_profiles import list_profiles
+
+        try:
+            found = list_profiles(self.environ)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._say_scope(f"applies to: the selected profile (the others could not be listed: {exc})")
+            return None
+        if len(found["profiles"]) > 1:
+            self._say_scope(f"applies to profile: {found['active']}")
+        return found["active"]
+
+    def _say_hub_profile(self) -> str | None:
+        """The same before an edit that goes to a hub. A selected profile is the hub's, which
+        the client checks on every request. Without one the hub that answers is asked: it may
+        run another profile than this shell would, or be on another computer."""
+        client = self.client()
+        from agents.core.env_config import resolve_spellings
+
+        if (resolve_spellings(self.environ, "JARVIS_PROFILE")[0] or "").strip():
+            return self.say_profile()
+        if not (self.environ.get("NERVA_HUB_URL") or "").strip():
+            from agents.core.local_profiles import list_profiles
+
+            try:
+                if len(list_profiles(self.environ)["profiles"]) == 1:
+                    return None
+            except (OSError, RuntimeError, ValueError):
+                pass                                   # not one for certain: ask
+        try:
+            found = client.get("/api/profile-scope")
+            name, others = found["profile"], found["others"]
+        except HubUnavailable:
+            return None                                # nothing will be written either
+        except (HubError, KeyError, TypeError) as exc:
+            why = exc.reason if isinstance(exc, HubError) else "its answer was not understood"
+            self._say_scope(f"applies to: the profile of the hub at {client.base_url} (it did not say which: {why})")
+            return None
+        if not isinstance(name, str) or not name:
+            self._say_scope(f"applies to: the profile of the hub at {client.base_url} (it did not say which)")
+            return None
+        if others is not False:
+            self._say_scope(f"applies to profile: {name}")
+        return name
 
     def say(self, text: str = "") -> None:
         self.out.write(text + "\n")
@@ -2352,6 +2407,16 @@ def _coerce_inner(value: str) -> Any:
         return json.loads(value)
     except ValueError:
         return value
+
+
+def _edits_config(ns: argparse.Namespace) -> bool:
+    if ns.action == "task-models":
+        return bool(ns.edit)
+    if ns.action == "fallbacks":
+        return ns.fallback_action != "list"
+    if ns.action == "retired":
+        return bool(ns.restore or ns.purge)
+    return ns.action in ("set", "unset", "edit", "migrate")
 
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
@@ -4763,6 +4828,7 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
         return EXIT_OK
     # No hub: nothing holds the DBs open, so the restore can run now — but the approval
     # queue that would ask a human is not running either, so the human is asked here.
+    ctx.say_profile()
     tier = f"tier 3 ({_TIER_NAMES[3]})"
     if ns.confirm != _RESTORE_WORD:
         typed = ""
@@ -9755,6 +9821,31 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
 }
 
 
+def _imports_here(ns: argparse.Namespace) -> bool:
+    if ns.operation == "transfer-hermes":
+        return ns.action in ("apply", "undo") or (ns.action == "repair-project" and bool(ns.confirm))
+    return ns.operation == "apply"
+
+
+#: H203 — the commands that write to a profile's own folder in this process, and when they do.
+#: An edit through a hub needs no row: ``HubClient`` announces those itself. ``profile`` takes
+#: the name of the profile it changes; ``pets`` and ``backup restore`` write here only when no
+#: hub answers and say so there. tests/test_h203_profile_scope.py runs the writing form of every
+#: command and compares the folders, so one that is missing here fails there.
+_LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
+    "config": _edits_config,
+    "secrets": lambda ns: ns.action in ("setup", "token", "disable", "set", "remove", "install"),
+    "skin": lambda ns: ns.operation in ("use", "set", "reset"),
+    "import": _imports_here,
+    "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
+    "backup": lambda ns: ns.action in ("create", "cancel"),
+    "kernel": lambda ns: ns.action == "mark",
+    "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
+    "update": lambda ns: ns.action == "rollback" and ns.offline and ns.yes,
+    "uninstall": lambda ns: ns.purge_data,
+}
+
+
 def main(argv: list[str] | None = None, *, context: Context | None = None) -> int:
     raw = list(argv) if argv is not None else sys.argv[1:]
     ambient = context.environ if context is not None else os.environ
@@ -9785,6 +9876,8 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     elif ns.verb == "project":
         ns._project_argv = raw[verb_at:]
     try:
+        if _LOCAL_EDITS.get(ns.verb, lambda ns: False)(ns):
+            ctx.say_profile()
         return _VERBS[ns.verb](ns, ctx)
     except HubUnavailable as exc:
         ctx.err.write(

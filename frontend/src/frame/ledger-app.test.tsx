@@ -55,6 +55,7 @@ import { navigateHud, parseHudRoute } from '../hud-routing';
 import { ALL_PAGES, PAGES, pageKey, type PageEntry } from '../nav/areas';
 import { pageForRoute, pathOf } from '../nav/routes';
 import { ACTIONS } from '../shortcuts';
+import { forgetScope } from './SettingsScope';
 import { resetPolling } from '../signals/poll';
 import { stubHub } from './test-support';
 
@@ -393,6 +394,33 @@ describe('App under the Ledger frame', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([['/v2/chat?desktop=floating', true], ['/v2/glance', false]])(
+    'names the profile at the top of %s, which has no frame to do it', async (path, floating) => {
+      forgetScope();
+      const calls: Array<[string, string | null]> = [];
+      global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push([`${init?.method || 'GET'} ${url}`, new Headers(init?.headers).get('X-Nerva-Profile')]);
+        return String(url).includes('/api/profile-scope')
+          ? new Response(JSON.stringify({ profile: 'studio', scope: 'named', others: true, profiles: ['default', 'studio'] }))
+          : new Response('{}', { status: 503 });
+      }) as any;
+      start(path);
+      render(<App floating={floating} />);
+      const line = await screen.findByRole('group', { name: 'Applies to: studio' });
+      const first = document.querySelector(floating ? '[data-composer]' : '.n-glance__top')!;
+      expect(line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      if (!floating) {                                   // the sheet over Glance changes how the profile looks
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        await waitFor(() => expect(sheet()).not.toBeNull());
+        const field = within(sheet()!).getByRole('combobox');
+        fireEvent.change(field, { target: { value: 'compact' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        await waitFor(() => expect(calls.filter(([call]) => call.startsWith('PUT '))).toEqual(
+          [['PUT /api/preferences/appearance', 'studio']]));
+      }
+      forgetScope();
+    });
 
   it('draws the floating window as the conversation page\'s floating variant', async () => {
     start('/v2/chat?desktop=floating');

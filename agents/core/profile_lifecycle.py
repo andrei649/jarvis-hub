@@ -31,6 +31,8 @@ from pathlib import Path
 
 from agents.core import backup, estop, install_identity
 from agents.core.local_profiles import (
+    DESCRIPTION_FILE,
+    DESCRIPTION_MAX,
     FORGET_ARCHIVES,
     ProfileError,
     _base,
@@ -38,6 +40,7 @@ from agents.core.local_profiles import (
     _name,
     _selected,
     _stray_copies,
+    description,
     forget_archives,
     leftovers,
     list_profiles,
@@ -48,8 +51,6 @@ from agents.core.local_profiles import (
 from agents.core.paths import install_root, profile_retired, retired_marker
 from agents.core.persistence.json_store import atomic_write_json
 
-DESCRIPTION_FILE = "profile.json"
-DESCRIPTION_MAX = 200
 _SCAN_MAX_BYTES = 32 * 1024 ** 2   # a store larger than this is not searched for old paths
 
 
@@ -72,23 +73,6 @@ def _not_selected(environ: Mapping[str, str], name: str) -> None:
     if _selected(environ) == name:
         raise ProfileError(f"{name} is the profile selected for this command. "
                            "Run it without -p, JARVIS_PROFILE and NERVA_PROFILE")
-
-
-def description(root: Path) -> str:
-    """The profile's one-line note. The file may come from an imported archive, so what
-    does not print is dropped and the length is bounded."""
-    path = root / DESCRIPTION_FILE
-    if path.is_symlink() or not path.is_file():
-        return ""
-    try:
-        with path.open("rb") as source:
-            value = json.loads(source.read(64 * 1024))
-    except (OSError, ValueError):
-        return ""
-    text = value.get("description") if isinstance(value, dict) else None
-    if not isinstance(text, str):
-        return ""
-    return "".join(ch for ch in text if ch.isprintable()).strip()[:DESCRIPTION_MAX]
 
 
 def describe(environ: Mapping[str, str], name: str, text: str | None = None) -> dict:
@@ -492,7 +476,7 @@ def import_archive(environ: Mapping[str, str], archive: Path, name: str) -> dict
     if not archive.is_file():
         raise ProfileError(f"there is no such archive: {archive}")
     if not backup._is_encrypted(archive.name):
-        raise ProfileError("only an encrypted archive can become a profile. Make one with "
+        raise ProfileError("only an encrypted archive or a shared profile file can become a profile. Make one with "
                            "`nerva profile export` or `nerva backup create --encrypt`")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     with managing(base):

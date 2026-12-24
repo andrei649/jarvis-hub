@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from agents.core.env_alias import normalized
 from agents.core.env_config import resolve_spellings
+from agents.core.paths import data_root
 
 
 def register_parser(verbs):
@@ -47,7 +49,7 @@ def _skins_dir_for(ctx) -> Path | None:
     value, _ = resolve_spellings(env, "JARVIS_HOME")
     val = str(value or "").strip()
     if val:
-        return Path(val).expanduser() / "skins"
+        return data_root(normalized(env)) / "skins"            # the selected profile's own
     return None
 
 

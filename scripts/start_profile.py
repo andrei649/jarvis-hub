@@ -13,16 +13,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from agents.cli.profiles import valid_port  # noqa: E402
+from agents.core.local_profiles import SYSTEM_ENV  # noqa: E402
 from agents.core.paths import data_root, profile_name  # noqa: E402
-
-# The chosen profile supplies provider settings and credentials through its own .env.
-SYSTEM_ENV = {
-    "PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE",
-    "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-    "PROGRAMFILES(X86)", "PROGRAMW6432", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
-    "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY",
-    "XDG_RUNTIME_DIR",
-}
 
 
 def profile_environment(profile: Path) -> dict[str, str]:

@@ -18,6 +18,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-workspace-extract-worke
     _worker(sys.argv[2:])
     raise SystemExit(0)
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-profile-import-worker"]:
+    from agents.core.profile_bundle_import import worker_main
+
+    raise SystemExit(worker_main())
+
 sys.path.insert(0, str(Path(__file__).parent / "agents"))
 
 SAFE_MODE_SWITCH = "--safe-mode"

@@ -25,7 +25,8 @@ def configure_parser(verbs) -> None:
                             ('login', 'sign in to Nous Portal with a device code'),
                             ('logout', 'forget the hub\'s Nous credentials for this profile')):
         command = actions.add_parser(name, help=help_text)
-        command.add_argument('--profile', default='default', type=_profile)
+        # Not ``profile``: that name is the Nerva profile of ``nerva -p NAME`` (H203).
+        command.add_argument('--profile', dest='account', default='default', type=_profile)
         if name != 'login':
             command.add_argument('--json', action='store_true')
 
@@ -56,16 +57,16 @@ def run(ns, ctx) -> int:
     hub = ctx.client()
     try:
         if ns.auth_action != 'login':
-            result = (hub.get(PREFIX + '/status?' + urlencode({'profile': ns.profile}))
-                      if ns.auth_action == 'status' else hub.post(PREFIX + '/logout', {'profile': ns.profile}))
-            public = _status(result, ns.profile)
+            result = (hub.get(PREFIX + '/status?' + urlencode({'profile': ns.account}))
+                      if ns.auth_action == 'status' else hub.post(PREFIX + '/logout', {'profile': ns.account}))
+            public = _status(result, ns.account)
             if ns.json:
                 ctx.dump(public)
             else:
                 state = 'ready' if public['usable'] else 'signed in; refresh needed' if public['authenticated'] else 'not signed in'
-                ctx.say(f'Nous ({ns.profile}): {state}')
+                ctx.say(f'Nous ({ns.account}): {state}')
             return EXIT_OK
-        start = hub.post(PREFIX + '/login', {'profile': ns.profile})
+        start = hub.post(PREFIX + '/login', {'profile': ns.account})
         if not isinstance(start, dict):
             raise ValueError('invalid account response')
         login_id = _text(start.get('login_id'), 128)
@@ -89,12 +90,12 @@ def run(ns, ctx) -> int:
             left = deadline - time.monotonic()
             if left <= 0:
                 continue
-            result = hub.post(PREFIX + '/poll', {'profile': ns.profile, 'login_id': login_id}, timeout=min(30, left))
+            result = hub.post(PREFIX + '/poll', {'profile': ns.account, 'login_id': login_id}, timeout=min(30, left))
             if not isinstance(result, dict):
                 raise ValueError('invalid account response')
             state = result.get('state')
             if state == 'complete':
-                ctx.say(f'Nous ({ns.profile}): signed in. Model routing is unchanged.')
+                ctx.say(f'Nous ({ns.account}): signed in. Model routing is unchanged.')
                 return EXIT_OK
             if state == 'expired':
                 ctx.err.write('Nous login expired; run login again.\n')

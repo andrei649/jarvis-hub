@@ -52,6 +52,7 @@ import { editValid } from './api/images';
 import { ImageRegionProof } from './panels/image-region';
 import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
+import { ProfileBundlesPanel } from './panels/profile-bundles';
 import { MarketplacePanel } from './panels/marketplace-versions';
 export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
@@ -6221,7 +6222,7 @@ export function CommandCenterPanel() {
    isn't usable yet (no reachable model, or the wizard incomplete) and not yet
    dismissed. Dismiss persists; a data error never blocks the cockpit. */
 export { FIRST_RUN_DISMISS_KEY, shouldShowFirstRun } from './onboarding-state';
-export function FirstRunGate({ onClose }) {
+export function FirstRunGate({ onClose, scope = null }) {
   const dismiss = () => {
     try { localStorage.setItem(FIRST_RUN_DISMISS_KEY, '1'); } catch { /* ignore */ }
     onClose();
@@ -6233,6 +6234,7 @@ export function FirstRunGate({ onClose }) {
           <span style={{ ...LABEL, color: 'var(--accent-light)' }}>FIRST RUN</span>
           <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>let's get you to a working assistant</span>
         </div>
+        {scope}
         <CommandCenterPanel />
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
           <button className="tool-btn" onClick={dismiss}>continue to cockpit →</button>
@@ -6367,6 +6369,7 @@ const PANEL_COMPONENTS = {
   SupportVoicePanel,
   BackupPanel,
   FilesPanel,
+  ProfileBundlesPanel,
   RoomPeersPanel,
   HooksPanel,
   ChannelsConfigPanel,

@@ -1,6 +1,7 @@
 """Discover running profiles on this installation for an explicit local owner request."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -28,8 +29,18 @@ FORGET_ARCHIVES = "-forget-archives"
 #: What an interrupted removal (``.trash.<name>.<id>``) or import (``.import.<name>.<id>``)
 #: leaves behind. No profile name can hold a dot, so neither is ever taken for a profile.
 _LEFTOVER = re.compile(r"\.(?:trash|import)\.([a-z0-9][a-z0-9_-]{0,31})\.[0-9a-f]+\Z")
+#: Where a profile keeps its one-line note, and how long that may be.
+DESCRIPTION_FILE, DESCRIPTION_MAX = "profile.json", 200
 #: Held by the one command that is creating, moving, archiving or deleting profiles.
 _LOCK, _LOCK_WAIT = ".manage.lock", 10.0
+#: What a process of another profile inherits. Its keys and settings come from its own .env.
+SYSTEM_ENV = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE",
+    "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "PROGRAMW6432", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+    "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+})
 
 
 class ProfileError(ValueError):
@@ -38,6 +49,23 @@ class ProfileError(ValueError):
 
 def _linked(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def description(root: Path) -> str:
+    """The profile's one-line note. The file may come from an imported archive, so what
+    does not print is dropped and the length is bounded."""
+    path = root / DESCRIPTION_FILE
+    if path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as source:
+            value = json.loads(source.read(64 * 1024))
+    except (OSError, ValueError):
+        return ""
+    text = value.get("description") if isinstance(value, dict) else None
+    if not isinstance(text, str):
+        return ""
+    return "".join(ch for ch in text if ch.isprintable()).strip()[:DESCRIPTION_MAX]
 
 
 def _base(environ: Mapping[str, str]) -> Path:

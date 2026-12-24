@@ -11,12 +11,15 @@ import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSi
 
 const TOKEN_KEY = 'hud.user_token';
 const ADMIN_KEY = 'hud.admin_token';
+/** Fired when this page takes or drops its user token: what it could not read before, it may now. */
+export const TOKEN_CHANGED = 'hud:token-changed';
 
 export function getToken(): string {
   try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
 }
 export function setToken(v: string): void {
   try { v ? localStorage.setItem(TOKEN_KEY, v) : localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+  window.dispatchEvent(new Event(TOKEN_CHANGED));
 }
 export function getAdminToken(): string {
   try { return localStorage.getItem(ADMIN_KEY) || ''; } catch { return ''; }
@@ -35,8 +38,35 @@ function buildHeaders(admin?: boolean, method = 'GET'): Record<string, string> {
     const c = csrfToken();
     if (c) h['X-CSRF-Token'] = c;
   }
+  if (WRITES.has(method)) Object.assign(h, editedProfileHeader());
   return h;
 }
+
+/* H203 — the profile the page says an edit applies to (frame/SettingsScope.tsx). Every write
+   names it, and the hub refuses the write when it runs another profile (_deps.py). While the
+   page is still reading the name, a write waits for it. */
+let _editedProfile = '';
+let _profileReading: Promise<unknown> | null = null;
+export function setEditedProfile(name: string): void { _editedProfile = name; }
+export function editedProfileHeader(): Record<string, string> {
+  return _editedProfile ? { 'X-Nerva-Profile': _editedProfile } : {};
+}
+export function readingEditedProfile(reading: Promise<unknown>): void {
+  if (_editedProfile) return;
+  const done = () => { if (_profileReading === reading) _profileReading = null; };
+  _profileReading = reading;
+  void reading.then(done, done);
+}
+/** What a write waits for: null, and so no wait, once the profile is known or cannot be read. */
+export function profileReading(method: string): Promise<unknown> | null {
+  return WRITES.has(method) && _profileReading ? _profileReading.catch(() => {}) : null;
+}
+/** The emergency stop typed in the conversation. */
+const STOP_TURN = /^\s*\/(?:nerva\s+)?(?:pause|stop|estop)(?!\S)/i;
+/** A stop neither waits nor names a profile: it stops the hub that answers. */
+const isStop = (path: string, body: unknown): boolean => path === '/api/ops/estop/engage' || path === '/chat/interrupt'
+  || (path === '/chat/stream' && STOP_TURN.test(String((body as { message?: unknown } | undefined)?.message ?? '')))
+  || (path === '/api/security/kill-switch' && (body as { engage?: unknown } | undefined)?.engage === true);
 
 /** On a networked origin, the session's CSRF token is learned before the first write. */
 function needsOwnerSession(method: string): boolean {
@@ -52,7 +82,11 @@ export function apiFetchOnce(path: string, opts: {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u0020\u007f]/.test(path)) {
     return Promise.reject(new Error('same-origin path required'));
   }
+  const stop = isStop(path, opts.body);
+  const reading = stop ? null : profileReading(opts.method || 'GET');
+  if (reading) return reading.then(() => apiFetchOnce(path, opts));
   const headers = buildHeaders(opts.admin, opts.method || 'GET');
+  if (stop) delete headers['X-Nerva-Profile'];
   headers.Accept = opts.accept || 'application/json';
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   return fetch(appUrl(path), { method: opts.method || 'GET', headers, signal: opts.signal,
@@ -93,8 +127,12 @@ async function request(
   opts: ReadOptions & { signal?: AbortSignal; _retried?: boolean } = {},
 ): Promise<Response> {
   // Awaited only when needed: on loopback the fetch still starts synchronously.
+  const stop = isStop(path, body);
+  const reading = stop ? null : profileReading(method);
+  if (reading) await reading;
   if (needsOwnerSession(method)) await loadOwnerSession();
   const mergedHeaders: Record<string, string> = { ...buildHeaders(opts.admin, method), ...(opts.headers || {}) };
+  if (stop) delete mergedHeaders['X-Nerva-Profile'];
   let timerId: ReturnType<typeof setTimeout> | undefined;
   let signal = opts.signal;
   if (opts.timeoutMs && opts.timeoutMs > 0) {
@@ -360,10 +398,23 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
 
 /** A raw-body PUT (G21 file browser upload): the bytes as sent, never JSON-encoded. */
 export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: { admin?: boolean }): Promise<T> {
-  const headers = buildHeaders(opts?.admin);
+  await profileReading('PUT');
+  if (needsOwnerSession('PUT')) await loadOwnerSession();
+  const headers = buildHeaders(opts?.admin, 'PUT');
   headers['Content-Type'] = 'application/octet-stream';
   const res = await fetch(appUrl(path), { method: 'PUT', headers, body: data, credentials: 'same-origin' });
   if (!res.ok) await failMutation('PUT', path, res);
+  return res.json() as Promise<T>;
+}
+
+/** One owner POST of a zip file, as it is. */
+export async function apiPostZip<T = unknown>(path: string, data: Blob): Promise<T> {
+  await profileReading('POST');
+  if (needsOwnerSession('POST')) await loadOwnerSession();
+  const headers = buildHeaders(true, 'POST');
+  headers['Content-Type'] = 'application/zip';
+  const res = await fetch(appUrl(path), { method: 'POST', headers, body: data, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  if (!res.ok) await failMutation('POST', path, res);
   return res.json() as Promise<T>;
 }
 
@@ -444,6 +495,7 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
     throw new Error('secure chat reconnection unavailable');
   const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
   const headers = { 'X-Nerva-Turn-Id': opts.turnId, 'X-Nerva-Reconnect': secret };
+  const stop = isStop(path, body);
   let cursor = 0;
   let complete = false;
   let accepted = false;
@@ -458,10 +510,13 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
   };
   const send = async (target: string, payload?: unknown, cursorHeader?: number, timeoutMs?: number): Promise<Response> => {
     current();
+    const reading = stop ? null : profileReading('POST');
+    if (reading) await reading;
     if (needsOwnerSession('POST')) await loadOwnerSession();
     current();
     const requestHeaders: Record<string, string> = { ...buildHeaders(opts.admin, 'POST'), ...headers,
       Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
+    if (stop) delete requestHeaders['X-Nerva-Profile'];
     if (payload !== undefined) requestHeaders['Content-Type'] = 'application/json';
     if (target === path && opts.savePartial) {
       requestHeaders['X-Nerva-Save-Partial'] = '1';

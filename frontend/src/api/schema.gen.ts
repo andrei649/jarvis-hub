@@ -18308,6 +18308,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/profile-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Profile Scope View
+         * @description The profile this hub edits and whether there are ``others``; null when they could not be
+         *     listed: a page then shows the scope instead of assuming one profile. Whoever may write here
+         *     may read this. The names of the other profiles are the owner's.
+         */
+        get: operations["profile_scope_view_api_profile_scope_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/profile-bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Bundle
+         * @description The running profile as a bundle (base64), what it holds and what stayed here.
+         */
+        get: operations["export_bundle_api_admin_profile_bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/profile-bundle/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Bundle
+         * @description What importing the bundle in the body would make. Writes nothing.
+         */
+        post: operations["preview_bundle_api_admin_profile_bundle_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/profile-bundle/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Bundle
+         * @description Make the new profile *name* from the bundle in the body, if it is the previewed one.
+         */
+        post: operations["import_bundle_api_admin_profile_bundle_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/session": {
         parameters: {
             query?: never;
@@ -43159,7 +43241,9 @@ export interface operations {
     };
     admin_put_category_api_admin_settings__category__put: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path: {
                 category: string;
@@ -43214,7 +43298,9 @@ export interface operations {
     };
     admin_edit_task_model_api_admin_task_models_put: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43239,6 +43325,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -43347,7 +43442,9 @@ export interface operations {
     };
     admin_edit_local_fallbacks_api_admin_local_fallbacks_put: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43389,6 +43486,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -43456,7 +43562,9 @@ export interface operations {
     };
     admin_import_settings_api_admin_settings_import_post: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43472,11 +43580,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     admin_reset_category_api_admin_settings__category__reset_post: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path: {
                 category: string;
@@ -43507,7 +43626,9 @@ export interface operations {
     };
     admin_reseed_api_admin_settings_reseed_post: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43523,11 +43644,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     admin_undo_reset_api_admin_settings_undo_post: {
         parameters: {
-            query?: never;
+            query?: {
+                profile?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43541,6 +43673,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -53858,6 +53999,109 @@ export interface operations {
                 "application/json": components["schemas"]["ExportResearchToWorkshopBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    profile_scope_view_api_profile_scope_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    export_bundle_api_admin_profile_bundle_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    preview_bundle_api_admin_profile_bundle_preview_post: {
+        parameters: {
+            query?: {
+                name?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_bundle_api_admin_profile_bundle_import_post: {
+        parameters: {
+            query: {
+                name: string;
+                digest: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

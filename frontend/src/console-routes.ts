@@ -120,6 +120,7 @@ export const CONSOLE_PANELS = [
   {"id": "moa-presets", "label": "MoA Committees", "group": "Admin", "component": "MoaPresetsPanel"},
   {"id": "support-voice", "label": "Support Voice", "group": "Admin", "component": "SupportVoicePanel"},
   {"id": "backup", "label": "Backup", "group": "Admin", "component": "BackupPanel"},
+  {"id": "profile-files", "label": "Profile Files", "group": "Admin", "component": "ProfileBundlesPanel"},
   {"id": "files", "label": "Files", "group": "Admin", "component": "FilesPanel"},
   {"id": "hooks", "label": "Hooks", "group": "Admin", "component": "HooksPanel"},
   {"id": "channels-config", "label": "Channels", "group": "Admin", "component": "ChannelsConfigPanel"},

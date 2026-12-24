@@ -38,13 +38,24 @@ def register_management(verbs, name_type) -> None:
     delete.add_argument("name", type=name_type)
     delete.add_argument("--confirm", metavar="NAME", help="the profile's name again, when no terminal can ask for it")
     delete.add_argument("--dry-run", action="store_true", help="show what would be deleted and change nothing")
-    export = verbs.add_parser("export", help="write a named profile to one encrypted archive")
+    export = verbs.add_parser(
+        "export", help="write a named profile to one encrypted archive, or with --share to a file for someone else",
+        description="Without --share: one encrypted archive of the whole profile, keys included. With --share: "
+                    "one readable file without keys, addresses, folders, ids or memory, to give away or to start "
+                    "a new profile from.")
     export.add_argument("name", type=name_type)
+    export.add_argument("--share", action="store_true",
+                        help="write NAME.nerva-profile.zip, which holds nothing that belongs to this computer")
     export.add_argument("--to", type=Path, default=Path("."), metavar="FOLDER",
                         help="an existing folder outside the profile (default: the current one)")
-    take = verbs.add_parser("import", help="make a new named profile from an encrypted archive")
+    take = verbs.add_parser(
+        "import", help="make a new named profile from an encrypted archive or from a shared profile file",
+        description="An encrypted archive is unpacked at once. A shared profile file is previewed first: the "
+                    "preview writes nothing and shows the command that imports it.")
     take.add_argument("archive", type=Path)
-    take.add_argument("name", type=name_type)
+    take.add_argument("name", type=name_type, nargs="?", help="the new profile's name (a shared file suggests one)")
+    take.add_argument("--digest", metavar="SHA256", help="import the shared file with exactly this digest, which its "
+                                                         "preview shows")
     for parser in (describe, rename, delete, export, take):
         parser.add_argument("--json", action="store_true")
 
@@ -80,6 +91,11 @@ def manage(ns: argparse.Namespace, ctx) -> int:
 
     from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 
+    if ns.action in ("export", "import"):
+        from . import profile_bundles
+
+        if profile_bundles.wanted(ns):
+            return profile_bundles.run(ns, ctx)
     try:
         if ns.action == "describe":
             result = lifecycle.describe(ctx.environ, ns.name, ns.text)
@@ -88,6 +104,8 @@ def manage(ns: argparse.Namespace, ctx) -> int:
         elif ns.action == "export":
             result = lifecycle.export(ctx.environ, ns.name, ns.to)
         elif ns.action == "import":
+            if ns.name is None:
+                raise ProfileError("name the new profile: nerva profile import ARCHIVE NAME")
             result = lifecycle.import_archive(ctx.environ, ns.archive, ns.name)
         else:
             result = lifecycle.plan_delete(ctx.environ, ns.name)

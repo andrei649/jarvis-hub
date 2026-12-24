@@ -288,6 +288,8 @@
     "/v2/console/support-voice/",
     "/v2/console/backup",
     "/v2/console/backup/",
+    "/v2/console/profile-files",
+    "/v2/console/profile-files/",
     "/v2/console/files",
     "/v2/console/files/",
     "/v2/console/hooks",

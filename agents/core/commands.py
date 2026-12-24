@@ -20,6 +20,7 @@ module the HTTP routes call (the e-stop sentinel), and they never reach the mode
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import inspect
 import logging
@@ -209,6 +210,8 @@ class Principal:
     #: H062: the topic of *chat* the turn came from, when that chat has topics. Not part of
     #: who the principal is, so it takes no part in comparisons.
     thread: str | None = field(default=None, compare=False)
+    #: H203: the surface showed which profile this turn changes, and it is the running one.
+    profile_shown: bool = False
 
 
 @dataclass
@@ -442,6 +445,12 @@ class CommandRegistry:
         if name == "resume" and args:
             return self._observed(CommandOutcome(
                 name, "refused", "/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged."))
+        from . import command_scope
+
+        if command_scope.edits_a_setting(command.name, args):
+            told = await asyncio.to_thread(command_scope.told_first, principal, getattr(orch, "session_id", None))
+            if told is not None:
+                return self._observed(CommandOutcome(name, "refused", told))
         try:
             from .command_source import source_for_dispatch
 

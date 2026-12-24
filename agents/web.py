@@ -1494,6 +1494,7 @@ class HistoryReference(BaseModel):
 
 
 from agents.core import chat_cloud_history
+from agents.core.routers._deps import same_profile as _same_profile
 
 
 class WorkshopChatSource(BaseModel):
@@ -1803,6 +1804,7 @@ def _web_principal(request: Request):
     configured at all (the fresh-box posture). Anything else is a user.
     """
     from agents.core.commands import Principal
+    from agents.core.routers._deps import profile_was_shown
 
     supplied = request.headers.get("x-admin-token", "")
     admin = _admin_credential_ok(supplied)
@@ -1814,7 +1816,7 @@ def _web_principal(request: Request):
         _note_wrong_secret(request, "admin")
     if not admin and not _admin_configured():
         admin = _real_client_host(request) in _LOCALHOSTS
-    return Principal(channel="web", sender=None, admin=admin)
+    return Principal(channel="web", sender=None, admin=admin, profile_shown=profile_was_shown(request))
 
 
 def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict | None = None,
@@ -1898,7 +1900,7 @@ async def _bind_status_scope(collector, orchestrator, session_id: str | None) ->
         logger.warning('status cache scope unavailable', exc_info=True)
 
 
-@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard)])
+@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard), Depends(_same_profile)])
 async def chat(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
@@ -2710,7 +2712,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             logger.exception("chat stream runner cleanup failed")
 
 
-@app.post("/chat/stream", dependencies=[Depends(_user_guard)])
+@app.post("/chat/stream", dependencies=[Depends(_user_guard), Depends(_same_profile)])
 async def chat_stream(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
@@ -3139,6 +3141,8 @@ from agents.core.routers.code_review import router as _code_review_router  # noq
 app.include_router(_code_review_router)
 from agents.core.routers.research_reports import router as _research_reports_router  # noqa: E402
 app.include_router(_research_reports_router)
+from agents.core.routers.profile_bundles import router as _profile_bundles_router  # noqa: E402
+app.include_router(_profile_bundles_router)
 
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and

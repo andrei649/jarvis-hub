@@ -121,6 +121,8 @@ export const GLANCE_STRINGS = defineStrings({
 export interface GlanceProps {
   hub: HubSnapshot; lang: Lang | string; demo: boolean; clock: Date; turns: readonly TabTurn[];
   onExit: () => void; navigate: (path: string) => void;
+  /** Which profile the command sheet and the agent files opened over this page change (H203). */
+  scope?: React.ReactNode;
 }
 
 /** Ten-minute steps for the OLED shift: pixels, never animated. */
@@ -132,7 +134,7 @@ const minutesOf = (hhmm: string): number | null => {
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 };
 
-export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: GlanceProps) {
+export function Glance({ hub, lang, demo, clock, turns, onExit, navigate, scope = null }: GlanceProps) {
   const s = pick(GLANCE_STRINGS, lang);
   const root = useRef<HTMLElement>(null);
   const docket = useDocketSummary();
@@ -202,6 +204,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: Glan
 
   return (
     <main className="n-glance" ref={root} aria-label={fmt(s.label, { date: dateWords })} data-glance="" data-demo={demo ? 'true' : undefined}>
+      {scope}
       <header className="n-glance__top">
         <span className="n-glance__brand">{s.brand}</span>
         <span>{s.mode}</span>

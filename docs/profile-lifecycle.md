@@ -18,7 +18,55 @@ nerva profile export lab --to ./carry
 nerva profile delete lab
 ```
 
-`profile create` makes an empty directory. It does not copy settings, secrets, `.env`, or data from another profile. Names are 1–32 lowercase letters, digits, `-`, or `_`, beginning with a letter or digit. `default` is reserved. Existing and linked profile paths are refused.
+`profile create` makes an empty directory. To start from an existing profile, [move it as a file](#move-a-profile-as-a-file). It does not copy settings, secrets, `.env`, or data from another profile. Names are 1–32 lowercase letters, digits, `-`, or `_`, beginning with a letter or digit. `default` is reserved. Existing and linked profile paths are refused.
+
+## See which profile an edit changes
+
+Once an installation has more than one profile, every page of the HUD has a line at the top, **Applies to** (**Se aplică la**), with the name of the profile that this hub runs. That includes Glance, the floating chat window and the first-run guide. The owner also sees the other profiles, listed as not changed here, and a running one links to the same page of its own hub. With one profile the line is hidden. While the name is being read the line says so, and anything you save waits for it. If it cannot be read, the line says that instead of disappearing. A page that is not signed in can save nothing and shows no line until it is.
+
+Two stops look alike and differ in reach. The kill switch (**HALT**, the **Kill switch** page) belongs to the profile that the hub runs. The emergency stop (`nerva estop`) covers every profile of the installation. On **Restart and update**, a restart is this profile's own and an update changes the program for every profile; the line says so there.
+
+Every write and chat turn that the HUD's pages send through its API client names the profile the page showed, in the `X-Nerva-Profile` header (speech and media streams do not). The hub refuses it with 409 and changes nothing when it runs a different profile, for example when another hub took over the port of an open tab. This holds for every write route behind the hub's user or admin guard, `/chat` and `/chat/stream` included. Engaging a stop from the HUD, also by typing `/stop`, is never held back or tied to a profile. The `/api/admin/settings`, `task-models` and `local-fallbacks` write routes also take `?profile=NAME`. A client that sends neither works as before.
+
+`nerva` prints `applies to profile: NAME` on stderr before a command changes a setting, in the profile's folder on this computer (`config`, `secrets`, `skin`, `import`, `moa --offline`, `backup create`, `pets` without a hub and the others that write there) or through a hub (`approvals mode`, `memory off`, `skills off`, `model`, `jobs` and every other command that writes). It says nothing while there is one profile. Without `-p` a command that goes to a hub asks that hub which profile it runs, when this computer has several or `NERVA_HUB_URL` is set, and the hub then refuses the write if that changed. In `nerva chat` a turn that starts with `/` counts as such a command, because `/approvals auto` changes the same setting as `nerva approvals mode auto`. Any other turn, `/stop`, saved conversations, sending a message, `nerva kanban`, `nerva project`, `nerva estop` and a `nerva update` through the hub print no such line: they change no setting of one profile. `nerva profile` names the profile it works on in the command itself.
+
+A chat without such a line (Telegram and other channels, an editor, the page at `/os/`, a script) is told the profile by the hub. The first command of a conversation that would change a setting of the profile (`/approvals`, `/memory approval`, `/personality global`, `/model` and `/reasoning` with `--global`, `/sethome`, `/channels name` or `forget`, `/verify on-stop` or `coding`, `/platform pause` or `resume`, `/skin`, `/pet`, `/hatch adopt`) changes nothing and answers with the profile's name; send it again to change the setting. The hub asks again after a restart and in a new conversation. A client that shows the profile itself sends its name in `X-Nerva-Profile` and is not asked.
+
+## Move a profile as a file
+
+There are two kinds of file. An encrypted archive is the whole profile, keys and memory included, for yourself on another computer: see [Rename, move and delete a profile](#rename-move-and-delete-a-profile). This section is about the other one, a file without the state of your computer, for a new profile or for someone else.
+
+```text
+nerva profile export studio --share --to .
+nerva profile import studio.nerva-profile.zip notes
+nerva profile import studio.nerva-profile.zip notes --digest sha256:...
+```
+
+The export writes `studio.nerva-profile.zip` in the folder and never replaces a file that is there.
+
+The first import command only previews: it lists what the file holds, the full text of each persona, the settings that would change, what is not applied and what you must set up yourself. It writes nothing and prints the exact command that imports. The import takes the digest from the preview and refuses any other file. The same steps are in the HUD under **Settings → Export or import a profile** (open the rest of the page list with its "more" link). They need the owner in a browser on this computer.
+
+**What goes into the file:** settings that mean the same on another computer, the profile's description, the personality for every conversation and the CLI skin when they are ones Nerva ships, the `/verify` choices, the reasoning effort chosen with `/reasoning --global`, model committees (`nerva moa`) with their models, created agents and changes to shipped ones, personas, reviewed skills, jobs, projects, boards, switched-off skills and denied sites and apps (without the note on why).
+
+**What stays, by name in the export's report:** one-time jobs that ran or whose time has passed, repeating jobs that ran as often as asked, keys and other secret settings, addresses, folders, chat ids, MCP servers, permissions, settings that give Nerva more authority (these are listed with their value, so you can set them again), memory, conversations, history, run counts, missions, tasks (the hub's own included), company runs, remembered approvals and feedback (these by their number), board cards, a board's own folder and jobs that run a script or read a folder. The file has no field for a permission. A setting this version does not know to be portable also stays. So does the choice of which model or committee answers, because it decides where messages go.
+
+Beyond that the report does not work from a list of known stores. It walks the profile's folder and names every file and folder that did not go into the file: your own personalities and skins, hooks, workflows, notes, and also a store that this version does not know. A folder is named with its number of files. An empty folder or database is not mentioned. In the databases that the export reads, and in those that hold missions, tasks, company runs, feedback and API keys, it also names each table it does not know, with its number of rows. The same goes for a field it does not know in a job, a project, a board, a created agent or one of the files with your choices.
+
+One part is named by kind instead of by name: conversations and memory, keys and sign-ins, logs, backups and history, caches. These are the files that a hub is known to write by itself while it runs. What you set in one of them is named as well: the notes and the pause of a job, the pin of a skill, what passive capture may read, a stop in force. A file that a hub wrote and that is not on that list appears by its own name, so copy a named file by hand only when you know it is yours. The names are in the file you give away too, so whoever gets it can read them. A name that holds an address or a key is not written out.
+
+Before the export hands the file out it builds a profile from it in a temporary folder, the way an import does. Whatever that build refuses or cannot apply, for example a skill without a description or a persona the guard blocks, stays with the reason. So a fresh export imports here without an error. A one-time job travels as its exact moment, not as its words, because "in 2 hours" said again would be another time. If that moment passes before the import, the job is listed under what is not applied and the rest is imported.
+
+**What import does:** it makes a new profile. A profile that exists and is not empty is never changed; the preview then lists what both have (settings, choices, committees, agents, personas, skills, jobs, projects and boards) and offers a free name. The new profile is built in a hidden folder and gets its name only when all of it is valid. One invalid setting, choice, committee, persona or job refuses the whole import and leaves nothing. The file and each skill in it also pass the `skill.install` kernel gate. An engaged emergency stop (`nerva estop`) refuses the import, and so does an engaged kill switch of the profile you import from. In the new profile:
+
+- created agents are retired until you bring them back (`nerva -p notes agents restore ID`, or the Agents page);
+- skills are in quarantine until you review them;
+- jobs are paused until you resume them;
+- a skill with the name of one that Nerva ships, and any setting that would widen authority, are not applied and are listed;
+- `profile_import.json` records the digest, the time and what was left out.
+
+The file is not encrypted or signed. Personas, job prompts, project descriptions and skill files are in it as you wrote them, so read the preview before you share or import one.
+
+## Select a profile
 
 `-p NAME` selects a profile for that command, before its stores are imported. `JARVIS_PROFILE=NAME` (or its `NERVA_PROFILE` alias) selects it for a process launched with that environment. `profile status` identifies the selection and whether its root exists; `profile list` marks the selection for the current command. It also shows which profiles a hub or headless runtime has open, their descriptions, and any removal or import that did not finish. There is no stored active-profile marker, implicit fallback, or change to the default.
 
@@ -68,6 +116,7 @@ These commands run in the terminal, on a profile that is not the one selected fo
 | `nerva profile rename OLD NEW` | Moves the profile's folder to the new name. |
 | `nerva profile export NAME [--to FOLDER]` | Writes one encrypted archive of the whole profile and checks that it unpacks. |
 | `nerva profile import ARCHIVE NAME` | Makes a new profile from an encrypted archive. An existing name is refused. |
+| `nerva profile export NAME --share [--to FOLDER]`, `nerva profile import FILE [NAME] [--digest SHA256]` | The other kind of file, without keys, memory or history: see [Move a profile as a file](#move-a-profile-as-a-file). |
 | `nerva profile delete NAME [--dry-run]` | Deletes the profile. The terminal asks for its name. A script passes `--confirm NAME`. |
 
 **A profile in use is refused.** Rename and delete need the profile's hub lock and no headless runtime. A hub counts as running only while it holds that lock, so a process number that a stopped hub left in `hub.lock` does not matter. The headless runtime leaves only its number in `runtime.pid`. After a crash the refusal names that file, and you can delete it if the process is another program. On Linux they also refuse while another program of your account has one of its files open. On Windows the system refuses to move a folder with an open file, and the profile stays as it was. On macOS stop other `nerva` commands on that profile yourself. The name is closed before the folder moves, so a hub that starts at that moment stops with a message.

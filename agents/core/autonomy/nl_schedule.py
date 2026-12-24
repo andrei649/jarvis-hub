@@ -27,6 +27,8 @@ from typing import Optional
 
 #: How far ahead a one-shot may be armed.
 MAX_ONE_SHOT_AHEAD = timedelta(days=366)
+#: How the refusal of a one-shot whose time is over ends (a profile import tells it from a bad schedule).
+PASSED = "has already passed"
 
 _UNIT_SECONDS = {"d": 86400, "h": 3600, "m": 60}
 
@@ -100,7 +102,7 @@ def _duration(text: str) -> Optional[timedelta]:
 
 def _one_shot(at: datetime, now: datetime, zone: tzinfo) -> dict:
     if at <= now:
-        return {"ok": False, "error": f"{at.astimezone(zone):%Y-%m-%d %H:%M} has already passed"}
+        return {"ok": False, "error": f"{at.astimezone(zone):%Y-%m-%d %H:%M} {PASSED}"}
     if at - now > MAX_ONE_SHOT_AHEAD:
         return {"ok": False, "error": "a one-shot must be within a year"}
     local = at.astimezone(zone)

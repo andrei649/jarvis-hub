@@ -5,7 +5,7 @@ import { defineStrings, pick, type Lang } from './strings';
 type Profile = { name: string; origin: string | null };
 type Profiles = { active: string; profiles: Profile[]; truncated: boolean };
 
-const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ORIGIN = /^http:\/\/nerva-[0-9a-f]{32}\.localhost:([1-9][0-9]{0,4})$/;
 const DESTINATIONS = [
   { path: '/v2/chat', en: 'Chat', ro: 'Chat' },
@@ -46,9 +46,9 @@ export function profileOrigin(origin: unknown): origin is string {
 function validProfiles(value: unknown): value is Profiles {
   if (!value || typeof value !== 'object') return false;
   const body = value as Partial<Profiles>;
-  return typeof body.active === 'string' && NAME.test(body.active) && typeof body.truncated === 'boolean'
+  return typeof body.active === 'string' && PROFILE_NAME.test(body.active) && typeof body.truncated === 'boolean'
     && Array.isArray(body.profiles) && body.profiles.every((p) => p && typeof p.name === 'string'
-      && NAME.test(p.name) && (p.origin === null || profileOrigin(p.origin)));
+      && PROFILE_NAME.test(p.name) && (p.origin === null || profileOrigin(p.origin)));
 }
 
 export function ProfilePicker({ lang, demo }: { lang: Lang; demo: boolean }) {

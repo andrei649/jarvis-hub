@@ -18,7 +18,7 @@ import time
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 
 from agents.core import own_messages
 from agents.core.host_policy import direct_loopback
@@ -32,15 +32,55 @@ def _web():
     return sys.modules.get("agents.web")
 
 
+#: The profile a write is meant for, as the page or the command that sends it showed it.
+PROFILE_HEADER = "x-nerva-profile"
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 async def user_guard(request: Request):
     admitted = await _web()._user_guard(request)
+    same_profile(request)
     # H064: read only when the route runs a turn that names no speaker of its own.
     own_messages.request_by_owner.set(lambda: _web()._web_principal(request).admin)
     return admitted
 
 
 async def admin_guard(request: Request):
-    return await _web()._admin_guard(request)
+    await _web()._admin_guard(request)
+    same_profile(request)
+
+
+def same_profile(request: Request) -> None:
+    """H203: refuse a write that names another profile than the one this hub runs, e.g. when a
+    different profile took over the port of an open page. In the guards, so that it holds for
+    every guarded route, and after them, so that only an authorized caller learns the name."""
+    named = request.headers.get(PROFILE_HEADER)
+    if named is not None and request.method not in _READS:
+        _refuse_other_profile(request, named)
+
+
+def _running_profile(request: Request) -> str | None:
+    return getattr(request.app.state, "runtime_profile", (None, None))[0]
+
+
+def profile_was_shown(request: Request) -> bool:
+    """Whether the page or command behind this request named the profile this hub runs."""
+    named = request.headers.get(PROFILE_HEADER)
+    return named is not None and named == _running_profile(request)
+
+
+def _refuse_other_profile(request: Request, named: str) -> None:
+    running = _running_profile(request)
+    if named != running:
+        raise HTTPException(status_code=409, detail=f"this hub runs profile {running or 'unknown'}, not the one that "
+                                                    "was shown. Reload the page, or run the command again. "
+                                                    "Nothing was changed")
+
+
+def edited_profile(request: Request, profile: Annotated[str | None, Query(max_length=64)] = None) -> None:
+    """The same check for a client that names the profile as ``?profile=`` on a settings route."""
+    if profile is not None:
+        _refuse_other_profile(request, profile)
 
 
 def audit_client(request) -> str:

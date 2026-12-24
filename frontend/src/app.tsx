@@ -62,6 +62,7 @@ import { Frame } from './frame/Frame';
 import { AreaPage, SlotNote } from './frame/AreaPage';
 import { ModePage } from './frame/ModePage';
 import { PanelPage } from './frame/PanelPage';
+import { SettingsScope } from './frame/SettingsScope';
 import { Notices } from './frame/Notices';
 import { useFrameAttention } from './frame/attention';
 import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type FirstRunNotice, type FrameNavigation, type HubLoaderData } from './frame/types';
@@ -1891,7 +1892,7 @@ function App({ floating = false }: {
       {sessionDialog}
       <ChatPage variant="floating" talk={talkInput()} turns={turns} hub={hub} lang={frameLang} demo={demo} navigate={navigateHud}
         awaitingAnswer={!!question}
-        notices={<>{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} /></>} />
+        notices={<><SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} /></>} />
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
     </div></RouteBoundary></AppearanceProvider>;
 
@@ -1975,7 +1976,8 @@ function App({ floating = false }: {
       <div className="tex-scanbar"></div>
       {page.kind === 'glance' ? (
         <RouteBoundary routeKey={`${route.path}:${demo}`}>
-          <Glance hub={hub} lang={frameLang} demo={demo} clock={minuteClock} turns={turns} onExit={closeHudOverlay} navigate={navigateHud} />
+          <Glance hub={hub} lang={frameLang} demo={demo} clock={minuteClock} turns={turns} onExit={closeHudOverlay} navigate={navigateHud}
+            scope={<SettingsScope lang={frameLang} demo={demo} route={route} />} />
         </RouteBoundary>
       ) : (
         <Frame route={route} page={page} hub={hub} adminSettled={liveModes.adminSettled} lang={frameLang} setLang={setLang} scheme={scheme} schemePreference={schemePreference}
@@ -1995,7 +1997,8 @@ function App({ floating = false }: {
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
       {dossier && <RouteBoundary overlay><Dossier id={dossier} onClose={() => setDossier(null)} onOpen={setDossier} agents={agents}
         onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} /></RouteBoundary>}
-      {firstRun && (!offerSetup || setupRequested) && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)} /></RouteBoundary>}
+      {firstRun && (!offerSetup || setupRequested) && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)}
+        scope={<SettingsScope lang={frameLang} demo={demo} route={route} />} /></RouteBoundary>}
       <PointerOverlay enabled={!demo} />
       <PetCompanionOverlay enabled={!demo} agentState={petAgentState} />
       <CommandSheet open={palette} filter={sheetFilter} onClose={() => setPalette(false)} lang={frameLang} navigate={navigateHud}

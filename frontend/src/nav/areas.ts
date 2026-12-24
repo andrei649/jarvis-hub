@@ -378,6 +378,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('gateways', 'Gateways', 'Gateway-uri'),
         panel('restart-update', 'Restart and update', 'Repornire și actualizare'),
         panel('backup', 'Backup', 'Copie de rezervă'),
+        panel('profile-files', 'Export or import a profile', 'Exportă sau importă un profil', MORE),
         panel('files', 'Files', 'Fișiere'),
         panel('inspector', 'Inspector', 'Inspector', MORE),
         panel('support-voice', 'Voice support', 'Asistență vocală', MORE),

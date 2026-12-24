@@ -350,7 +350,8 @@ def test_only_the_terminal_command_can_move_or_delete_a_profile():
             for word, found in callers.items():
                 if word in text:
                     found.add(path.relative_to(REPO).as_posix())
-    assert callers["profile_lifecycle"] == {"agents/cli/profiles.py"}
+    # ``profile export --share`` and its import are the same terminal command, in a file of their own
+    assert callers["profile_lifecycle"] == {"agents/cli/profiles.py", "agents/cli/profile_bundles.py"}
     assert callers["unpack_new_root"] == {"agents/core/backup.py", "agents/core/profile_lifecycle.py"}
 
 

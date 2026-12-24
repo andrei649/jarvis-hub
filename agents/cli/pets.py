@@ -98,6 +98,10 @@ def register_parser(verbs):
     return pets
 
 
+#: What :func:`_offline_fallback` writes to the profile's own settings and pets.
+_OFFLINE_EDITS = frozenset({"select", "scale", "disable", "off", "enable", "on", "remove", "import", "install"})
+
+
 def _offline_fallback(op: str, ns: argparse.Namespace) -> dict | None:
     store = PetStore()
     if op in ("gallery", "list"):
@@ -230,6 +234,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         ctx.dump(ctx.client().request(method, path, body))
         return 0
     except HubUnavailable:
+        if op in _OFFLINE_EDITS:
+            ctx.say_profile()
         try:
             fallback = _offline_fallback(op, ns)
         except PetError as exc:

@@ -1,5 +1,5 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
-import { apiGet, apiPost, apiPatch, apiDelete, getAdminToken, getToken } from '../../api/client';
+import { apiGet, apiPost, apiPatch, apiDelete, editedProfileHeader, getAdminToken, getToken, profileReading } from '../../api/client';
 import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
 import type {
@@ -146,7 +146,8 @@ async function checkedFetch(path: string, init: RequestInit): Promise<Response> 
 export async function uploadAttachment(slug: string, id: string, file: File) {
   const body = new FormData();
   body.append('file', file, file.name);
-  const response = await checkedFetch(scopedPath(`/tasks/${encodeURIComponent(id)}/attachments`, slug), { method: 'POST', headers: adminHeaders(), body });
+  await profileReading('POST');
+  const response = await checkedFetch(scopedPath(`/tasks/${encodeURIComponent(id)}/attachments`, slug), { method: 'POST', headers: { ...adminHeaders(), ...editedProfileHeader() }, body });
   return response.json() as Promise<{attachment: {id: number}}>;
 }
 export async function downloadAttachment(slug: string, id: number): Promise<Blob> {

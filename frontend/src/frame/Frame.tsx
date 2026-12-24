@@ -2,6 +2,7 @@
 
      SkipLink ("Skip to the conversation" on Home, "Skip to the page" elsewhere)
      Masthead            header[data-frame="masthead"]
+     SettingsScope       .n-scope, the profile every edit below it changes (H203)
      RunningHead         div[data-frame="runhead"]
      Notices             div[data-frame="notices"]
      main[data-frame="page"] → RouteBoundary → the page (Home, an AreaPage, …)
@@ -22,6 +23,7 @@ import { Masthead } from './Masthead';
 import { Notices } from './Notices';
 import { RunningFoot } from './RunningFoot';
 import { RunningHead } from './RunningHead';
+import { SettingsScope } from './SettingsScope';
 import { pick } from './strings';
 import type { FrameProps } from './types';
 import './frame.css';
@@ -62,6 +64,7 @@ export function Frame(props: FrameProps) {
       <Masthead page={page} lang={lang} setLang={setLang} scheme={scheme} schemePreference={schemePreference} setScheme={setScheme}
         theme={theme} attention={attention} findChord={findChord} onFind={() => onFind()} onGlance={onGlance}
         navigate={(path) => navigation.navigate(path)} demo={demo} onStopResult={setStopRefusal} />
+      <SettingsScope lang={lang} demo={demo} route={route} />
       <RunningHead hub={hub} lang={lang} demo={demo} voiceStatus={voiceStatus ?? null} navigate={navigation.navigate} />
       <Notices lang={lang} hub={hub} page={page} demo={demo} onExitDemo={onExitDemo} power={power} pressure={pressure}
         onDismissPressure={onDismissPressure} routeNotice={routeNotice} routeNoticePage={routeNoticePage} onDismissRouteNotice={onDismissRouteNotice}

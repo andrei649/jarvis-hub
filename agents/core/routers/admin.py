@@ -49,7 +49,7 @@ from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
 from agents.core.log_safe import log_safe
 from agents.core.paths import data_path
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, edited_profile
 from agents.core.web_helpers import mask_secret, nocache_json, read_bounded_body, safe_reflect
 
 logger = logging.getLogger("jarvis.web")
@@ -303,7 +303,7 @@ async def admin_task_models(request: Request):
     return nocache_json(view)
 
 
-@router.put("/api/admin/task-models", dependencies=[Depends(admin_guard)], openapi_extra={
+@router.put("/api/admin/task-models", dependencies=[Depends(admin_guard), Depends(edited_profile)], openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": TaskModelEdit.model_json_schema()}}},
 })
 async def admin_edit_task_model(request: Request):
@@ -708,7 +708,7 @@ async def admin_local_fallbacks(request: Request, include_models: bool = False):
     return nocache_json(view)
 
 
-@router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)], openapi_extra={
+@router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard), Depends(edited_profile)], openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": FallbackEdit.model_json_schema()}}},
 })
 async def admin_edit_local_fallbacks(request: Request):
@@ -891,7 +891,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     return findings
 
 
-@router.put("/api/admin/settings/{category}", dependencies=[Depends(admin_guard)])
+@router.put("/api/admin/settings/{category}", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_put_category(category: str, body: AdminPutBody):
     # H253 — the views show a set credential setting as the mask; a save that sends the
     # mask back leaves that credential as stored (named in ``unchanged``), never writes it.
@@ -1042,7 +1042,7 @@ def _refuse_cross_site_write(request: Request) -> JSONResponse | None:
     return None
 
 
-@router.post("/api/admin/settings/import", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/import", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_import_settings(request: Request):
     """H157 — import a settings document (an export, or any ``{"settings": {category:
     {key: value}}}``). Every key must be declared and passes the same validation a single
@@ -1131,7 +1131,7 @@ async def _dry_run_asked(request: Request) -> bool | JSONResponse:
     return isinstance(doc, dict) and doc.get("dry_run") is True
 
 
-@router.post("/api/admin/settings/{category}/reset", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/{category}/reset", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_reset_category(category: str, request: Request):
     """H157 — put one category back to its declared values (the global reseed was the only
     reset). Its secrets are kept (``kept``); a setting the selected product posture forces
@@ -1177,7 +1177,7 @@ async def admin_reset_category(category: str, request: Request):
                          "managed": settings_db.managed_setting_names(category)})
 
 
-@router.post("/api/admin/settings/reseed", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/reseed", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_reseed(request: Request):
     """Every category back to its declared values. H259 — this used to delete the whole
     store (secrets included) with no preview and no way back; it is now the per-category
@@ -1215,7 +1215,7 @@ async def admin_reseed(request: Request):
                          "managed": settings_db.managed_setting_names()})
 
 
-@router.post("/api/admin/settings/undo", dependencies=[Depends(admin_guard)])
+@router.post("/api/admin/settings/undo", dependencies=[Depends(admin_guard), Depends(edited_profile)])
 async def admin_undo_reset(request: Request):
     """H259 — put back what the latest reset replaced. A setting changed since that reset
     is left as it is, and so is a value its declaration no longer accepts; both are named
