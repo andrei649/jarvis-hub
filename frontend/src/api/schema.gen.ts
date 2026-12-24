@@ -3407,6 +3407,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/coach/card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Coach Card
+         * @description Turn one supplied fact into a card: the fact with its answer blanked is the question.
+         */
+        post: operations["coach_card_api_coach_card_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/coach/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Coach Answer
+         * @description Grade a typed answer against the card's own (0-5) and return the rescheduled card.
+         */
+        post: operations["coach_answer_api_coach_answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/coach/review": {
         parameters: {
             query?: never;
@@ -21191,6 +21231,20 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** AnswerBody */
+        AnswerBody: {
+            /** Card */
+            card?: {
+                [key: string]: unknown;
+            };
+            /** Answer */
+            answer: string;
+            /**
+             * Now Day
+             * @default 0
+             */
+            now_day: number;
+        };
         /** AppBody */
         AppBody: {
             /** Client Id */
@@ -22736,6 +22790,16 @@ export interface components {
             provenance?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** FactBody */
+        FactBody: {
+            /** Fact */
+            fact: string;
+            /**
+             * Answer
+             * @default
+             */
+            answer: string;
         };
         /** FactDecisionBody */
         FactDecisionBody: {
@@ -32426,6 +32490,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PlaybookBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    coach_card_api_coach_card_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    coach_answer_api_coach_answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerBody"];
             };
         };
         responses: {

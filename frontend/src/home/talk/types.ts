@@ -186,8 +186,9 @@ export interface TalkInput extends ConversationProps, InputBarProps {
    *  after that turn's bubble was removed (a board or chat source the hub did not use). */
   readonly outcomeTurnId?: number | null;
   /** The newest turn, when it ended without an answer: the transcript offers what to do about it.
-   *  `resend` is false for a question that had more than its text (a file, an image, a source). */
-  readonly unanswered?: { turn: number; resend: boolean } | null;
+   *  `resend` is false for a question that had more than its text (a file, an image, a source).
+   *  `acted`: a tool ran or a step waits for approval, so it has to be checked first (no `resend`). */
+  readonly unanswered?: { turn: number; acted: boolean; resend: boolean } | null;
   /** Sends that question once more, to the same agent in the same conversation. */
   readonly onAskAgain?: () => void;
   /** Optional: the change of recipient the owner asked for while a reply was being written, waiting

@@ -412,9 +412,9 @@ holds only the names. **Unlock** lists them as lost, so attach them again. The
 live queue, permissions and reply settings are omitted too. Start saving again
 if needed.
 
-Each activation writes a separate encrypted copy. Clearing all text while
-saving removes its copy. Stopping keeps the last saved copy. Use **Delete
-copy** and confirm to remove one, including after deleting a conversation
+Each activation writes a separate encrypted copy. Clearing all text
+and attachments while saving removes its copy. Stopping keeps the last saved
+copy. Use **Delete copy** and confirm to remove one, including after deleting a conversation
 or signing out. Deleting the active copy stops its writer. Deletion in another
 tab can take a moment to appear. Clear browser site data to remove all
 copies along with other site settings.
@@ -439,8 +439,10 @@ and the chat offers what to do under it. **Ask again** sends the same question
 once more, to the same agent in the same conversation. **Open Model setup in a
 new tab** lets you choose another model and keeps your draft. Nothing is sent
 until you choose. A command, a spoken question and a question with a file,
-an image or a reviewed source have no **Ask again**: send them yourself. The offer is for the newest
-question and goes away when the page is reloaded.
+an image or a reviewed source have no **Ask again**: send them yourself. The
+same holds when a tool already ran for the question, or a step of it waits for
+your approval: the chat then asks you to check what was done first. The offer
+is for the newest question and goes away when the page is reloaded.
 
 A cloud model takes over only as [your settings](model-fallbacks.md) allow it.
 Having a cloud key on the hub is not enough.

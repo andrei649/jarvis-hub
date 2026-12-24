@@ -287,7 +287,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
               {own && unanswered && unanswered.turn === m._turnId && <div className="n-turn__unanswered" role="group" aria-label={s.unansweredTitle}>
-                <p>{s.unansweredTitle} {unanswered.resend ? s.unansweredHelp : s.unansweredHelpResend}</p>
+                <p>{s.unansweredTitle} {unanswered.acted ? s.unansweredHelpActed : unanswered.resend ? s.unansweredHelp : s.unansweredHelpResend}</p>
                 <div>
                   {unanswered.resend && onAskAgain && <button type="button" className="n-btn" onClick={onAskAgain}>{s.askAgain}</button>}
                   <a className="n-btn" href={appUrl('/v2/console/model-setup')} target="_blank" rel="noreferrer">{s.openModelSetup}</a>

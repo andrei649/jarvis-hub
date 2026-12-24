@@ -158,7 +158,8 @@ it('keeps ordinary commands available when there is nothing to hold', async () =
 });
 
 const unanswered = (session = 'sess_real') => ({ type: 'end', text: "⚠️ I can't reach the local model right now.", agent: 'jarvis',
-  session_id: session, session_instance: 'first', outcome: { completion: { kind: 'failed', explanation: 'x', severity: 'info', unanswered_tool_results: 0 } } });
+  session_id: session, session_instance: 'first', outcome: { completion: { kind: 'failed', explanation: 'x', severity: 'info', unanswered_tool_results: 0 },
+    tools: { proposed: 0, queued: 0, executed: 0, failures: 0, basis: 'observed' } } });
 
 it('offers to ask an unanswered question again and sends it once, past the messages that wait', async () => {
   render(<App />);
@@ -192,3 +193,17 @@ it('does not ask again for a command, which may have acted already', async () =>
   expect((await screen.findByRole('group', { name: 'This question has no answer yet.' })).textContent).toContain('send the question again yourself');
   expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
 }, 20_000);
+
+// What the hub sends (a real one was read): a tool ran, then the model failed. It cannot count failures then.
+it.each([['ran a tool', { proposed: 1, queued: 0, executed: 1, failures: null, basis: 'unknown' }],
+  ['put a step up for approval', { proposed: 1, queued: 1, executed: 0, failures: 0, basis: 'observed' }],
+  ['cannot be told', { proposed: 1, queued: 0, executed: null, failures: null, basis: 'unknown' }]])(
+  'does not ask again for a question that %s before the model failed, and says to check first', async (_, tools) => {
+    render(<App />);
+    await send('Add milk to the list');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const end = unanswered();
+    act(() => streams[0].event({ ...end, outcome: { ...end.outcome, tools } }));
+    expect((await screen.findByRole('group', { name: 'This question has no answer yet.' })).textContent).toContain('Check what was done');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  }, 20_000);

@@ -300,7 +300,8 @@ function App({ floating = false }: {
   }, []);
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
   // The question of a turn that ended without an answer, as it was sent; null when it cannot be sent again from its text.
-  const [unanswered, setUnanswered] = useState<{ turn: number; question: HeldFollowup | null } | null>(null);
+  // `acted`: a tool ran, or a step waits for approval, so sending it again could do the same thing twice.
+  const [unanswered, setUnanswered] = useState<{ turn: number; acted: boolean; question: HeldFollowup | null } | null>(null);
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
@@ -1071,7 +1072,9 @@ function App({ floating = false }: {
           ? null : turnOutcome(evt.outcome));
         // The hub's own words for a call that failed: no model answered, and nothing follows by itself.
         if (id===latestTextTurn.current && ['failed','unavailable','timeout'].includes(evt.outcome?.completion?.kind) && /^(⚠|\[)/.test(finalText)) {
-          setUnanswered({ turn: id, question: ordinaryTextTurn && !text.trimStart().startsWith('/') ? { id: ++heldSerial.current, text,
+          const tools = evt.outcome.tools;
+          const acted = !!tools && (tools.executed !== 0 || tools.queued !== 0);   // executed is null when the hub cannot tell
+          setUnanswered({ turn: id, acted, question: !acted && ordinaryTextTurn && !text.trimStart().startsWith('/') ? { id: ++heldSerial.current, text,
             agent: turnAgent, session: evt.session_id ?? null, instance: evt.session_instance ?? null, samePrincipal, originTurn: id } : null });
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
@@ -1899,7 +1902,7 @@ function App({ floating = false }: {
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
     onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
-    outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
+    outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, acted: unanswered.acted, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
     boardResultForChat, onBoardResultReviewed: () => setBoardResultForChat(null), inspectBlend,
     turnActive: !!thinking, canContinue: canContinueHistory, onSteer: demo ? undefined : steerTurn, onSelectAgent: selectChatAgent,
