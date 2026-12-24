@@ -232,10 +232,33 @@ def test_a_start_that_still_waits_is_not_asked_for_twice(hub, project):
     with ThreadPoolExecutor(2) as both:
         said = list(both.map(lambda chat: hub.say(f"/verify start {project.folder}", chat), ("h302", "h023-b")))
     (card,) = {card_in(text) for text in said}
-    assert card_in(hub.say(f"/verify start {project.folder}")) == card
+    again = hub.say(f"/verify start {project.folder}")
+    assert card_in(again) == card and "reject" not in again            # nothing changed since
     assert f"(task {card})" in hub.say(f"/verify status {project.folder}")
     hub.client.post(f"/autonomy/tasks/{card}/decision", headers=OWNER, json={"action": "reject"})
     assert card_in(hub.say(f"/verify start {project.folder}")) != card            # and after a no it can be asked again
+
+
+def test_a_port_written_while_the_start_waits_is_said_not_to_be_in_it(hub, project):
+    port, project.port = project.port, None
+    project.recipe(f"{sys.executable} server.py {port}")
+    said = hub.say(f"/verify start {project.folder}")
+    card = card_in(said)
+    assert "write `port`" in said and "reject" not in hub.say(f"/verify start {project.folder}")
+    project.port = port
+    project.recipe(f"{sys.executable} server.py {port}")
+    again = hub.say(f"/verify start {project.folder}")
+    assert card_in(again) == card and f"names port {port}" in again and f"reject task {card}" in again, again
+    hub.client.post(f"/autonomy/tasks/{card}/decision", headers=OWNER, json={"action": "reject"})
+    assert ready(hub, start(hub, project))["ready_port"] == port
+    assert "you stopped it" in hub.say(f"/verify stop {project.folder}")
+
+
+@pytest.mark.parametrize("package", ['{"scripts": {"dev": ["vite"]}}', "[" * 200_000])
+def test_project_files_that_cannot_be_read_do_not_break_an_agents_start(hub, project, package):
+    (project.folder / ".hermes" / "environment.json").unlink()
+    (project.folder / "package.json").write_text(package, encoding="utf-8")
+    assert accepted(hub, ask(hub, project, f"{sys.executable} server.py {project.port}"))["status"] == "running"
 
 
 def test_a_second_program_for_the_same_port_does_not_start_before_the_first_one_listens(hub, project):

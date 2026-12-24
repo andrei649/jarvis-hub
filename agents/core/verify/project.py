@@ -313,7 +313,7 @@ def app_root(command: str, cwd: object, scope=None) -> str:
             return ""                       # a start command is relative to the project's own folder
         recipe, _source = load_recipe(found[0])
         same = recipe is not None and recipe.start and shlex.split(recipe.start) == shlex.split(command)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - the project's files may say anything, and a program that starts there is not refused for it
         return ""
     return str(found[0]) if same else ""
 

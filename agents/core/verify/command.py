@@ -142,20 +142,20 @@ async def _running(ctx: Any, root: Path | None, place: Path | None) -> list[dict
     return [row for row in await _background(ctx) if row["project"] and its(Path(row["project"]))]
 
 
-async def _waiting(ctx: Any, root: Path) -> tuple[int, str, str] | None:
-    """The start of this project's app that was asked for and did not run yet: its task, its command, and how it is."""
+async def _waiting(ctx: Any, root: Path) -> tuple[int, dict, str] | None:
+    """The start of this project's app that was asked for and did not run yet: its task, what it asks for, and how it is."""
     from agents.core.autonomy.queue import TERMINAL, TaskStatus
 
     held, queue = getattr(ctx.orch, "processes", None), getattr(ctx.orch, "autonomy_queue", None)
     if held is None or queue is None:
         return None
 
-    def look() -> tuple[int, str, str] | None:
+    def look() -> tuple[int, dict, str] | None:
         for row in held.asked():
             task = queue.get(row["task_id"]) if row["project"] == str(root) else None
             if task is not None and task.kind == "toolrpc.terminal_run" and TaskStatus(task.status) not in TERMINAL:
                 how = "is approved and about to start" if task.status in ("approved", "running") else "waits for your approval"
-                return task.id, str((task.payload.get("args") or {}).get("command") or ""), f"{how} (task {task.id})"
+                return task.id, dict(task.payload.get("args") or {}), f"{how} (task {task.id})"
         return None
 
     return await asyncio.to_thread(look)
@@ -171,6 +171,20 @@ def _runs(rows: list[dict]) -> str:
     return "\n".join([*_lines(rows), "/verify stop ends it; /processes show <id> reads its output."])
 
 
+def _changed(args: dict, recipe) -> str:
+    """What the recipe says now that the start which waits, with *args*, does not do. ``""``: nothing."""
+    if recipe is None or not recipe.start:
+        return "The start command of the project is not known now"
+    if recipe.start != args.get("command"):
+        return f"The start command of the project is {_shown(recipe.start)!r} now"
+    asked = args.get("ready_port"), args.get("ready_path") or "/"
+    if asked[0] == recipe.port and (not recipe.port or asked[1] == (recipe.readiness_path or "/")):
+        return ""
+    before = f"on port {asked[0]} at {_shown(asked[1])}" if asked[0] else "on no port"
+    now = f"names port {recipe.port} and {_shown(recipe.readiness_path or '/')}" if recipe.port else "names no port"
+    return f"That start is asked {before} whether it is ready, and the recipe {now}"
+
+
 async def _start(ctx: Any, root: Path, recipe, session: str | None, place: Path | None) -> str:
     from .runner import boot
 
@@ -181,12 +195,10 @@ async def _start(ctx: Any, root: Path, recipe, session: str | None, place: Path 
         if running := await _running(ctx, root, place):
             return _runs(running)
         if waits := await _waiting(ctx, root):
-            task, command, how = waits
-            said = f"/verify start in {root}: waiting. {_shown(command)!r} {how}; it was asked for before."
-            if how.startswith("waits") and (recipe is None or recipe.start != command):
-                now = f"is {_shown(recipe.start)!r} now" if recipe is not None and recipe.start else "is not known now"
-                said += f"\nThe start command of the project {now}: to ask for that, reject task {task} and use /verify start again."
-            return said
+            task, args, how = waits
+            said = f"/verify start in {root}: waiting. {_shown(args.get('command'))!r} {how}; it was asked for before."
+            changed = _changed(args, recipe) if how.startswith("waits") else ""
+            return said + (f"\n{changed}: to ask for that, reject task {task} and use /verify start again." if changed else "")
         answer = await boot(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session)
     said = f"/verify start in {root}: {answer['status']}. {answer['reason'][:1].upper()}{answer['reason'][1:]}."
     if answer["status"] == "waiting":
@@ -274,7 +286,7 @@ async def verify_command(ctx: Any) -> str:
         text = await asyncio.to_thread(_status_text, root, facts, recipe, source)
         waits = None if running else await _waiting(ctx, root)
         return "\n".join([text, *(f"Running: {line}" for line in _lines(running)),
-                          *([f"Waiting: {_shown(waits[1])!r} {waits[2]}"] if waits else [])])
+                          *([f"Waiting: {_shown(waits[1].get('command'))!r} {waits[2]}"] if waits else [])])
     if action == "start":
         recipe, _source = await asyncio.to_thread(load_recipe, root)
         return await _start(ctx, root, recipe, session, place)

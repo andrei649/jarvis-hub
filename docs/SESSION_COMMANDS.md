@@ -426,7 +426,8 @@ was started for, so both still find it after you changed its start command, remo
 added a script that detection prefers. An agent's start of the recipe's command in the project's folder, and
 `/processes restart` of the app, count as the project's app too. Another background program in the folder is named
 by `/verify stop` and left alone. While a start still waits for your answer, `/verify start` shows that
-request again instead of filing another. A start command that needs a shell (`&&`, pipes) is refused: put it
+request again instead of filing another, and says when the recipe names another command, port or readiness path
+by now. A start command that needs a shell (`&&`, pipes) is refused: put it
 in a script.
 
 **Evidence.** Every finished test, lint or build command of a project — yours or the model's —
