@@ -1,8 +1,8 @@
-"""The documented coding workflows, followed in a real chat: simplify, debug, test first.
+"""The documented coding workflows, followed in a real chat: simplify, debug, test first, plan.
 
 One booted hub serves the file. A scripted model on loopback asks for the edits and commands,
 the owner accepts each card over HTTP, and the project's own pytest really runs, so what the
-evidence ledger and the review diff say is what happened and not a fixture.
+evidence ledger, the review diff and the saved plan say is what happened and not a fixture.
 """
 from __future__ import annotations
 
@@ -214,3 +214,50 @@ def test_a_new_test_is_recorded_failing_before_the_change_and_passing_after_it(h
     assert evidence.verify_chain(hub.orch.intent_log)["ok"] is True
     status = _say(hub, chat, f"/verify status {root}")
     assert "Evidence: passed" in status, status
+
+
+# ── plan ────────────────────────────────────────────────────────────────────
+
+PLAN = """# Export the reading list
+
+## Goal
+Let the owner save the reading list as a file.
+
+## Assumptions
+- The list stays under 10,000 rows.
+
+## Open questions
+- CSV or JSON as the default format?
+"""
+
+
+@pytest.mark.parametrize("route", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("task", ["add an export of the reading list", "deploy the server and design its logo"],
+                         ids=["one-topic", "several-topics"])
+def test_a_plan_is_asked_for_its_assumptions_and_open_questions_and_saved_with_them(hub, task, route):  # noqa: F811
+    chat = hub.new_chat(f"plan-{len(task)}-{len(route)}")
+    before = len(hub.model.requests)
+    try:
+        # The model may end with a note to the hub; that is no part of the plan.
+        said = _say(hub, chat, f"/plan {task}", {"content": PLAN + "[learn: export a list | read,write | export]"},
+                    route=route)
+        prompts = [request["messages"][-1]["content"] for request in hub.model.requests[before:]]
+        asked = " ".join(prompts[0].split())
+        assert f"Task to plan: {task}" in asked
+        assert "Current context / assumptions." in asked and "Risks, tradeoffs, and open questions." in asked
+        assert "genuinely underspecified, ask a brief clarifying question instead of guessing" in asked
+        assert len(prompts) == 1                                          # nobody rewrote the plan
+        assert route == "/chat/stream" or said.startswith(PLAN.strip())
+        [saved] = hub.client.portal.call(_plans, chat)
+        text = Path(saved).read_text(encoding="utf-8")
+        assert "## Assumptions\n- The list stays under 10,000 rows." in text
+        assert "## Open questions\n- CSV or JSON as the default format?" in text
+        assert text.strip() == PLAN.strip()
+    finally:
+        _say(hub, chat, "/plan off")
+
+
+async def _plans(chat: str) -> list[str]:
+    from agents.core.kernel.plan_mode import default_store
+
+    return default_store().state(chat)["plans"]

@@ -38,6 +38,9 @@ _OFF_WORDS = frozenset({"off", "exit", "done", "leave", "stop"})
 _STATUS_WORDS = frozenset({"status", "list"})
 _MAX_PLAN_BYTES = 256_000
 
+#: What an agent may end a reply with for the hub alone; it is no part of the plan.
+_END_NOTES = re.compile(r"(?:\s*\[(?:learn|handoff):[^\]]+\])+\s*\Z")
+
 #: The note Nerva adds after Hermes's prompt: plan mode is enforced here, and the hub
 #: saves the reply. Hermes's own text says "If the runtime provides a specific target
 #: path, use that exact path instead" — this is that runtime.
@@ -58,6 +61,10 @@ class TurnRewrite:
     reply: str
     #: For ``/plan``: where the hub saves the reply when the turn answers.
     path: str = ""
+    #: What the owner typed after the command. The turn is routed by these words, not by the
+    #: prompt's own ("commit", "tests"), and one agent answers it: an answer merged from
+    #: several is a shortened rewrite, and a saved plan would lose its open questions there.
+    task: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,7 +147,7 @@ async def plan_command(ctx: Any):
     except (OSError, ValueError):
         logger.warning("/plan: plan mode could not be saved", exc_info=True)
         return "Plan mode could not be turned on (its state could not be saved); nothing was planned."
-    return TurnRewrite(prompt=build_prompt(task, path), path=str(path),
+    return TurnRewrite(prompt=build_prompt(task, path), path=str(path), task=task,
                        reply=f"Plan mode on; planning{': ' + task if task else ''} → {path}")
 
 
@@ -166,7 +173,7 @@ async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False)
     store = default_store()
     if not store.is_active(marked.session_id):
         return None
-    text = str(reply or "").strip()
+    text = _END_NOTES.sub("", str(reply or "")).strip()
     if not text:
         return None
     root = plans_dir().resolve()

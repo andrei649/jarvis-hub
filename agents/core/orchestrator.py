@@ -3162,6 +3162,11 @@ class Orchestrator:
             begin_plan_turn(str(self.session_id or ""), getattr(rewrite, "path", ""))
         return prompt
 
+    def _one_writer(self, intent) -> str:
+        """The one agent that answers a continued command: the best match for its task."""
+        agents = self._route_candidates(intent) if intent.target_agents else []
+        return next((agent for agent in agents if agent in self.agents), "jarvis")
+
     def _command_name_taken(self, word: str) -> bool:
         """Canonical commands, aliases and owner shortcuts precede skill namespaces."""
         word = word.lower()
@@ -4458,6 +4463,7 @@ class Orchestrator:
         turn_tools.begin()          # H441: the reply records the tools this turn calls
         await _begin_project_context(self)   # H594: the project's convention files
 
+        task: str | None = None
         outcome, bundle_loaded = await self._begin_bundle_load(text, agent_override)
         if outcome is None and not bundle_loaded:
             outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
@@ -4465,6 +4471,7 @@ class Orchestrator:
             outcome = await self._dispatch_command(text, agent_override)
         if outcome is not None and getattr(outcome, "status", None) == "continue":
             # H668: a command that hands the model a prompt as an ordinary turn (/plan).
+            task = getattr(outcome.continuation, "task", None)
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
         if outcome is not None:
             await Orchestrator._store_command_reply(self, outcome.reply, "commands",
@@ -4517,7 +4524,7 @@ class Orchestrator:
 
         t_c0 = time.perf_counter()
         classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
-        intent = await classify(text, self.agents)
+        intent = await classify(text if task is None else task, self.agents)
         if agent_override not in self.agents:   # H260: the agents that are off here take nothing
             intent, off = agent_overrides.narrow(self, intent, channel)
             if off:
@@ -4528,6 +4535,8 @@ class Orchestrator:
         t_route = 5
 
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
+        if task is not None and not agent_override:
+            agent_override = self._one_writer(intent)
         await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)

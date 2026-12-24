@@ -91,8 +91,9 @@ that the model answers is an exchange.
    and reading files still work.
 2. It asks the model for a written plan, using Hermes's own plan prompt: goal, context,
    step-by-step tasks with exact file paths and commands, tests, risks. If the request is
-   unclear, the model asks you a question instead of guessing.
-3. When the model answers, Nerva saves the plan as a markdown file in
+   unclear, the model asks you a question instead of guessing. One agent writes the plan: the
+   one you chose for this chat, or the best match for the words of your request.
+3. When the model answers, Nerva saves that answer, with its assumptions and open questions, as a markdown file in
    `<data>/plans/YYYY-MM-DD_HHMMSS-<topic>.md` and tells you where.
 
 Plan mode stays on for this conversation, also after a restart, until you send `/plan off`
