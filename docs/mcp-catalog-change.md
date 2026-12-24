@@ -45,6 +45,22 @@ hash passes preview. The shared launch policy refuses its command on confirmed
 install. The test checks that no server is saved or started and no secrets
 are stored.
 
+`tests/test_h555_catalog_across_restart.py` starts one hub twice on the same data
+and applies the same checks to a malicious catalog entry and to a definition
+that changed while the hub was down. It runs in ordinary CI with a scripted
+stdio server.
+
+| Before the restart | After the restart |
+| --- | --- |
+| Catalog entry with a forbidden command refused at install | The same command added to the saved list, bare or behind `env`, refused at spawn for the same reason |
+| Clean tool offered and called | Now lists a malicious description: withheld with the finding that another tool got on first sight |
+| Malicious tool withheld, then released by the owner | Its schema changed: the release no longer applies and the call is refused |
+| Clean tool offered | Unchanged: still offered and called |
+
+The scan sees a definition, not intent. A changed definition with nothing
+malicious in it is offered again, and any approval given for the old one no
+longer runs.
+
 ```powershell
 python -m pytest tests/test_h554_mcp_outbound_gate.py tests/test_h555_mcp_guard.py -q -p no:cacheprovider
 ```
