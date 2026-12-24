@@ -17,7 +17,7 @@ import re
 import sys
 from typing import Any
 
-from .client import HubError, carries_secrets, hub_url
+from .client import HubError, HubUnavailable, carries_secrets, hub_url
 
 BASE = "/api/admin/channels"
 TOKEN = "TELEGRAM_BOT_TOKEN"  # nosec B105 - the name of the variable, not a value
@@ -296,6 +296,13 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
         return _refused(ctx, f"--steps takes a comma-separated part of: {', '.join(TRIAL_STEPS)}")
     try:
         report = ctx.client().post(f"{BASE}/{ns.channel}/trial", {"steps": steps} if steps else {}, timeout=TRIAL_SECONDS)
+    except HubUnavailable as exc:
+        if not exc.reached:
+            raise
+        what = "did not answer in time" if exc.timed_out else "went away before it answered"
+        ctx.err.write(f"not confirmed: the hub {what}. The check may still be running, and its messages may have "
+                      "arrived. Look in the chat before you run it again\n")
+        return EXIT_FAILED
     except HubError as exc:
         if exc.status != 409:
             raise

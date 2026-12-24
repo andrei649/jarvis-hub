@@ -11,11 +11,11 @@ the requests this hub made to the Bot API and what Telegram answered (``telegram
 ``media``
     A picture and a text file named by ``MEDIA:`` lines in a turn of the owner's private chat. It
     passes when each file left once and Telegram confirmed it, when the same turn that names them
-    again, or that is handled a second time, uploads nothing, and when a file outside the approved folders and a path with ``..`` upload
-    nothing.
+    again, or that is handled a second time, uploads nothing, and when a file outside the approved
+    folders and a path with ``..`` upload nothing.
 
-The report holds counts, digests, message numbers and the end of the chat's number: no text, path,
-whole chat number or bot token. ``mode`` is ``live`` only when every answer came over TLS from a
+The report holds the bot's name, counts, digests, message numbers and the end of the chat's number:
+no text, path, whole chat number or bot token. ``mode`` is ``live`` only when every answer came over TLS from a
 server this computer accepts as api.telegram.org; otherwise it is ``simulated``.
 
 The files are made here, of nothing private, and deleted at the end. Nothing is approved on the way:
@@ -74,7 +74,7 @@ def _confirmed(calls: list[WireCall]) -> list[WireCall]:
 
 def _unsure(calls: list[WireCall]) -> list[WireCall]:
     """Requests that may have arrived although nobody confirmed them."""
-    return [call for call in calls if not call.message_id
+    return [call for call in calls if not call.message_id and not call.never_left
             and (call.status is None or call.status < 400 or call.status >= 500)]
 
 
@@ -209,7 +209,7 @@ async def _media(orch: Any, run: str, log: list[WireCall]) -> list[Check] | str:
 
 
 def _once(files: _Files, calls: list[WireCall], chat: str) -> Check:
-    uploads = [call for call in calls if call.sha256 is not None]
+    uploads = [call for call in calls if call.sha256 is not None and not call.never_left]
     arrived = _confirmed(uploads)
     facts = {"uploads": len(uploads), "files": [
         {"kind": files.wanted.get(call.sha256, "?").rsplit(".", 1)[-1], "method": call.method,

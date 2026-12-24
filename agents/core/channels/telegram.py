@@ -177,6 +177,8 @@ class WireCall:
     answered_chat: str | None = None
     #: The answer came over TLS (the client verifies that its other end is the Bot API host).
     over_tls: bool = False
+    #: No connection was made, so nothing of it can have arrived (the resend rule tries it again).
+    never_left: bool = False
 
     def answered(self, resp) -> None:
         self.status, self.message_id = resp.status_code, _message_id_of(resp)
@@ -1579,7 +1581,11 @@ class TelegramChannel(ChannelAdapter):
         call = WireCall(url.rsplit("/", 1)[-1], str(body.get("chat_id", "")),
                         hashlib.sha256(carried[1]).hexdigest() if carried else None)
         calls.append(call)
-        resp = await self.client.post(url, **kwargs)
+        try:
+            resp = await self.client.post(url, **kwargs)
+        except Exception as exc:
+            call.never_left = delivery_ledger.classify_send_failure(exc=exc).kind == "not_connected"
+            raise
         call.answered(resp)
         return resp
 

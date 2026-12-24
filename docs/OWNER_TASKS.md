@@ -195,7 +195,7 @@ It worked if the command prints `addressed-send: passed` and `media: passed`, en
 
 If a step says `failed`, the line marked `NOT OK` says which part did not hold. If it says `skipped`, the line under it says why.
 
-Record: date, revision, the output of `python scripts/nerva.py channels trial telegram --json`, and yes or no for step 4. The output holds no text, no path, no token and only the last four digits of your chat's number.
+Record: date, revision, the output of `python scripts/nerva.py channels trial telegram --json` (it runs the check again, so everything arrives once more), and yes or no for step 4. The output names your bot. It holds no text, no path, no token and only the last four digits of your chat's number.
 
 Unblocks: the live half of H070, and a live record for H018.
 

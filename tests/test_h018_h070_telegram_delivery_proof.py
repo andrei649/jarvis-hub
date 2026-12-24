@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import json
 import re
 import threading
@@ -20,6 +21,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agents.cli.client import HubClient
+from agents.cli.nerva import Context, main
 from agents.core.channels import delivery_ledger, live_trial, media_delivery
 from agents.core.channels import telegram as telegram_module
 from tests.support import telegram_setup
@@ -256,7 +259,8 @@ def test_a_key_that_cannot_hold_is_refused_before_anything_is_sent(hub, argv, wh
 @pytest.mark.parametrize("fault, code, said", [
     (TimeoutError("timed out"), 1, "not confirmed: the hub did not answer in time: the message may have arrived"),
     (http.client.RemoteDisconnected("closed"), 1, "not confirmed: the hub went away before it answered: the message may"),
-    (urllib.error.URLError(ConnectionRefusedError(111, "refused")), 3, "no hub at")], ids=["slow", "died", "not-there"])
+    (urllib.error.URLError(ConnectionRefusedError(111, "refused")), 3, "no hub at"),
+    (http.client.InvalidURL("nonnumeric port: '80a'"), 3, "no hub at")], ids=["slow", "died", "not-there", "no-address"])
 def test_a_hub_that_goes_away_with_the_message_is_not_reported_as_no_hub(hub, monkeypatch, fault, code, said):
     def dial(request, timeout=None):
         assert timeout >= 60, "a send may wait for Telegram's answer and for its retries"
@@ -265,6 +269,19 @@ def test_a_hub_that_goes_away_with_the_message_is_not_reported_as_no_hub(hub, mo
     monkeypatch.setattr(telegram_setup, "opener", lambda client: dial)
     found, _, err = cli(hub, "send", "--channel", "telegram", "x")
     assert found == code and err.startswith(said)
+
+
+def test_a_hub_that_hangs_before_it_was_asked_to_send_is_no_hub():
+    def dial(request, timeout=None):
+        assert request.full_url.endswith("/healthz"), "the message goes out after the hub said which one it is"
+        raise TimeoutError("timed out")
+
+    client = HubClient(admin_token="adm-setup", opener=dial)
+    client._profile_run = "run"
+    err = io.StringIO()
+    context = Context(environ={}, out=io.StringIO(), err=err, inp=io.StringIO(), client_factory=lambda env: client)
+    assert main(["send", "--channel", "telegram", "x"], context=context) == 3
+    assert err.getvalue().startswith("no hub at")
 
 
 # ── H070: files named in a reply ─────────────────────────────────────────────
@@ -300,7 +317,7 @@ def test_a_reply_attachment_is_uploaded_once_even_when_telegrams_answer_is_lost(
     update = hub.api._said[-1]
     before, asked = len(hub.api.sent), len(hub.model.calls)
     hub.client.portal.call(hub.adapter._handle_update, update)
-    time.sleep(0.2)                  # the model answers with the file again before it is told otherwise
+    hub.client.portal.call(hub.adapter._lanes.settle)      # the model answered with the file again
     assert len(hub.model.calls) > asked, "the turn ran again: its reply was held back, not the message"
     ask(hub, "Something else.", lambda s: "Something else." in words(s))
     assert uploads(hub.api.sent) == [("sendPhoto", PNG)]
@@ -383,6 +400,31 @@ def test_the_check_fails_when_delivery_is_not_as_it_should_be(hub, monkeypatch, 
     for sentence in said:
         assert re.search(r"NOT OK .*" + re.escape(sentence), out), out
     assert not list((hub.root / "outputs").glob("delivery-check-*"))
+
+
+def test_a_connection_that_failed_and_was_made_again_is_not_a_delivery_that_may_have_arrived(hub, monkeypatch):
+    post, seen = hub.adapter.client.post, set()
+
+    async def flaky(url, **body):
+        method = url.rsplit("/", 1)[-1]
+        if method in ("sendMessage", "sendPhoto") and method not in seen:
+            seen.add(method)
+            raise httpx.ConnectError("no route")
+        return await post(url, **body)
+
+    monkeypatch.setattr(hub.adapter.client, "post", flaky)
+    code, out, err = cli(hub, "channels", "trial", "telegram")
+    assert code == 0 and "NOT OK" not in out, out + err
+    assert seen == {"sendMessage", "sendPhoto"} and len(hub.api.sent) == 7 and len(uploads(hub.api.sent)) == 2
+
+
+def test_a_check_whose_answer_did_not_come_back_is_not_reported_as_no_hub(hub, monkeypatch):
+    def dial(request, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(telegram_setup, "opener", lambda client: dial)
+    code, _, err = cli(hub, "channels", "trial", "telegram")
+    assert code == 1 and err.startswith("not confirmed: the hub did not answer in time") and "Start the hub" not in err
 
 
 def test_the_check_does_not_start_or_skips_with_the_reason_when_it_could_prove_nothing(hub, monkeypatch):

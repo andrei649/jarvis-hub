@@ -284,6 +284,8 @@ class HubClient:
                     run = response.headers.get(header)
             except urllib.error.HTTPError as exc:    # another program may have the port, and no /healthz
                 failed, run = exc, exc.headers.get(header) if exc.headers else None
+            except (TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+                raise urllib.error.URLError(exc) from None    # the request itself never went out
             if run != self._profile_run:
                 raise ProfileHubNotFound(409, "The hub does not match the selected profile. Check "
                                          "NERVA_HUB_URL and restart the intended profile with this version.")
@@ -327,8 +329,9 @@ class HubClient:
             # status line is the hub being unreachable, not a crash in the verb; a
             # ValueError is an address that is not an http(s) URL.
             cause = getattr(exc, "reason", exc)
-            # urllib wraps what failed before the request was out; a bare error came after.
-            reached = not isinstance(exc, (urllib.error.URLError, ValueError))
+            # urllib wraps what failed before the request was out; a bare error came after. Only an
+            # address that cannot be dialled is refused bare as well.
+            reached = not isinstance(exc, (urllib.error.URLError, ValueError, http.client.InvalidURL))
             raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError),
                                  reached=reached) from None
         if not raw:
