@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -361,6 +362,48 @@ def test_version_tag_matrix():
     assert gate.check_version_tag(tag_reader=lambda: "")["status"] == "WARN"
     assert gate.check_version_tag(tag_reader=lambda: f"v{version}")["status"] == "PASS"
     assert gate.check_version_tag(tag_reader=lambda: "v0.0.1")["status"] == "WARN"
+
+
+@pytest.fixture
+def tagged_repo(tmp_path, monkeypatch):
+    """A repository at version 1.0.0 that the gate reads; call it to commit and tag."""
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgSign=false",
+             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=", *args],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
+
+    def commit(*tags):
+        git("commit", "-q", "--allow-empty", "-m", "a commit")
+        for tag in tags:
+            git("tag", "-a", tag, "-m", tag)
+
+    git("init", "-q")
+    return commit
+
+
+def test_a_pilot_tag_does_not_hide_the_version_tag(tagged_repo):
+    tagged_repo("v1.0.0")
+    tagged_repo("workspace-pilot-1")
+    result = gate.check_version_tag()
+    assert (result["status"], result["detail"]) == ("PASS", "tag v1.0.0 matches __version__")
+
+
+def test_a_pilot_tag_on_the_released_commit_does_not_hide_the_version_tag(tagged_repo):
+    tagged_repo("v1.0.0", "workspace-pilot-1")
+    assert gate.check_version_tag()["detail"] == "tag v1.0.0 matches __version__"
+
+
+def test_a_pilot_tag_alone_is_not_a_version(tagged_repo):
+    tagged_repo("workspace-pilot-1")
+    result = gate.check_version_tag()
+    assert result["status"] == "WARN"
+    assert result["detail"] == "__version__=1.0.0; no version tag (v*)"
 
 
 def test_owner_rows_never_pass_without_ledger_tick(tmp_path):

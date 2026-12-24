@@ -78,12 +78,13 @@ sudo -u jarvis bash -c 'cd /opt/jarvis-hub && ./install.sh --no-start'
 Digitaholic. Nu instalați ramura implicită: un pilot rulează o versiune numită, nu ultimul commit, iar
 upgrade-ul (§15) trece de la o etichetă la alta. Eticheta pilotului o creează proprietarul
 proiectului, după ce aprobă lucrarea pilotului; la data acestui ghid ea **nu există încă**, iar
-ghidul nu îi dă un nume — folosiți exact numele comunicat, nu unul presupus. Singura etichetă
-publicată (`v1.0.0`) și ramura implicită sunt mai vechi decât spațiul de lucru: până apare eticheta
-pilotului, folosiți checkout-ul primit de la Digitaholic. Acesta trebuie să fie un depozit git complet, cu
+ghidul nu îi dă un nume — folosiți exact numele comunicat, nu unul presupus. Numele nu începe cu
+`v`: etichetele `v…` sunt versiunile publice ale proiectului, iar `v1.0.0` este mai veche decât
+spațiul de lucru, deci nu îl conține. Ramura implicită îl conține, dar se schimbă zilnic: până apare
+eticheta pilotului, folosiți checkout-ul primit de la Digitaholic. Acesta trebuie să fie un depozit git complet, cu
 directorul `.git` — de exemplu un pachet `git bundle`, clonat cu `sudo git clone --branch
 <eticheta-pilotului> /cale/nerva-pilot.bundle /opt/jarvis-hub` —, nu o simplă copie a fișierelor:
-upgrade-ul și revenirea (§15) folosesc `git describe`, `git fetch --tags` și `git checkout`.
+upgrade-ul și revenirea (§15) folosesc `git describe`, `git fetch` și `git checkout`.
 
 **Home-ul separat.** `sudo -u jarvis` setează `HOME` la home-ul utilizatorului, iar instalarea scrie
 acolo cache-ul pip (~45 MB pentru `requirements-beta.lock`) și `~/.config/jarvis/`. Copia de

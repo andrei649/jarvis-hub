@@ -254,8 +254,9 @@ def check_version_tag(*, tag_reader=None) -> dict:
             git = shutil.which("git")
             if not git:
                 return ""
+            # Only v… names a release: a pilot tag (workspace-pilot-1) may sit on a later commit.
             proc = subprocess.run(  # noqa: S603  # nosec B603
-                [git, "describe", "--tags", "--abbrev=0"],
+                [git, "describe", "--tags", "--abbrev=0", "--match", "v*"],
                 cwd=str(REPO),
                 capture_output=True,
                 text=True,
@@ -264,10 +265,10 @@ def check_version_tag(*, tag_reader=None) -> dict:
 
     tag = tag_reader()
     if not tag:
-        return _result("machine", "version-tag", WARN, f"__version__={version}; no git tag")
+        return _result("machine", "version-tag", WARN, f"__version__={version}; no version tag (v*)")
     if tag.lstrip("v") == version:
         return _result("machine", "version-tag", PASS, f"tag {tag} matches __version__")
-    return _result("machine", "version-tag", WARN, f"latest tag {tag} != __version__ {version}")
+    return _result("machine", "version-tag", WARN, f"latest version tag {tag} != __version__ {version}")
 
 
 def check_park_guard() -> dict:
