@@ -268,6 +268,12 @@ MODULES_NAMING_THE_CLASS = {
         "loader: AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/*.mdc (_detect)",
     "agents/core/file_tools.py": "the class itself, for the write side; reads no body",
     "agents/core/orchestrator.py": "writes a stub SOUL.md for a promoted bench agent; agent.py loads it",
+    "agents/core/profile_bundle.py":
+        "a profile moved as one file (H641): persona text goes in screened for keys and paths, and what "
+        "an import writes is loaded by agent.py through its scan",
+    "agents/core/profile_bundle_export.py": "the same, read for the export; no model call",
+    "agents/core/profile_bundle_import.py": "the same, written into the new profile; no model call",
+    "agents/core/skills/stored_text.py": "looks for skill names in the body (H348); no model call",
     "agents/core/prompt_size.py": "measures the shipped SOUL.md / IDENTITY.md for a size report; no model call",
     "agents/core/skills/importer.py":
         "names a foreign install's persona files for `nerva import`; no agent loads the preview",

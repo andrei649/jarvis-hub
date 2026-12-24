@@ -329,6 +329,10 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_h273e_provenance_review.py::"
         "test_the_mcp_identity_check_refuses_a_revoked_credential_as_the_guard_does",),
     # Step-ups inside user-tier routes.
+    # H203: every user sees which profile the hub runs, only the owner the names of the others.
+    "agents/core/routers/profile_bundles.py:profile_scope_view": (
+        "tests/test_h203_profile_scope.py::"
+        "test_whoever_may_write_here_learns_which_profile_that_is_and_a_stranger_does_not",),
     "agents/core/routers/memory_kg.py:_is_owner": (
         "tests/test_h447_fact_memory.py::test_a_user_token_is_not_the_owner_even_on_the_open_write_route",),
     "agents/web.py:chat": (

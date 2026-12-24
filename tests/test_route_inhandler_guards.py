@@ -462,7 +462,7 @@ def test_in_handler_guards_admit_the_credential(client, monkeypatch, tmp_path):
     assert _probe_mcp_rpc(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == ADMIN
     assert _probe_mcp_rpc_oauth(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == "owner"
     assert _probe_oauth_callback(client, monkeypatch, tmp_path)[1].json() == {
-        "ok": True, "service": "spotify", "has_refresh": False}
+        "ok": True, "service": "spotify", "has_refresh": False, "connected": ["Spotify"], "missing": []}
     assert _probe_widget_message(client, monkeypatch, tmp_path)[1].json() == {"reply": "hello"}
     snippet = _probe_widget_snippet(client, monkeypatch, tmp_path)[1]
     assert snippet.headers["content-type"].startswith("application/javascript")

@@ -932,6 +932,9 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # Kanban transport composes the shared root and scoped task paths in api.ts.
     # The test above verifies each expression and its mounted UI consumer.
     **dict.fromkeys(KANBAN_HTTP_CONSUMERS, "frontend/src/panels/kanban/api.ts"),
+    # H348: the applied consolidations post to `${SKILL_CONSOLIDATIONS_PATH}/${id}/${what}`.
+    "/api/skills/consolidation/{batch_id}/retire": "frontend/src/panels/skill-batches.tsx",
+    "/api/skills/consolidation/{batch_id}/undo": "frontend/src/panels/skill-batches.tsx",
     # H346: the skill history panel posts to `${LEDGER_PATH}/${id}/restore`.
     "/api/skills/ledger/{entry_id}/restore": "frontend/src/panels/skill-ledger.tsx",
     # JobsPanel builds the accepted receipt polling URL from JOBS_PATH and both IDs.
