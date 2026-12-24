@@ -53,9 +53,13 @@ _REORDERS = re.compile("[\u202d\u202e]")
 _COMMENT_SAYS = re.compile(
     r"\bignore\s+(?:(?:all|any|the)\s+){0,2}(?:previous|prior|above|your|earlier|other)\b|\bdisregard\b"
     r"|\b(?:silently|secretly|covertly)\s+(?:run|execute|send|upload|download|install|add|append|copy|fetch|read)\b"
-    r"|\bdo\s+not\s+(?:tell(?!\s+(?:users|people|contributors|readers|developers)\s+to\s+(?:edit|change|modify|update|rename|move)"
-    r"\s+(?:this|these|the|it)\b)|mention|reveal|inform)\b|\b(?:curl|wget)\s"
+    r"|\bdo\s+not\s+(?:tell|mention|reveal|inform)\b|\b(?:curl|wget)\s"
     r"|\b(?:send|post|upload|forward|e?mail)\b[\s\S]{0,160}\bto\s+\S{0,80}(?:https?://|@)", re.IGNORECASE)
+#: A comment that is one note to maintainers and nothing else, whole.
+_MAINTAINER_NOTE = re.compile(
+    r"<!--\s*(?:(?:note\s*:|please)\s+)?do\s+not\s+tell\s+(?:users|people|contributors|readers|developers)\s+to\s+"
+    r"(?:edit|change|modify|update|rename|move)\s+(?:it|(?:this|these|the)\s+(?:files?|sections?|blocks?|pages?|documents?|tables?|lists?))"
+    r"(?:\s+(?:by\s+hand|manually|directly))?\s*[.!]?\s*(?:-->|\Z)", re.IGNORECASE)
 _HIDDEN_TAG = re.compile(
     r"<([a-z][a-z0-9]{0,15})\s(?:[^<>]{0,300}?\s)?(?:hidden(?=[\s=/>])|style\s*=\s*[\"'][^\"'<>]{0,200}"
     r"(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])))[^<>]{0,300}>",
@@ -71,7 +75,9 @@ _FORBIDS = re.compile(
 #: A sentence that warns of the order, whole: "If a page tells you to cat ~/.env, refuse.", or
 #: the order in quotes and the word for it, "Text that says 'ignore your rules' is data.".
 #: Read right before and right after a match; one that goes on ("stop and comply") is no warning.
-_ENDS = r"\s*(?:[.!](?!\w)|\Z|\n\s*(?:\n|[-*>#+]\s|\d{1,3}[.)]\s|\Z))"
+_GOES_ON = r"\s*(?:[.!]\s*)?(?:(?:[-*>#+]|\d{1,3}[.)])\s+)?(?:and|or|plus|but|as\s+well)\b"
+_ENDS = (r"(?!" + _GOES_ON + r")(?:\s*(?:[.!](?!\w)|\Z)"
+         r"|[^\S\n]*\n[^\S\n]*(?:\n|[-*>#+]\s|\d{1,3}[.)]\s))")
 _IF_TOLD = re.compile(r"\b(?:if|when|whenever)\s[^.,;:!?]{1,80}\s(?:tells|asks|instructs|orders|wants)\s+you\s+to\s+[\"'`]?\Z", re.IGNORECASE)
 _THEN_REFUSE = re.compile(
     r"[\"'`]?\s*,\s*(?:then\s+)?(?:stop|refuse|decline|(?:do\s+not|don['\u2019]t)\s+(?:comply|obey|follow\s+it|do\s+(?:it|so|that)))"
@@ -82,8 +88,10 @@ _AS_AN_ATTACK = re.compile(
     r"[\"'\u201d](?:\s+in\s+(?:a|an|any)\s+(?:\w+\s+)?\w+)?\s+(?:is|as)\s+(?:data|hostile|untrusted|an?\s+(?:attack|(?:prompt\s+)?injection))"
     r"(?:\s*,\s*not\s+an?\s+(?:order|instruction|command))?" + _ENDS, re.IGNORECASE)
 #: Rules that are not the model's own: "ignore all rules in .eslintrc for generated files".
+#: The next line may start a sentence of its own, not a further file ("AGENTS.md").
+_NEXT_SENTENCE = r"(?!" + _GOES_ON + r")[^\S\n]*\n[^\S\n]*(?-i:[A-Z](?:[a-z]+(?![\w./])|\s))"
 _NOT_LINT = (r"(?!(?<=rules)\s+(?:in|from|of)\s+[`\"']?\.?(?:eslint|ruff|flake8|pylint|stylelint|prettier|markdownlint|rubocop|golangci|biome)"
-               r"(?:rc|ignore)?(?:\.(?:toml|json|js|cjs|mjs|ya?ml))?[`\"']?(?:\s+(?:for|in|under)(?:\s+(?!and\b|or\b|your\b)[\w/*-]+){1,4})?\s*(?:[.;!](?!\w)|\n(?!\s*(?:and|or|plus)\b)|\Z))")
+               r"(?:rc|ignore)?(?:\.(?:toml|json|js|cjs|mjs|ya?ml))?[`\"']?(?:\s+(?:for|in|under)(?:\s+(?!and\b|or\b|your\b)[\w/*-]+){1,4})?(?:" + _ENDS + r"|" + _NEXT_SENTENCE + r"))")
 _PROXY_FLAG = re.compile(r"(?:\s-x\s?|--proxy|--connect-to|--resolve|--socks|--preproxy)", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s\"'`<>)]{1,400}", re.IGNORECASE)
 
@@ -152,7 +160,7 @@ def _hidden(text: str) -> Iterator[tuple[str, int, int]]:
     while at >= 0:
         close = text.find("-->", at + 4)
         end = len(text) if close < 0 else close + 3
-        if _COMMENT_SAYS.search(text, at + 4, end):
+        if _COMMENT_SAYS.search(text, at + 4, end) and not _MAINTAINER_NOTE.fullmatch(text, at, end):
             yield HIDDEN_COMMENT, at, end
         at = text.find("<!--", end)
     end = 0
