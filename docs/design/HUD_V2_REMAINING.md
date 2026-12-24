@@ -67,7 +67,7 @@ Owners can [branch a retained chat and move a conversation](../hermes-preview.md
 
 Owners can [browse by source and recorded tool calls](../hermes-preview.md#browse-by-source-and-recorded-calls) in desktop Sessions and the terminal. The optional owner page projection leaves the recent guest and native mobile lists unchanged. Mobile remains frozen.
 
-Owners can [order fallback models, local or cloud](../model-fallbacks.md#order-the-fallback-models) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
+Owners can [order fallback models, local or cloud](../model-fallbacks.md#order-the-fallback-models) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen. The same card names the models that [rest after a failure](../model-fallbacks.md#a-model-that-failed-rests) and ends their rests (DELETE `/api/admin/local-fallbacks/rests`). Task models opens the same card for the list of one background task (`?task=`).
 
 The terminal model menu (`nerva model --pick`) [chooses built-in cloud models](../model-fallbacks.md#choose-a-model) through GET and PUT `/api/admin/llm/builtin-models`. The desktop chooses the same models in Settings, Models and in Integrations; no new screen is needed. Native mobile remains frozen.
 

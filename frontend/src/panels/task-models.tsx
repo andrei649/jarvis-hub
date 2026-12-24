@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
 import { localModelRefusal, mono } from '../panel-kit';
+import { TaskFallbackSettings } from './local-fallbacks';
 
 const PATH = '/api/admin/task-models';
 const TASKS = ['session_title', 'query_rewrite', 'review', 'compression', 'acquisition_capability', 'acquisition_draft', 'soul_description', 'oneshot'] as const;
@@ -204,6 +205,7 @@ export function TaskModels() {
           </div>
         </>}
       </div>
+      <TaskFallbackSettings key={selected} task={selected} name={t(...LABELS[selected])} />
       {saved && <p role="status">{t('Task model saved.', 'Modelul sarcinii a fost salvat.')}</p>}
       <details style={{ marginTop: 12, marginBottom: 12 }}>
         <summary style={{ cursor:'pointer' }}>{t('All task models', 'Toate modelele pe sarcini')}</summary>

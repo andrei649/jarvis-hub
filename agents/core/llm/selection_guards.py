@@ -470,7 +470,7 @@ def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
         return value.strip() if isinstance(value, str) else ""
 
     if not {"backend_type", "default_model", "howard_model", "ollama_num_ctx", "auxiliary_models", "local_fallbacks",
-            *_OVERRIDES} & set(values):
+            "auxiliary_fallbacks", *_OVERRIDES} & set(values):
         return []
     rows = []
     saved_backend = current("backend_type")
@@ -499,12 +499,27 @@ def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
                  for row in values["local_fallbacks"]
                  if isinstance(row, dict) and row.get("provider") in SERVERS and isinstance(row.get("origin"), str)
                  and row not in saved]
+    for task, added in _added_task_rows(values, current):                    # H635
+        rows += [(f"auxiliary_fallbacks.{task}", named(row.get("model")),
+                  LocalFit(row["provider"], row["origin"], task=True, **terms))
+                 for row in added if row.get("provider") in SERVERS and isinstance(row.get("origin"), str)]
     for key in _OVERRIDES & set(values):
         saved = _override_pins(current(key))
         rows += [(f"{key}.{place}", model, LocalFit(provider, **terms))
                  for place, (provider, model) in _override_pins(values[key]).items()
                  if saved.get(place) != (provider, model)]
     return [Choice(f"llm.{key}", "local", model, fit=fit) for key, model, fit in rows if model]
+
+
+def _added_task_rows(values: dict, current: Callable[[str], Any]) -> list[tuple[str, list[dict]]]:
+    """The rows a write adds to the background tasks' fallback lists (H635)."""
+    lists = values.get("auxiliary_fallbacks")
+    if not isinstance(lists, dict):
+        return []
+    saved = current("auxiliary_fallbacks")
+    saved = saved if isinstance(saved, dict) else {}
+    return [(task, [row for row in rows if isinstance(row, dict) and row not in (saved.get(task) or [])])
+            for task, rows in lists.items() if isinstance(rows, list)]
 
 
 def _pinned_fit(provider: str) -> LocalFit | None:
@@ -527,6 +542,8 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
         return [Choice("autonomy.subagent_model", provider, model.strip(), fit=_pinned_fit(provider))]
     if category != "llm" or not isinstance(values, dict):
         return []
+    from .fallback_settings import fallback_problem, is_cloud_row
+
     choices = _local_choices(values, current)
     if isinstance(values.get("claude_model"), str) and values["claude_model"].strip():
         choices.append(Choice("llm.claude_model", "anthropic", values["claude_model"].strip()))
@@ -541,14 +558,15 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
     if isinstance(values.get("local_fallbacks"), list):
         # H374: a cloud model added to the fallback list is chosen like a primary model.
         # Rows already saved (a reorder, a removal) are not asked about again.
-        from .fallback_settings import fallback_problem, is_cloud_row
-
         rows = values["local_fallbacks"]
         if not fallback_problem(rows):
             saved = current("local_fallbacks")
             saved = saved if isinstance(saved, list) else []
             choices += [Choice("llm.local_fallbacks", row["provider"], row["model"])
                         for row in rows if is_cloud_row(row) and row not in saved]
+    for task, added in _added_task_rows(values, current):         # H635: as a chosen background route
+        choices += [Choice(f"llm.auxiliary_fallbacks.{task}", str(row.get("provider")), str(row.get("model")))
+                    for row in added if is_cloud_row(row)]
     if isinstance(values.get("auxiliary_routes"), dict):          # H379: background routes
         from .auxiliary_routes import default_model
 

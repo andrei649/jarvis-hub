@@ -92,7 +92,7 @@ RESTART_SETTINGS = frozenset({
 
 def setting_applies(category: str, key: str, kind: str = "") -> str:
     """When a running hub takes a change of this setting (a key of :data:`APPLIES_TEXT`)."""
-    if (category, key) == ("llm", "auxiliary_models"):
+    if category == "llm" and key in ("auxiliary_models", "auxiliary_fallbacks"):
         return TASK
     if ((category, key) in RESTART_SETTINGS or category == "loadset"
             or (category == "plugins" and not key.startswith("twilio_"))):

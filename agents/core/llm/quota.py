@@ -202,6 +202,9 @@ class QuotaStore:
             conn.execute("CREATE TABLE IF NOT EXISTS key_affinity (provider TEXT NOT NULL, conversation TEXT NOT NULL,"
                          " key_id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (provider, conversation))")
             conn.execute("CREATE INDEX IF NOT EXISTS key_affinity_at ON key_affinity (at)")
+            conn.execute("CREATE TABLE IF NOT EXISTS model_rests (provider TEXT NOT NULL, place TEXT NOT NULL,"
+                         " model TEXT NOT NULL, until REAL NOT NULL, failures INTEGER NOT NULL, reason TEXT NOT NULL,"
+                         " PRIMARY KEY (provider, place, model))")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
@@ -264,6 +267,31 @@ class QuotaStore:
     def clear_rest(self, provider: str, key_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM key_rests WHERE provider=? AND key_id=?", (provider, key_id))
+
+    # H606 — the rests of the fallback lists (``model_rests``): a model that just failed is not
+    # asked first by the next message. ``place`` is its host or local address.
+    def rest_model(self, name: tuple, renew) -> tuple:
+        """Store ``renew(the row held, or None)`` for ``name`` in one step, and return it."""
+        with self._lock, self._connect() as conn, one_writer(conn):
+            held = conn.execute("SELECT until, failures, reason FROM model_rests"
+                                " WHERE provider=? AND place=? AND model=?", name).fetchone()
+            row = renew(held)
+            conn.execute("INSERT OR REPLACE INTO model_rests (provider, place, model, until, failures, reason)"
+                         " VALUES (?, ?, ?, ?, ?, ?)", (*name, *row))
+        return row
+
+    def model_rests(self) -> dict[tuple, tuple]:
+        with self._lock, self._connect() as conn:
+            return {row[:3]: row[3:] for row in conn.execute(
+                "SELECT provider, place, model, until, failures, reason FROM model_rests")}
+
+    def end_model_rests(self, names=None) -> None:
+        """Forget these rests, or every one (the owner wants the models asked again)."""
+        with self._lock, self._connect() as conn:
+            if names is None:
+                conn.execute("DELETE FROM model_rests")
+            else:
+                conn.executemany("DELETE FROM model_rests WHERE provider=? AND place=? AND model=?", names)
 
     # H033 — the key each conversation is on, so that a restart does not move it to another
     # account and lose its prompt cache. The conversation is named by a one-way hash.

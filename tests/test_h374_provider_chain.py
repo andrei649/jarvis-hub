@@ -15,7 +15,7 @@ import pytest
 
 from agents.core import cost_tracker, managed_scope, settings_db
 from agents.core.agent_runtime import AgentToolRuntime
-from agents.core.llm import quota
+from agents.core.llm import model_rests, quota
 from agents.core.llm.anthropic import ClaudeBackend
 from agents.core.llm.base import LMStudioBackend, OllamaBackend
 from agents.core.llm.egress import llm_async_client
@@ -666,6 +666,7 @@ async def test_an_overload_inside_a_stream_moves_on_but_partial_text_does_not(hu
     payload = await hub.ask(path="/chat/stream")
     assert payload["said"] == "gemini answer" and "HTTP 529" in notices(payload)
 
+    model_rests.end()          # H606: otherwise the next message passes the model by
     hub.sent.clear()
     piece = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Half an ans"}}
     hub.answers["anthropic"] = lambda row: claude_stream(start, piece, overloaded)
@@ -725,7 +726,13 @@ async def test_two_turns_at_once_keep_their_own_chain(hub):
     order(gemini_row())
     other = await hub.orch.memory.new_session("h374-other")
     await hub.orch.memory.add_turn(other, "user", "Another chat")
-    hub.answers = {"anthropic": 529, "gemini": lambda row: gemini_reply(stream=row.stream)}
+    both = asyncio.Barrier(2)
+
+    async def overloaded(row):
+        await both.wait()      # neither turn sees the other's failure before it asks
+        return httpx.Response(529)
+
+    hub.answers = {"anthropic": overloaded, "gemini": lambda row: gemini_reply(stream=row.stream)}
     first, second = await asyncio.gather(hub.ask(), hub.ask(session_id=other))
     assert first["said"] == second["said"] == "gemini answer"
     assert sorted(hub.wires()) == sorted([("anthropic", CLAUDE), ("gemini", GEMINI)] * 2)

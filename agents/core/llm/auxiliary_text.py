@@ -23,6 +23,7 @@ from types import MappingProxyType
 
 from agents.core.env_config import env_str
 
+from . import auxiliary_chain
 from .auxiliary_recovery import (
     auxiliary_temperature_recovery_scope,
     may_omit_rejected_output_cap,
@@ -151,8 +152,9 @@ _ONESHOT_USAGE: dict[str, dict] = {}
 _ONESHOT_LOCK = threading.Lock()
 
 
-def _direct_local_request_check(router, backend, model, prompt, system, max_tokens, temperature):
-    """Bind a private auxiliary prompt to its owned loopback HTTPX route."""
+def _direct_local_request_check(selected_backend, backend, model, prompt, system, max_tokens, temperature):
+    """Bind a private auxiliary prompt to its owned loopback HTTPX route. ``selected_backend()``
+    names the connection the route has now."""
     from .data_handling import DataHandlingRefused
     from .direct_transport import require_direct_async_transport
     from .model_roles import public_local_origin, same_origin
@@ -177,7 +179,7 @@ def _direct_local_request_check(router, backend, model, prompt, system, max_toke
 
     def request_check(request):
         try:
-            selected = router.local_backend
+            selected = selected_backend()
         except Exception as exc:
             raise DataHandlingRefused("private auxiliary backend changed") from exc
         current_hooks = client.event_hooks.get("request", [])
@@ -258,20 +260,51 @@ def local_json_schema_supported(router, task: str) -> bool:
     return json_schema_supported(router.local_backend, resolve_auxiliary_model(task, active_model))
 
 
-def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, charge: bool = True):
+def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, charge: bool = True,
+                            on_model: Callable[[str], None] | None = None):
     """Bind one local route; private calls also bind the final HTTP request.
+
+    H635: when its model fails, the owner's list for this task is asked in order, local
+    models only; *on_model* is told which model answered.
 
     H379: what the call used goes to the task's own row of the cost ledger, except where
     the caller charges it itself (``review`` and ``/btw``, to their conversation)."""
+    options = {"private_direct": private_direct, "charge": charge}
+    backend, model, chosen, missing = own_call(router, task, **options)
+    if missing is not None and not auxiliary_chain.has_local_row(router, task):
+        raise missing     # H635: with a list, it may name a server the hub does have
+
+    async def generate(**request) -> str:
+        steps = auxiliary_chain.local_steps(router, task, request, **options)
+        if not steps and chosen is not None:
+            return await chosen(**request)
+        first = auxiliary_chain.chosen_step(backend, model, chosen, missing, request)
+        return await auxiliary_chain.in_order(router, task, [first, *steps], on_token=request.get("on_token"),
+                                              on_model=on_model)
+
+    return generate
+
+
+def own_call(router, task: str, **options):
+    """``(backend, model, call, missing)`` for the task's own local model. Without a local
+    server *missing* is the reason, and there is no backend or call."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
-    private_direct = private_direct or task == "review"
-    exclude_job_pins = _TASKS[task][2]
-    if exclude_job_pins and current_selection() is not None:
+    if _TASKS[task][2] and current_selection() is not None:
         raise SelectionError("job model pins exclude auxiliary calls")
     active_model = None if task == "session_title" else getattr(router, "active_model", None)
     model = resolve_auxiliary_model(task, active_model)
-    backend = router.local_backend
+    try:
+        backend = router.local_backend
+    except RuntimeError as exc:
+        return None, model, None, exc
+    return backend, model, local_call(router, task, backend, model, lambda: router.local_backend, **options), None
+
+
+def local_call(router, task: str, backend, model: str, selected_backend, *, private_direct: bool, charge: bool):
+    """One request of *task* to one local model, with every check of the auxiliary rail."""
+    private_direct = private_direct or task == "review"
+    exclude_job_pins = _TASKS[task][2]
     wire_model = _auxiliary_wire_model(backend, model)
 
     async def generate(*, system: str, prompt: str, max_tokens: int,
@@ -284,7 +317,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, 
         if task in {"session_title", "query_rewrite", "soul_description"} and "qwen3" in model.lower():
             prompt = f"{prompt}\n/no_think"
         request_check = (_direct_local_request_check(
-            router, backend, wire_model, prompt, system, max_tokens, temperature)
+            selected_backend, backend, wire_model, prompt, system, max_tokens, temperature)
                          if task == "soul_description" or private_direct else None)
         from .auxiliary_routes import metered
 
@@ -332,7 +365,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False, 
             from .request_context import primary_ollama_no_think
 
             def check_selection():
-                if router.local_backend is not backend or current_selection() is not None:
+                if selected_backend() is not backend or current_selection() is not None:
                     raise SelectionError("local model selection changed during reasoning selection")
 
             # A short Workshop card can time out before a reasoning-only reply reaches recovery.
@@ -441,9 +474,14 @@ async def run_oneshot(
         raise AuxiliaryConfigError("one-shot temperature must be a number in 0..2")
     prompt_chars = len(prompt) + len(system)
     model = None
+
+    def served(name):
+        nonlocal model
+        model = name
+
     try:
         generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct,
-                                           charge=purpose != "btw")
+                                           charge=purpose != "btw", on_model=served)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         options = {"recover_reasoning": True} if recover_reasoning else {}
         if prefer_no_think:
@@ -528,8 +566,13 @@ async def run_side_fork(router, conversation: str, question: str, *, system: str
     system = _bounded_text(system, name="system", required=False)
     prompt = f"Conversation:\n{conversation}\n\nQuestion about this conversation: {question}"
     model = None
+
+    def served(name):
+        nonlocal model
+        model = name
+
     try:
-        generate = prepare_local_auxiliary(router, "oneshot", charge=False)
+        generate = prepare_local_auxiliary(router, "oneshot", charge=False, on_model=served)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
         answer = await generate(system=system, prompt=prompt, max_tokens=max_tokens,
                                 temperature=temperature)

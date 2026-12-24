@@ -75,6 +75,7 @@ class ProviderFailure:
     kind: str
     retryable_local: bool = False
     unsent: bool = False   # the request never reached the provider, so nothing was generated
+    retry_in: float | None = None   # seconds the provider asked to be left alone for
 
     def message(self) -> str:
         """A line composed from the fields alone (no provider text)."""
@@ -160,6 +161,16 @@ def _never_sent(exc: BaseException | None) -> bool:
     return isinstance(exc, (ProviderRateLimited, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 
+def _retry_in(exc: BaseException | None) -> float | None:
+    """The wait a refusal names, from its headers or from the shared 429 guard (H606)."""
+    from .quota import ProviderRateLimited, retry_after
+
+    if isinstance(exc, ProviderRateLimited):
+        return exc.retry_in or None
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    return None if headers is None else retry_after(headers)
+
+
 #: H374 — statuses that say the account or key is refused, whatever the model.
 ACCOUNT_REFUSED_STATUSES: Final = frozenset({401, 402, 403})
 
@@ -167,14 +178,15 @@ ACCOUNT_REFUSED_STATUSES: Final = frozenset({401, 402, 403})
 def moves_chain(failure: ProviderFailure) -> str:
     """What a failure allows the owner's ordered model list to do (H374).
 
-    ``"model"``: rate limit, overload or no connection; the next row may be tried.
+    ``"model"``: rate limit, overload, no connection, or the provider does not have the
+    model (H606); the next row may be tried.
     ``"provider"``: the key or account was refused; only another provider's row may be.
     ``""``: anything else. An invalid request fails everywhere, and a request that may
     still be running (a read timeout, a broken answer) must not be generated twice.
     """
     if failure.status in ACCOUNT_REFUSED_STATUSES or failure.kind == "auth":
         return "provider"
-    if failure.kind == "rate_limited" or (failure.status or 0) >= 500 or failure.unsent:
+    if failure.kind in ("rate_limited", "model_not_found") or (failure.status or 0) >= 500 or failure.unsent:
         return "model"
     return ""
 
@@ -203,6 +215,6 @@ def note_provider_failure(provider: str, model: str | None, exc: BaseException |
             provider=str(provider or "unknown"), model=str(model) if model else None,
             status=status if status is not None else found_status,
             kind=kind if kind in FAILURE_KINDS else found_kind,
-            retryable_local=retryable_local, unsent=_never_sent(exc)))
+            retryable_local=retryable_local, unsent=_never_sent(exc), retry_in=_retry_in(exc)))
     except Exception:  # noqa: BLE001 — a note is never worth a failed reply
         logging.getLogger(__name__).debug("provider failure not noted", exc_info=True)

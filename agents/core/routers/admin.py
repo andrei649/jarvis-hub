@@ -37,8 +37,9 @@ import sqlite3
 import statistics
 import time
 from collections import defaultdict
+from functools import partial
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
@@ -370,20 +371,6 @@ class AuxiliaryRouteEdit(BaseModel):
     acknowledge_training: bool = False
 
 
-#: What leaves this machine when a task is given a cloud provider.
-_FROM_YOU = (": whatever is sent from the chat page, the terminal, an API client or a channel, pasted and piped "
-             "text included.")
-_EGRESS_SENDS = {
-    "session_title": "The first message of a new conversation, to name it" + _FROM_YOU,
-    "query_rewrite": "Your current message, to phrase the memory search" + _FROM_YOU,
-    "compression": ("Earlier turns of a conversation held on a channel, to summarise them. Never a conversation "
-                    "that has a message from the chat page, the terminal or an API client, a message you did not "
-                    "send yourself, or an answer that drew on a tool, saved memory, looked-up data, a file or a "
-                    "command."),
-    "vision": "The image and the question asked about it.",
-}
-
-
 def _auxiliary_usage(agents: dict, task: str) -> dict | None:
     """What the ledger holds for one task, whatever row its caller charges."""
     from agents.core.llm.auxiliary_routes import ledger_name
@@ -418,7 +405,7 @@ def _auxiliary_view(identity):
         by_environment = task == routes.VISION and routes.vision_from_environment()
         route = None if by_environment else saved.get(task)
         row = {"task": task, "cloud_allowed": task not in routes.LOCAL_ONLY,
-               "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": _EGRESS_SENDS.get(task, ""),
+               "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": routes.SENDS.get(task, ""),
                "managed": task in pinned, "local": own, "by_environment": by_environment,
                "saved": task in saved}
         if route is not None:
@@ -449,7 +436,9 @@ def _auxiliary_view(identity):
         row["hold_text"] = routes.hold_text(row["hold"], off)
         row["usage"] = _auxiliary_usage(agents, row["task"])
         last = routes.last_outcome(row["task"])
-        row["last"] = None if last is None else {**last, "text": routes.HOLDS.get(last["reason"], "")}
+        row["last"] = None if last is None else {
+            "route": last["route"], "reason": last["reason"], "at": last["at"],
+            "text": routes.HOLDS.get(last["reason"], "")}
     return view, saved
 
 
@@ -550,18 +539,30 @@ class FallbackEdit(BaseModel):
     acknowledge_training: bool = False
 
 
-def _fallback_view(identity):
+def _fallback_view(identity, task=None):
+    """The conversation's list, or with *task* that background task's own one (H635)."""
     from agents.core import managed_scope, settings_db
     from agents.core.llm.base import LMStudioBackend, OllamaBackend
-    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks, wire_model
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        read_auxiliary_fallbacks,
+        read_local_fallbacks,
+        task_model_pinned,
+        task_pinned,
+        wire_model,
+    )
     from agents.core.llm.model_roles import public_local_origin
 
     profile, scope = identity
     if not profile or scope not in {"named", "custom", "default"}:
         raise ValueError("unknown running profile")
     policy = managed_scope.scope()
-    rows = read_local_fallbacks(current=policy)
-    managed = managed_scope.setting_pin("llm", "local_fallbacks", policy) is not None
+    if task is None:
+        rows = read_local_fallbacks(current=policy)
+        managed = managed_scope.setting_pin("llm", "local_fallbacks", policy) is not None
+    else:
+        rows = read_auxiliary_fallbacks(current=policy).get(task, [])
+        managed = task_pinned("auxiliary_fallbacks", task, current=policy)
     router_ = getattr(get_orch(), "llm_router", None)
     try:
         native = getattr(router_, "local_backend", None)
@@ -572,7 +573,7 @@ def _fallback_view(identity):
     origin = public_local_origin(endpoint) or None
     # Match the primary used by local_fallback._choices, even if discovery
     # has a different display name. Never include a private endpoint path.
-    primary = getattr(router_, "_local_model", None) or None
+    primary = (getattr(router_, "_local_model", None) if task is None else _task_primary(router_, task)) or None
     if any(not _displayable_model(row["model"]) for row in rows):
         raise ValueError("unavailable fallback model")
     if not _displayable_model(primary):
@@ -581,17 +582,58 @@ def _fallback_view(identity):
     blocked = None
     if not origin or not primary or fallback_problem([{"provider": provider, "origin": origin, "model": primary}]):
         blocked = "no_local_route"
-    elif manager is not None and getattr(manager, "enabled", True):
+    elif task is None and manager is not None and getattr(manager, "enabled", True):
         blocked = "residency_manager"
-    elif managed_scope.setting_pin("llm", "default_model", policy) is not None:
+    elif (managed_scope.setting_pin("llm", "default_model", policy) is not None if task is None
+          else task_model_pinned(task, current=policy)):
         blocked = "pinned_primary"
     view = {"profile": profile, "scope": scope, "provider": provider, "origin": origin,
             "primary": primary, "managed": managed, "blocked": blocked, "rows": rows}
+    if task is not None:
+        view.update(_task_fallback_terms(task))
     if blocked != "no_local_route":
         view["primary_row"] = _saved_selectors(view).get(wire_model(provider, primary))
     payload = json.dumps([str(settings_db.DB_PATH), endpoint, view], sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    # Below the revision, as in _auxiliary_view: what happened never makes a tab stale.
+    from agents.core.llm.auxiliary_routes import last_outcome
+    from agents.core.llm.model_rests import Rests
+
+    view["resting"] = Rests().listed()
+    view["notes"] = [_row_note(router_, task, row) for row in rows]
+    if task is not None:
+        view["last"] = last_outcome(task)
     return view
+
+
+def _task_primary(router_, task):
+    from agents.core.llm.auxiliary_text import resolve_auxiliary_model
+
+    return resolve_auxiliary_model(task, None if task == "session_title" else getattr(router_, "active_model", None))
+
+
+def _task_fallback_terms(task):
+    """What a cloud row of this task's list would be sent, or why it cannot have one."""
+    from agents.core.llm import auxiliary_routes as routes
+
+    chosen = routes.configured_route(task) if task in routes.CLOUD_TASKS else None
+    return {"task": task, "local_only_reason": routes.LOCAL_ONLY.get(task, ""), "sends": routes.SENDS.get(task, ""),
+            "chosen": None if chosen is None else {"provider": chosen.provider, "model": chosen.model}}
+
+
+def _row_note(router_, task, row):
+    """Why a row would not be used now whoever is talking, or an empty text."""
+    from agents.core.llm import auxiliary_routes as routes
+    from agents.core.llm.local_fallback import local_slot
+
+    if "host" not in row:
+        connected = local_slot(router_, row["provider"], row["origin"]) is not None
+        return "" if connected else "The hub is not connected to this local server."
+    if task is None:
+        return ""
+    setting = getattr(get_orch(), "get_setting", None)
+    off = routes.features_off(task, setting) if callable(setting) else ()
+    return routes.hold_text(routes.standing_hold(router_, task, row["provider"], row["model"], off=off), off)
 
 
 def _saved_selectors(view):
@@ -623,15 +665,17 @@ async def _fallback_catalog(view):
     return list(choices.values())
 
 
-def _cloud_fallback_catalog():
+def _cloud_fallback_catalog(task=None):
     """Cloud providers with a key on this hub, for a fallback row. No provider is contacted."""
+    from agents.core.llm.auxiliary_routes import provider_allowed
     from agents.core.llm.fallback_settings import cloud_fallback_providers, provider_host
     from agents.core.llm.providers import provider_catalog
 
     known = cloud_fallback_providers()
     rows = []
     for item in provider_catalog():
-        host = provider_host(item["id"]) if item["id"] in known and item["configured"] else ""
+        usable = item["configured"] and item["id"] in known and (task is None or provider_allowed(task, item["id"]))
+        host = provider_host(item["id"]) if usable else ""
         if host:
             models = [m for m in dict.fromkeys(_known_models(item)) if m]
             rows.append({"provider": item["id"], "name": item["display_name"], "host": host, "models": models})
@@ -651,20 +695,23 @@ def _known_models(item):
     return [m for m in models if _displayable_model(m) and (offered is None or m in offered)]
 
 
-def _edit_fallbacks(identity, edit):
+def _edit_fallbacks(identity, edit, task=None):
     from agents.core.llm.fallback_settings import (
         fallback_problem,
         is_cloud_row,
         provider_host,
+        read_auxiliary_fallbacks,
+        task_list_problem,
         wire_model,
     )
 
-    view = _fallback_view(identity)
+    view = _fallback_view(identity, task)
     if view["managed"] or edit.revision != view["revision"]:
         return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
     rows = edit.rows
     invalid = nocache_json({"error": "invalid_local_fallbacks"}, status_code=422)
-    if (rows and not edit.acknowledge_context) or fallback_problem(rows):
+    problem = fallback_problem(rows) if task is None else task_list_problem(task, rows)
+    if (rows and not edit.acknowledge_context) or problem:
         return invalid
     for row in rows:
         # Keep or remove entries for inactive routes without authorizing new ones there.
@@ -681,12 +728,19 @@ def _edit_fallbacks(identity, edit):
                 or not _displayable_model(row["model"])
                 or wire_model(provider, row["model"]) == wire_model(provider, view["primary"])):
             return invalid
-    values = {"local_fallbacks": rows}
-    if validate_category("llm", values) or route_only_problems("llm", values):
+    if task is None:
+        before, values = view["rows"], {"local_fallbacks": rows}
+        if route_only_problems("llm", values):
+            return invalid
+    else:       # one task's list changes; the others stay as they are
+        before = read_auxiliary_fallbacks()
+        values = {"auxiliary_fallbacks": {**{name: kept for name, kept in before.items() if name != task},
+                                          **({task: rows} if rows else {})}}
+    if validate_category("llm", values):
         return invalid
     refused = _confirm_choices(values, confirm_expensive=edit.confirm_expensive,
                                acknowledge_training=edit.acknowledge_training, surface="fallbacks",
-                               current=lambda key: view["rows"])
+                               current=lambda key: before)
     if refused is not None:
         return refused
     if put_category("llm", values) != (1, []):
@@ -694,16 +748,27 @@ def _edit_fallbacks(identity, edit):
     return None
 
 
+def _known_task(task):
+    """The background task a request names, None for the conversation, or 404."""
+    from agents.core.llm.auxiliary_text import _TASKS
+
+    if task and task not in _TASKS:
+        raise HTTPException(404, "unknown task")
+    return task or None
+
+
 @router.get("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)])
-async def admin_local_fallbacks(request: Request, include_models: bool = False):
-    """Review the saved order. Only an explicit catalog request lists local models and
-    the cloud providers that have a key."""
+async def admin_local_fallbacks(request: Request, include_models: bool = False, task: str = ""):
+    """Review the saved order: the conversation's, or with ``task`` that background task's own
+    (H635). It also names the models that rest after a failure (H606). Only an explicit catalog
+    request lists local models and the cloud providers that have a key."""
+    task = _known_task(task)
     identity = getattr(request.app.state, "runtime_profile", (None, None))
     try:
-        view = await asyncio.to_thread(_fallback_view, identity)
+        view = await asyncio.to_thread(_fallback_view, identity, task)
         if include_models:
             view["models"] = await _fallback_catalog(view)
-            view["cloud"] = [] if view["managed"] else await asyncio.to_thread(_cloud_fallback_catalog)
+            view["cloud"] = [] if view["managed"] else await asyncio.to_thread(_cloud_fallback_catalog, task)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
         return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
     return nocache_json(view)
@@ -712,10 +777,24 @@ async def admin_local_fallbacks(request: Request, include_models: bool = False):
 @router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard), Depends(edited_profile)], openapi_extra={
     "requestBody": {"required": True, "content": {"application/json": {"schema": FallbackEdit.model_json_schema()}}},
 })
-async def admin_edit_local_fallbacks(request: Request):
-    """Replace the reviewed order under the same settings lock as terminal edits."""
-    return await _reviewed_model_write(request, FallbackEdit, _edit_fallbacks, admin_local_fallbacks,
-                                       "local_fallbacks", "local_fallbacks", "invalid_local_fallbacks")
+async def admin_edit_local_fallbacks(request: Request, task: str = ""):
+    """Replace one reviewed order under the same settings lock as terminal edits."""
+    task = _known_task(task)
+    key = "local_fallbacks" if task is None else "auxiliary_fallbacks"
+    return await _reviewed_model_write(request, FallbackEdit, partial(_edit_fallbacks, task=task),
+                                       partial(admin_local_fallbacks, task=task or ""),
+                                       key, "local_fallbacks", "invalid_local_fallbacks")
+
+
+@router.delete("/api/admin/local-fallbacks/rests", dependencies=[Depends(admin_guard), Depends(edited_profile)])
+async def admin_end_model_rests(request: Request, task: str = ""):
+    """H606: ask every model again from the next message on, those resting after a failure too."""
+    from agents.core.llm import model_rests
+
+    task = _known_task(task)
+    if not await asyncio.to_thread(model_rests.end):
+        return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
+    return await admin_local_fallbacks(request, task=task or "")
 
 
 # ── built-in cloud models (H031) ─────────────────────────────────────────────────

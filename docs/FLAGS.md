@@ -1373,6 +1373,12 @@ to a cloud. Use is recorded as `background:<task>` in the cost ledger. The
 `JARVIS_AUX_*` settings name the local model used when a task stays local. Console →
 Admin → Model Panel edits both, along with the main model and ensembles.
 
+**Fallback lists of background tasks (H635).** `llm.auxiliary_fallbacks` holds
+`{task: rows}`, at most four rows each, apart from the conversation's `llm.local_fallbacks`.
+`GET` and `PUT /api/admin/local-fallbacks?task=TASK` and `nerva config fallbacks --task TASK`
+are its only writers. `review`, `soul_description`, `oneshot` and the acquisition tasks accept
+local rows only. See [the guide](model-fallbacks.md#order-the-fallback-models-of-a-background-task).
+
 SOUL drafts also require a proven direct loopback LM Studio or Ollama transport;
 their private persona text is checked against the selected model, prompt and
 request budget at dispatch.

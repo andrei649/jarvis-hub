@@ -552,6 +552,9 @@ class HybridRouter(LLMRouter):
                     await self._close_backend(_prev)
                 setattr(self, _attr, None)
         await replace_backends(self)        # H379: rebuilt from the current keys on next use
+        from .model_rests import end_refused
+
+        end_refused()                       # H606: a key that was refused may have been replaced
         # Resolve the connectivity knobs (/admin) before probing so the base
         # detect() honors them: backend pin + URLs.  Explicit process-level URL
         # overrides take precedence so operators and hermetic test runners can

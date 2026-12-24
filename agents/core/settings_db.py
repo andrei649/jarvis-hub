@@ -283,6 +283,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # one stays on this machine. Only PUT /api/model/auxiliary writes it (ROUTE_ONLY).
     dict(category="llm", key="auxiliary_routes", value={}, label="Background tasks allowed a cloud provider (empty = all local)", kind="json"),
     dict(category="llm", key="local_fallbacks", value=[], label="Ordered fallback models, local or cloud (opt-in; at most 4)", kind="json"),
+    # H635 - {task: rows}: the ordered fallback models of a background task, apart from the
+    # conversation's list. Written where the owner accepts what each row may receive (ROUTE_ONLY).
+    dict(category="llm", key="auxiliary_fallbacks", value={}, label="Ordered fallback models per background task (opt-in; at most 4 each)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
@@ -1941,6 +1944,9 @@ ROUTE_ONLY: dict[tuple[str, str], str] = {
     # H379 — a background route sends conversation text to a cloud: its route says what
     # leaves, asks for that acknowledgement and records it before anything is stored.
     ("llm", "auxiliary_routes"): "Console → Admin → Model Panel (PUT /api/model/auxiliary)",
+    # H635 — a cloud row of these lists sends the same text, so it asks for the same consent.
+    ("llm", "auxiliary_fallbacks"): ("Console → Model Setup → Task models (PUT /api/admin/local-fallbacks), "
+                                     "or nerva config fallbacks --task TASK"),
 }
 
 
@@ -1972,6 +1978,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("llm", "howard_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
     ("llm", "auxiliary_routes"): _MODEL_CHOICE,
+    ("llm", "auxiliary_fallbacks"): _MODEL_CHOICE,
     ("llm", "local_fallbacks"): _MODEL_CHOICE,
     ("llm", "claude_model"): _MODEL_CHOICE,
     ("llm", "gemini_model"): _MODEL_CHOICE,
@@ -2137,7 +2144,7 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     """H255 — what a write of *value* stores over the row now holding *stored_json*: the
     stored ``${…}`` reference wherever *value* is what it expands to, so a save never
     writes the expanded secret (Hermes ``_preserve_env_ref_templates``)."""
-    if (cat, key) in {("llm", "auxiliary_models"), ("llm", "auxiliary_routes")}:
+    if cat == "llm" and key in ("auxiliary_models", "auxiliary_routes", "auxiliary_fallbacks"):
         # A form can echo the effective map. Keep each managed task's underlying
         # profile choice so removing the pin restores it, even on a sibling edit.
         pin = _managed().setting_pin(cat, key)
@@ -2253,6 +2260,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "local_fallbacks"):
             from .llm.fallback_settings import fallback_problem
             err = fallback_problem(value)
+        if err is None and (cat, key) == ("llm", "auxiliary_fallbacks"):
+            from .llm.fallback_settings import auxiliary_fallbacks_problem
+            err = auxiliary_fallbacks_problem(value)
         if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
             from .tool_profiles import settings_problem as _toolset_problem
             err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles

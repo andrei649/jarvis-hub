@@ -53,6 +53,18 @@ LOCAL_ONLY = MappingProxyType({
     "soul_description": "It reads an agent's identity file, so it stays on this machine.",
     "oneshot": "Side questions and plugin calls can carry any conversation, so they stay on this machine.",
 })
+#: What leaves this machine when a task is given a cloud provider.
+_FROM_YOU = (": whatever is sent from the chat page, the terminal, an API client or a channel, pasted and piped "
+             "text included.")
+SENDS = MappingProxyType({
+    "session_title": "The first message of a new conversation, to name it" + _FROM_YOU,
+    "query_rewrite": "Your current message, to phrase the memory search" + _FROM_YOU,
+    "compression": ("Earlier turns of a conversation held on a channel, to summarise them. Never a conversation "
+                    "that has a message from the chat page, the terminal or an API client, a message you did not "
+                    "send yourself, or an answer that drew on a tool, saved memory, looked-up data, a file or a "
+                    "command."),
+    "vision": "The image and the question asked about it.",
+})
 #: What the vision role's resolvers can use from a saved choice.
 VISION_PROVIDERS = ("openrouter", "deepinfra")
 #: These pick an image model from their own catalog when none is named.
@@ -76,6 +88,7 @@ HOLDS = MappingProxyType({
     "private_turn": "The turn read private memory.",
     "guest": "The turn belongs to a guest.",
     "web_history": "The conversation has web chat turns, which leave only with your choice on each message.",
+    "address": "The provider now answers from another address than the one you accepted.",
     "consent": "The provider's data handling, or today's cloud limit, refused it.",
     "failed": "The provider did not answer.",
     "data_ack": "Acknowledge this provider's data handling under Trust before it is used.",
@@ -106,8 +119,9 @@ class AuxRoute:
     task: str
     provider: str
     model: str
-    source: str            # "managed setting" | "profile"
+    source: str            # "managed setting" | "profile" | "fallback"
     default_model: bool    # the model is the provider's own default
+    host: str = ""         # H635: a row of the task's fallback list, and the host accepted for it
 
 
 @dataclass(frozen=True)
@@ -215,6 +229,23 @@ def cloud_route(task: str) -> AuxRoute | None:
     except Exception:  # noqa: BLE001 - fail closed: no readable choice means local
         logger.warning("background routes unreadable; %s stays local", task)
         return None
+
+
+def fallback_routes(task: str) -> list[AuxRoute]:
+    """H635: the cloud rows of the task's fallback list, in order."""
+    from .fallback_settings import is_cloud_row, task_fallbacks
+
+    if task not in CLOUD_TASKS:
+        return []
+    return [_row_route(task, row) for row in task_fallbacks(task) if is_cloud_row(row)]
+
+
+def _row_route(task: str, row: dict) -> AuxRoute:
+    return AuxRoute(task, row["provider"], row["model"], "fallback", False, row["host"])
+
+
+def _still_chosen(route: AuxRoute) -> bool:
+    return route in fallback_routes(route.task) if route.host else cloud_route(route.task) == route
 
 
 def vision_from_environment() -> bool:
@@ -380,13 +411,13 @@ def configured_backends(router):
     """``(backend, model)`` for each configured text route, so the data-handling panel can
     show its policy and take the owner's consent before the first call."""
     for task in CLOUD_TASKS:
-        route = cloud_route(task)
-        if route is None:
-            continue
-        try:
-            yield route_backend(router, route.provider, route.model), route.model
-        except RouteHeld:
-            continue
+        for route in (cloud_route(task), *fallback_routes(task)):
+            if route is None:
+                continue
+            try:
+                yield route_backend(router, route.provider, route.model), route.model
+            except RouteHeld:
+                continue
 
 
 def features_off(task: str, setting: Callable[[str, Any], Any]) -> tuple[str, ...]:
@@ -469,7 +500,7 @@ def hold_reason(router, route: AuxRoute, agents, caller: Caller) -> str | None:
         return "private_turn"
     if not allowed(KIND_PROVIDER, route.provider, principal=caller.principal, origin=caller.origin):
         return "guest"
-    if cloud_route(route.task) != route:
+    if not _still_chosen(route):
         return "consent"        # the owner changed or withdrew it while the call was prepared
     return None
 
@@ -478,9 +509,11 @@ _LAST: dict[str, dict] = {}
 _LAST_LOCK = threading.Lock()
 
 
-def _note(task: str, *, local: bool, reason: str = "") -> None:
+def note_outcome(task: str, *, local: bool, reason: str = "", provider: str = "", model: str = "", tried=()) -> None:
+    """The receipt of one run: who answered (empty: nobody), and each model that did not and why."""
     with _LAST_LOCK:
-        _LAST[task] = {"route": "local" if local else "cloud", "reason": reason, "at": time.time()}
+        _LAST[task] = {"route": "local" if local else "cloud", "reason": reason, "at": time.time(),
+                       "provider": provider, "model": model, "tried": [dict(row) for row in tried]}
 
 
 def last_outcome(task: str) -> dict | None:
@@ -967,6 +1000,7 @@ async def _generate_cloud(router, route: AuxRoute, *, agents, caller, session_id
 
     from . import data_handling
     from .base import is_degraded_reply
+    from .fallback_settings import endpoint_host
     from .model_roles import _origin
 
     held = hold_reason(router, route, agents, caller) or _prompt_hold(route.task, prompt)
@@ -975,8 +1009,11 @@ async def _generate_cloud(router, route: AuxRoute, *, agents, caller, session_id
     backend = route_backend(router, route.provider, route.model)
     target = data_handling.resolve(router, backend, route.model)
     native, profile = data_handling._provider(router, backend)
-    origin = _origin(getattr(native, "_signed_base", None) or getattr(native, "base_url", None)
-                     or getattr(native, "endpoint", None) or profile.default_base_url)
+    address = (getattr(native, "_signed_base", None) or getattr(native, "base_url", None)
+               or getattr(native, "endpoint", None) or profile.default_base_url)
+    origin = _origin(address)
+    if route.host and endpoint_host(address) != route.host:
+        raise RouteHeld("address")
     if target.provider != route.provider or not target.scope or origin is None:
         raise RouteHeld("provider_unavailable")
     label = ROUTE_PREFIX + route.provider
@@ -1010,36 +1047,46 @@ async def generate_auxiliary(
 
     *agents* names every agent the conversation belongs to; ``None`` (or nobody) means the
     caller cannot say, and the call stays local, as it does when *agents* raises
-    :class:`RouteHeld`. *on_cloud* is told when the answer came from the cloud route. A
-    cloud failure falls back to the local model; a local failure never falls forward to a
-    cloud."""
+    :class:`RouteHeld`. *on_cloud* is told when the answer came from a cloud.
+
+    The chosen model is asked first, then the owner's list for this task (H635), then the
+    task's own local model if it was not the chosen one. Without a list a cloud failure falls
+    back to the local model and a local failure never falls forward to a cloud."""
+    from . import auxiliary_chain
     from .auxiliary_text import generate_local_auxiliary
-    from .data_handling import DataHandlingRefused
+    from .fallback_settings import task_fallbacks
 
     route = cloud_route(task) if current_selection() is None else None
-    if route is not None:
-        try:
-            answer = await _generate_cloud(
-                router, route, agents=await agents(), caller=caller or capture_caller(),
-                session_id=session_id, system=system, prompt=prompt, max_tokens=max_tokens,
-                temperature=temperature, summary_idle=summary_idle)
-        except RouteHeld as held:
-            reason = held.code
-        except DataHandlingRefused:
-            reason = "consent"
-        except Exception as exc:  # noqa: BLE001 - the local model is the fallback
-            logger.warning("background route failed for %s: %s", task, type(exc).__name__)
-            reason = "failed"
-        else:
-            _note(task, local=False)
-            if on_cloud is not None:
-                on_cloud()
-            return answer
-        _note(task, local=True, reason=reason)
-        logger.info("background task %s stayed local: %s", task, reason)
-    return await generate_local_auxiliary(
-        router, task, system=system, prompt=prompt, max_tokens=max_tokens, temperature=temperature,
-        summary_idle=summary_idle, json_schema=json_schema)
+    rows = task_fallbacks(task) if current_selection() is None else []
+    request = {"system": system, "prompt": prompt, "max_tokens": max_tokens, "temperature": temperature,
+               "summary_idle": summary_idle, "json_schema": json_schema}
+    if route is None and not rows:
+        return await generate_local_auxiliary(router, task, **request)
+    who, asked = caller or capture_caller(), []
+
+    async def conversation():
+        if not asked:
+            asked.append(await agents())
+        return asked[0]
+
+    def cloud_step(one: AuxRoute):
+        async def ask(_on_token):
+            return await _generate_cloud(
+                router, one, agents=await conversation(), caller=who, session_id=session_id, system=system,
+                prompt=prompt, max_tokens=max_tokens, temperature=temperature, summary_idle=summary_idle)
+
+        return auxiliary_chain.Step(one.provider, one.host or _provider_place(one.provider), one.model, ask, cloud=True)
+
+    steps = auxiliary_chain.row_steps(router, task, rows, request, lambda row: cloud_step(_row_route(task, row)))
+    own = auxiliary_chain.own_step(router, task, request)
+    steps = [own, *steps] if route is None else [cloud_step(route), *steps, own]
+    return await auxiliary_chain.in_order(router, task, steps, on_cloud=on_cloud, resting=bool(rows))
+
+
+def _provider_place(provider: str) -> str:
+    from .fallback_settings import provider_host
+
+    return provider_host(provider)
 
 
 # ── what the owner sees ───────────────────────────────────────────────────────────
@@ -1078,11 +1125,11 @@ def provider_choices() -> list[dict]:
 __all__ = [
     "AuxRoute", "CLOUD_TASKS", "Caller", "ConversationAgents", "FEATURES", "FILE_TOOLS", "HOLDS", "LOCAL_ONLY",
     "OTHER_TEXT", "ROUTE_PREFIX", "RouteConfigError",
-    "RouteHeld", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "cloud_route",
+    "RouteHeld", "SENDS", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "cloud_route",
     "cloud_text_built",
     "configured_backends", "configured_route", "default_model", "features_off", "generate_auxiliary", "hold_reason",
-    "hold_text", "hub_hold", "last_outcome", "ledger_name", "metered", "note_file", "note_other_source",
-    "note_other_text", "note_tool_answer", "own_message", "prompt_built",
+    "fallback_routes", "hold_text", "hub_hold", "last_outcome", "ledger_name", "metered", "note_file", "note_other_source",
+    "note_other_text", "note_outcome", "note_tool_answer", "own_message", "prompt_built",
     "prompt_read", "provider_allowed", "provider_choices", "public_origin", "route_backend", "routes_problem", "saved_routes",
     "standing_hold", "turn_agents", "turn_other_text", "turn_sources_mixed", "turn_text_built", "vision_env", "vision_from_environment",
 ]

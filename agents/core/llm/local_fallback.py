@@ -19,6 +19,10 @@ physical request:
 
 A row that may not be used, or that the conversation does not fit, is skipped and the
 turn's notice says why.
+
+A model that failed rests for a while (H606, ``model_rests``): the next generation starts at
+the first one that does not. A resting model, the primary included, is asked only when no
+other one in the list can answer.
 """
 
 import asyncio
@@ -29,7 +33,7 @@ import time
 from asyncio import current_task
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .. import managed_scope, trajectory
 from ..env_config import env_flag
@@ -59,6 +63,8 @@ from .fallback_settings import (
 )
 from .job_selection import current_selection
 from .key_pools import OWN_KEY_METER, runs_on_own_key
+from .model_rests import Rests, note, reason_of
+from .model_rests import rests as failure_rests
 from .model_roles import public_local_origin
 from .physical_local import physical_local_required, physical_local_scope
 from .provider_errors import (
@@ -204,6 +210,10 @@ class Target:
     def name(self):
         return f"{self.provider}/{self.wire}"
 
+    @property
+    def rest_name(self):
+        return self.provider, self.origin or self.host, self.wire
+
 
 def _owner_turn():
     """Only the owner is told which models were skipped and why."""
@@ -271,7 +281,7 @@ def _primary_target(agent, backend, model):
     provider = getattr(profile, "id", "") or ("gemini" if native is router._gemini_backend else "anthropic")
     if _pinned(*_model_settings(provider)):
         return None
-    return Target(provider, model, model, "cloud", backend, native, host="primary")
+    return Target(provider, model, model, "cloud", backend, native, host=_slot_host(native, provider))
 
 
 def _slot_host(native, provider):
@@ -280,6 +290,23 @@ def _slot_host(native, provider):
     base = (getattr(native, "_signed_base", None) or getattr(native, "base_url", None)
             or getattr(native, "endpoint", None))
     return endpoint_host(base) if base else provider_host(provider)
+
+
+def _row_name(row):
+    """The name a row's model rests under: the one :class:`Target` gives it."""
+    provider, model = row["provider"], row["model"]
+    if is_cloud_row(row):
+        return provider, row["host"], model
+    return provider, row["origin"], wire_model(provider, model)
+
+
+def local_slot(router, provider, origin):
+    """The router's own connection to this local server, or None when it has none."""
+    slots = [getattr(router, "_backend", None)]
+    if getattr(router, "_ollama_available", False) is True:
+        slots.append(getattr(router, "_ollama_backend", None))
+    return next((slot for slot in slots if _LOCAL_PROVIDERS.get(type(slot)) == provider
+                 and public_local_origin(slot.base_url) == origin), None)
 
 
 def _cloud_adapter(router, provider, model):
@@ -317,7 +344,10 @@ class ModelOrder:
         self.client = primary.native.client if primary.origin else None
         self.rows = rows
         self.target = primary
-        self.position = 0      # the next row to look at
+        self.queue = list(rows)   # the rows still to look at
+        self.resting = []         # rows passed over because they rest, asked when nothing else is left
+        self.rests = Rests()
+        self.failed_now = set()   # the names that got a rest from this generation
         self.index = 0         # how many alternatives were tried
         self.active = True
         self.sent_prompt = prompt        # the user text the current target was given
@@ -332,6 +362,9 @@ class ModelOrder:
         self.calls = [ModelCalls(primary.model, primary.route, endpoint=endpoint_meter(primary.backend))]
         self._called = primary     # the target of ``calls[-1]``
         self.request_tokens = 0    # estimated size of the text request about to be sent
+        self.unasked = True        # no model was chosen for a request yet
+        self._last_round = False   # the models that rest are being asked after all
+        self._started_at = ""      # why the primary was passed over, for the first notice
         self._owned = []
 
     # The tool loop and the text loop read the current target through these.
@@ -396,11 +429,7 @@ class ModelOrder:
             return "the model manager controls local models"
         if _pinned_elsewhere(provider, model, cloud=False):
             return "the local model is pinned"
-        slots = [getattr(router, "_backend", None)]
-        if getattr(router, "_ollama_available", False) is True:
-            slots.append(getattr(router, "_ollama_backend", None))
-        native = next((slot for slot in slots if _LOCAL_PROVIDERS.get(type(slot)) == provider
-                       and public_local_origin(slot.base_url) == row["origin"]), None)
+        native = local_slot(router, provider, row["origin"])
         if native is None:
             return "that local server is not connected"
         route = "local" if self.primary.origin else "local-fallback"
@@ -429,6 +458,13 @@ class ModelOrder:
                 return "this agent only uses cloud models"
         return Target(provider, model, model, route, self._guarded(native), native, host=row["host"], owned=owned)
 
+    def _primary_route(self):
+        router, native = self.agent.llm_router, self.primary.native
+        if self.primary.origin:
+            return self.primary.route
+        return ("claude" if native is getattr(router, "_claude_backend", None)
+                else "cloud-fallback" if native is getattr(router, "_gemini_backend", None) else "cloud-compatible")
+
     def _guarded(self, native):
         if native is self.primary.native:
             return self.primary.backend
@@ -436,14 +472,18 @@ class ModelOrder:
         return bind_guardrails(primary if type(primary) is GuardrailsEngine else None, native)
 
     def _candidate(self, row, messages):
-        """A usable :class:`Target` with the prompt it may see, or the reason it is skipped."""
+        """A usable :class:`Target`, or the reason it is skipped. The primary stands in the
+        queue as itself when it was passed over because it rests."""
         router = self.agent.llm_router
-        target = self._cloud_target(row) if is_cloud_row(row) else self._local_target(row)
+        if row is self.primary:
+            target = (self._cloud_refusal() if row.cloud else "") or replace(row, route=self._primary_route())
+        else:
+            target = self._cloud_target(row) if is_cloud_row(row) else self._local_target(row)
+            if not isinstance(target, str) and (target.provider, target.wire, target.origin) == (
+                    self.primary.provider, self.primary.wire, self.primary.origin):
+                return ""   # the model this generation was routed to; nothing to report
         if isinstance(target, str):
             return target
-        if (target.provider, target.wire, target.origin) == (
-                self.primary.provider, self.primary.wire, self.primary.origin):
-            return ""   # the model that already failed; nothing to report
         if not router.is_model_approved(self.agent.id, target.model):
             return "the model is not approved for this agent"
         if target.provider in self.refused:
@@ -512,32 +552,19 @@ class ModelOrder:
             return "the conversation does not fit this model"
         return prompt, rows
 
-    def advance(self, reply, failures, usage_sink, messages=None, fits=None):
-        """Move to the next usable row after a failed call. False when the turn ends here.
-
-        *messages* is the tool transcript, updated for the new model. ``fits(target, request)``
-        says whether the new model's context window holds the prompt text or the transcript.
-        """
-        if self.position >= len(self.rows) or not is_backend_failure_reply(reply) or not failures:
-            return False
-        failure = failures[-1]
-        # A signed cloud provider notes its failures under its adapter's name.
-        if ((self.target.origin and failure.provider != self.target.provider)
-                or failure.model != self.target.model):
-            return False
-        move = moves_chain(failure)
-        if self.target.origin and move != "provider" and (len(failures) != 1 or not failure.retryable_local):
-            return False
-        if not move or not self.current():
-            return False
-        reason = f"HTTP {failure.status}" if failure.status else "connection failed"
-        if move == "provider":
-            self.refused.add(self.target.provider)
-        skipped = []
-        while self.position < len(self.rows):
-            row = self.rows[self.position]
-            self.position += 1
-            name = f"{row['provider']}/{row['model']}"
+    def _next(self, messages, fits, *, rested=True):
+        """``(target, prompt, transcript, reason per skipped row)`` for the next usable model, or
+        None in place of the target. With *rested*, the models that rest come last."""
+        skipped, passed = [], []
+        while self.queue or (rested and self.resting):
+            if not self.queue:
+                self.queue, self.resting, passed, self._last_round = self.resting, [], [], True
+            row = self.queue.pop(0)
+            name = self.primary.rest_name if row is self.primary else _row_name(row)
+            if not self._last_round and (rest := self.rests.of(*name)) is not None:
+                self.resting.append(row)
+                passed.append(f"{name[0]}/{name[2]}: {rest.words()}")
+                continue
             try:
                 target = self._candidate(row, messages)
             except managed_scope.ManagedUnreadable:
@@ -545,22 +572,84 @@ class ModelOrder:
             placed = target if isinstance(target, str) else self._place(target, messages, fits)
             if isinstance(placed, str):
                 if placed:
-                    skipped.append(f"{name}: {placed}")
+                    skipped.append(f"{name[0]}/{name[2]}: {placed}")
                 continue
-            prompt, rows = placed
-            if rows is not None:
-                messages[:] = rows
-            self.failed.append(f"{self.target.name} ({reason})")
-            self.skipped.extend(skipped)
-            self._skipped_now = skipped
-            self._reason = reason
-            self.sent_prompt, self.cloud_dispatch, self.dropped_history = prompt
-            if not self.merge:
-                from .auxiliary_routes import prompt_read
+            return target, *placed, skipped + passed
+        return None, None, None, skipped + passed
 
-                prompt_read(self.sent_prompt)   # H066: a local model gets what a cloud one was not sent
-            self.target = target
-            self.index += 1
+    def _move(self, target, prompt, rows, messages, skipped, reason):
+        if rows is not None:
+            messages[:] = rows
+        self.failed.append(f"{self.target.name} ({reason})")
+        self.skipped.extend(skipped)
+        self._skipped_now = skipped
+        self._reason = reason
+        self.sent_prompt, self.cloud_dispatch, self.dropped_history = prompt
+        if not self.merge:
+            from .auxiliary_routes import prompt_read
+
+            prompt_read(self.sent_prompt)   # H066: a local model gets what a cloud one was not sent
+        self.target = target
+        self.index += 1
+
+    def begin(self, messages=None, fits=None):
+        """Before the first request: when the primary rests, start at the first model that does
+        not (H606). True when the generation starts there; the primary then waits its turn
+        behind the list."""
+        self.unasked = False
+        rest = self.rests.of(*self.primary.rest_name)
+        # H496: a guest's own key does not rest because the owner's account did.
+        if rest is None or runs_on_own_key(self.primary.backend) or not self.current():
+            return False
+        target, prompt, rows, skipped = self._next(messages, fits, rested=False)
+        if target is None:
+            self.queue, self.resting = list(self.rows), []
+            return False
+        self.resting.insert(0, self.primary)
+        self._started_at = rest.words()
+        self._move(target, prompt, rows, messages, skipped, rest.words())
+        return True
+
+    def failed_call(self, reply, failures):
+        """The failure the current model's call ended in, or None. It starts the model's rest."""
+        if not is_backend_failure_reply(reply) or not failures:
+            return None
+        failure = failures[-1]
+        # A signed cloud provider notes its failures under its adapter's name.
+        if ((self.target.origin and failure.provider != self.target.provider)
+                or failure.model != self.target.model):
+            return None
+        # H496: what a guest's own key ran into says nothing about the owner's.
+        if failure_rests(failure) and self.current() and not runs_on_own_key(self.target.backend):
+            note(*self.target.rest_name, failure)
+            self.failed_now.add(self.target.rest_name)
+        return failure
+
+    def answered(self):
+        """The current model answered: it rests no longer."""
+        self.rests.answered(*self.target.rest_name, failed=self.target.rest_name in self.failed_now)
+
+    def advance(self, reply, failures, usage_sink, messages=None, fits=None):
+        """Move to the next usable row after a failed call. False when the turn ends here.
+
+        *messages* is the tool transcript, updated for the new model. ``fits(target, request)``
+        says whether the new model's context window holds the prompt text or the transcript.
+        """
+        failure = self.failed_call(reply, failures)
+        if failure is None or not (self.queue or self.resting):
+            return False
+        move = moves_chain(failure)
+        if (self.target.origin and move != "provider" and failure.kind != "model_not_found"
+                and (len(failures) != 1 or not failure.retryable_local)):
+            return False
+        if not move or not self.current():
+            return False
+        reason = reason_of(failure)
+        if move == "provider":
+            self.refused.add(self.target.provider)
+        target, prompt, rows, skipped = self._next(messages, fits)
+        if target is not None:
+            self._move(target, prompt, rows, messages, skipped, reason)
             if usage_sink is not None:
                 # A later answer supplies a lower bound, never the missing first call's counts.
                 with observer_scope(usage_sink) as report:
@@ -606,6 +695,7 @@ class ModelOrder:
             calls.unreported += estimate_tokens(
                 (turn.content or "") + "".join(call.raw_arguments or "" for call in turn.tool_calls))
         if answered:
+            self.answered()
             calls.answered = True
             self.local_work |= not self.target.cloud
 
@@ -657,8 +747,11 @@ class ModelOrder:
                 models[self.agent.id] = FallbackAnswer(
                     target.provider, target.wire, target.route, ", ".join(self.failed), "; ".join(self.skipped),
                     self.calls)
-            text = (f"{self.agent.id} tried {target.wire} on {target.provider} "
-                    f"after the previous model failed ({self._reason}).")
+            first = self.primary.name if _owner_turn() else "the first model"
+            why = (f"{first} is {self._started_at}" if self.index == 1 and self._started_at
+                   else f"the previous model failed ({self._reason})")
+            text = (f"{self.agent.id} asked {target.wire} on {target.provider}: {why}." if self._started_at
+                    else f"{self.agent.id} tried {target.wire} on {target.provider} after {why}.")
             if self._skipped_now and _owner_turn():
                 text += f" Skipped {'; '.join(self._skipped_now)}."
             if self.dropped_history:
@@ -797,6 +890,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
             return await target.backend.generate(model=target.model, prompt=prompt, system=instructions,
                                                  max_tokens=sized["max_tokens"], temperature=temperature)
 
+    order.begin(fits=fits)
     while True:
         held.clear()
         with provider_failure_scope() as failures:
@@ -813,10 +907,16 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
                         await emit(reply)
             else:
                 reply = await primary(emit if on_token else None)
-        if (emitted or (deadline is not None and loop.time() >= deadline)
-                or not order.advance(reply, failures, current_observer(), fits=fits)):
+        if emitted:
+            break
+        if deadline is not None and loop.time() >= deadline:
+            order.failed_call(reply, failures)
+            break
+        if not order.advance(reply, failures, current_observer(), fits=fits):
             break
 
+    if not is_backend_failure_reply(reply):
+        order.answered()
     forward_failures(failures)
     for piece in held:
         result = on_token(piece)

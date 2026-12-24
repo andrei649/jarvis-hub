@@ -149,4 +149,13 @@ describe('local task models', () => {
     expect(screen.getByText('Titluri de sesiune')).toBeTruthy();
     document.documentElement.lang = 'en';
   });
+
+  it('opens the fallback list of the task that is selected, and only when asked', async () => {
+    hub();
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'review' } });
+    expect(calls.some(c => c.url.includes('/local-fallbacks'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'If its model fails: Review' }));
+    await waitFor(() => expect(calls.some(c => c.url.endsWith('/api/admin/local-fallbacks?task=review'))).toBe(true));
+  });
 });

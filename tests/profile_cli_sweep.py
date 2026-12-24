@@ -164,6 +164,9 @@ w config fallbacks edit  < add ollama http://127.0.0.1:11434 three|save
 w config fallbacks add --accept-cloud --confirm-expensive --acknowledge-training anthropic some-model
 w config fallbacks clear
 r config fallbacks list
+w config fallbacks --task review add ollama http://127.0.0.1:11434 one
+w config fallbacks --task review remove 1
+! config fallbacks retry
 w config edit --confirm-expensive --acknowledge-training
 r config path
 r config env-path

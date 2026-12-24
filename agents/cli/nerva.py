@@ -479,6 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     task_mode.add_argument("--json", action="store_true")
     task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
     fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in fallback models for this profile, local or cloud")
+    fallbacks.add_argument("--task", default="", metavar="TASK",
+                           help="the list of one background task (see task-models) instead of the conversation's")
     fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
     fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
     fallback_list.add_argument("--json", action="store_true")
@@ -497,6 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     fallback_move.add_argument("to_position", type=int, metavar="TO")
     fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
     fallback_verbs.add_parser("clear", help="disable all configured fallbacks")
+    fallback_verbs.add_parser("retry", help="ask every model again now, those resting after a failure too")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -2659,6 +2662,7 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("Open the menu with nerva config task-models --edit")
             ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
             ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+            ctx.say("Models to ask when that one fails: nerva config fallbacks --task TASK list")
         return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
@@ -2849,6 +2853,66 @@ _FALLBACK_LIMITS = (
     "use local models never reach one. Pinned requests keep their original route.")
 _CLOUD_CONSENT = ("{provider} at {host} can then receive this profile's conversations and tool results "
                   "when an earlier model fails, and may charge for them.")
+_TASK_FALLBACK_LIMITS = (
+    "When the model of this task fails without an answer, the next one is asked. The conversation's list is "
+    "not used here, nor this one there. {terms}")
+
+
+class _FallbackList:
+    """The list a ``config fallbacks`` command is about: the conversation's, or one task's (H635)."""
+
+    def __init__(self, task: str) -> None:
+        self.task = task
+        self.key = "auxiliary_fallbacks" if task else "local_fallbacks"
+        self.name = f"llm.{self.key}" + (f".{task}" if task else "")
+
+    def read(self) -> list:
+        from agents.core.llm.fallback_settings import read_auxiliary_fallbacks, read_local_fallbacks
+
+        return read_auxiliary_fallbacks().get(self.task, []) if self.task else read_local_fallbacks()
+
+    def problem(self, rows: list) -> str | None:
+        from agents.core.llm.fallback_settings import fallback_problem, task_list_problem
+
+        return task_list_problem(self.task, rows) if self.task else fallback_problem(rows)
+
+    def value(self, rows: list) -> Any:
+        """The whole setting with this list in it."""
+        from agents.core.llm.fallback_settings import read_auxiliary_fallbacks
+
+        if not self.task:
+            return rows
+        try:
+            lists = {task: kept for task, kept in read_auxiliary_fallbacks().items() if task != self.task}
+        except ValueError:
+            if rows:
+                raise
+            lists = {}      # clearing repairs a stored value nothing can read
+        return {**lists, **({self.task: rows} if rows else {})}
+
+    def refusal(self) -> str:
+        from agents.core.llm.fallback_settings import task_pinned
+
+        if self.task and not task_pinned(self.key, self.task):
+            return ""
+        return _managed_refusal(self.name, "llm", self.key)
+
+    def consent(self, row: dict) -> str:
+        from agents.core.llm.auxiliary_routes import SENDS
+
+        if not self.task:
+            return _CLOUD_CONSENT.format(**row)
+        return (f"{row['provider']} at {row['host']} can then receive this when an earlier model fails, "
+                f"and may charge for it. {SENDS.get(self.task, '')}")
+
+    def limits(self) -> str:
+        from agents.core.llm.auxiliary_routes import LOCAL_ONLY
+
+        if not self.task:
+            return _FALLBACK_LIMITS
+        return _TASK_FALLBACK_LIMITS.format(terms=LOCAL_ONLY.get(self.task) or (
+            "A cloud model gets the text only when every agent of the conversation, the hub's cloud settings "
+            "and the provider's data terms you accepted allow it."))
 
 
 def _fallback_line(number: int, row: dict) -> str:
@@ -2891,43 +2955,65 @@ def _change_fallbacks(ns: argparse.Namespace, ctx: Context, rows: list) -> str |
     return None
 
 
+def _resting_models() -> list[dict]:
+    """The models passed over for now (H606), read from the profile's quota file if there is one."""
+    from agents.core.llm.model_rests import Rests
+    from agents.core.paths import data_path
+
+    return Rests().listed() if data_path("provider_quota.db").exists() else []
+
+
 def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     from agents.core.autonomy import mode
-    from agents.core.llm.fallback_settings import (
-        fallback_problem,
-        is_cloud_row,
-        read_local_fallbacks,
-    )
+    from agents.core.llm.auxiliary_text import _TASKS
+    from agents.core.llm.fallback_settings import is_cloud_row
     from agents.core.settings_lock import SettingsLockBusy
 
-    name = "llm.local_fallbacks"
+    if ns.task and ns.task not in _TASKS:
+        ctx.err.write(f"unknown task {ns.task}; choose one of {', '.join(_TASKS)}\n")
+        return EXIT_USAGE
+    listed = _FallbackList(ns.task)
+    name = listed.name
+    if ns.fallback_action == "retry":
+        from agents.core.llm.model_rests import end
+
+        if not end():
+            ctx.err.write("The rests of failed models could not be ended.\n")
+            return EXIT_FAILED
+        ctx.say("Every model is asked again from the next message on.")
+        return EXIT_OK
     if ns.fallback_action == "list":
         try:
-            rows = read_local_fallbacks()
+            rows = listed.read()
         except (OSError, ValueError, RuntimeError) as exc:
             ctx.err.write(f"{name}: {exc}\n")
             return EXIT_FAILED
         if ns.json:
-            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": _FALLBACK_LIMITS})
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": listed.limits(),
+                      "task": ns.task or None, "resting": _resting_models()})
         else:
-            ctx.say(f"Model fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            of = f" for {ns.task}" if ns.task else ""
+            ctx.say(f"Model fallback{of} {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
             for number, item in enumerate(rows, 1):
                 ctx.say(_fallback_line(number, item))
-            ctx.say(_FALLBACK_LIMITS)
+            for rest in _resting_models():
+                ctx.say(f"{rest['provider']}/{rest['model'] or '*'} is {rest['text']}. "
+                        "Ask it now: nerva config fallbacks retry")
+            ctx.say(listed.limits())
         return EXIT_OK
     before = None
     if ns.fallback_action == "edit":
-        reviewed = _edit_fallback_order(ns, ctx, name)
+        reviewed = _edit_fallback_order(ns, ctx, listed)
         if isinstance(reviewed, int):
             return reviewed
         before, edited = reviewed
     try:
         with mode._write_lock:
-            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            refusal = listed.refusal()
             if refusal:
                 ctx.err.write(refusal + "\n")
                 return EXIT_FAILED
-            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
+            rows = [] if ns.fallback_action == "clear" else listed.read()
             if before is not None:
                 if rows != before:
                     ctx.err.write(f"{name}: changed while you were editing; not saved\n")
@@ -2939,12 +3025,12 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
             if ns.fallback_action == "move" and ns.from_position == ns.to_position:
                 ctx.say(f"{name}: unchanged")
                 return EXIT_OK
-            problem = fallback_problem(rows)
+            problem = listed.problem(rows)
             if problem:
                 ctx.err.write(problem + "\n")
                 return EXIT_FAILED
             if ns.fallback_action == "add" and is_cloud_row(rows[-1]) and not ns.accept_cloud:
-                ctx.err.write(f"{name}: not changed — " + _CLOUD_CONSENT.format(**rows[-1])
+                ctx.err.write(f"{name}: not changed — " + listed.consent(rows[-1])
                               + " Rerun with --accept-cloud to accept that.\n")
                 return EXIT_FAILED
             if ns.fallback_action == "move" and ns.dry_run:
@@ -2952,7 +3038,7 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
                 for number, item in enumerate(rows, 1):
                     ctx.say(_fallback_line(number, item))
                 return EXIT_OK
-            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            refusal = _write_setting(settings, name, "llm", listed.key, listed.value(rows), ns)
             if refusal:
                 ctx.err.write("".join(line + "\n" for line in refusal))
                 return EXIT_FAILED
@@ -2963,25 +3049,23 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
     return EXIT_OK
 
 
-def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, name: str) -> int | tuple[list, list]:
+def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, listed: _FallbackList) -> int | tuple[list, list]:
     """Collect changes to the whole order, then one confirmation (H031): ``(before, after)``,
     or the exit code when nothing is to be saved."""
     from agents.core.llm import selection_guards as guards
-    from agents.core.llm.fallback_settings import (
-        fallback_problem,
-        is_cloud_row,
-        read_local_fallbacks,
-    )
+    from agents.core.llm.fallback_settings import is_cloud_row
+
+    name = listed.name
 
     if ctx.inp is None:
         ctx.err.write(f"{name}: edit requires input\n")
         return EXIT_FAILED
-    refusal = _managed_refusal(name, "llm", "local_fallbacks")
+    refusal = listed.refusal()
     if refusal:
         ctx.err.write(refusal + "\n")
         return EXIT_FAILED
     try:
-        before = read_local_fallbacks()
+        before = listed.read()
     except (OSError, ValueError, RuntimeError) as exc:
         ctx.err.write(f"{name}: {exc}\n")
         return EXIT_FAILED
@@ -3011,7 +3095,7 @@ def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, name: str) -> int
             ctx.say("Not understood.")
             continue
         changed = list(rows)
-        problem = _change_fallbacks(step, ctx, changed) or fallback_problem(changed)
+        problem = _change_fallbacks(step, ctx, changed) or listed.problem(changed)
         if problem:
             ctx.say(problem)
         else:
@@ -3022,9 +3106,9 @@ def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, name: str) -> int
     added = [row for row in rows if is_cloud_row(row) and row not in before]
     if added:
         for row in added:
-            ctx.say(_CLOUD_CONSENT.format(**row))
+            ctx.say(listed.consent(row))
         for finding in guards.evaluate(guards.choices_from_settings(
-                "llm", {"local_fallbacks": rows}, lambda key: before)):
+                "llm", {listed.key: listed.value(rows)}, lambda key: listed.value(before))):
             ctx.say(finding.message)
         ctx.say("Type accept to accept this and save. Anything else cancels.")
         if ctx.inp.readline().strip() != "accept":

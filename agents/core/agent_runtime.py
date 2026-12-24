@@ -1223,16 +1223,23 @@ class AgentToolRuntime:
             # H513: every round rechecks revocation after tool/profile awaits.
             # Errors propagate before provider I/O; an unreadable gate never widens.
             from .approval_outcomes import mark_invocation_outcomes_visible
-            from .chat_cloud_history import move_tool_turn, tool_model_round
+            from .chat_cloud_history import tool_model_round
             from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
             from .llm.local_fallback import forward_failures, reply_limit
             from .llm.provider_errors import provider_failure_scope
-            from .llm.provider_replay import drop_replay
             from .turn_usage import model_usage_scope
 
             # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
             latest_steering = steering
+            # H606: a primary model that rests is passed over before the turn's first request.
+            if (local_order is not None and local_order.unasked
+                    and _portable_tool_history(_plain_rows(messages))
+                    and local_order.begin(messages, partial(
+                        self._fallback_fits, agent_id=agent_id, system=system, metadata=metadata, tools=tools,
+                        offer_window=disclosure_window, owner_limit=owner_limit, staged=len(latest_steering.rows)))):
+                model, backend, images_supported = self._take_model(
+                    local_order, messages, agent_id=agent_id, system=system, metadata=metadata)
             while True:
                 switched = bool(local_order and local_order.index)
                 portable = local_order is not None and _portable_tool_history(_plain_rows(messages))
@@ -1354,17 +1361,8 @@ class AgentToolRuntime:
                         or not local_order.advance(turn.content, failures, usage_sink, messages, fits)):
                     forward_failures(failures)
                     break
-                drop_replay(messages)
-                move_tool_turn(local_order.cloud_dispatch)
-                model, backend = local_order.model, local_order.backend
-                images_supported = _tool_result_images_supported(backend)
-                if not images_supported:
-                    _detach_all_images(messages, "the model changed")
-                rebuilt = with_pruned_skill_notice(
-                    self._guided_system(system, model=model, agent_id=agent_id,
-                                        metadata=metadata, backend=backend), messages)
-                messages[0] = {**messages[0], "content": rebuilt}
-                trajectory.note_system(rebuilt)
+                model, backend, images_supported = self._take_model(
+                    local_order, messages, agent_id=agent_id, system=system, metadata=metadata)
             if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
@@ -1676,6 +1674,27 @@ class AgentToolRuntime:
             "the safety limit.",
             ToolLoopExitReason.ITERATION_LIMIT,
         )
+
+    def _take_model(self, local_order, messages, *, agent_id, system, metadata):
+        """The list moved to another model (H374): *messages* as that one can read them, and
+        ``(model, backend, whether it reads images)``."""
+        from . import trajectory
+        from .chat_cloud_history import move_tool_turn
+        from .llm.provider_replay import drop_replay
+        from .skills.tools import with_pruned_skill_notice
+
+        drop_replay(messages)
+        move_tool_turn(local_order.cloud_dispatch)
+        model, backend = local_order.model, local_order.backend
+        images = _tool_result_images_supported(backend)
+        if not images:
+            _detach_all_images(messages, "the model changed")
+        rebuilt = with_pruned_skill_notice(
+            self._guided_system(system, model=model, agent_id=agent_id,
+                                metadata=metadata, backend=backend), messages)
+        messages[0] = {**messages[0], "content": rebuilt}
+        trajectory.note_system(rebuilt)
+        return model, backend, images
 
     def _fallback_fits(self, target, rows, *, agent_id, system, metadata, tools, offer_window, owner_limit,
                        staged) -> bool:

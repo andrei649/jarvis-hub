@@ -92,8 +92,9 @@ connected.
 ## Order the fallback models
 
 The list holds up to four rows and is empty at first. After a rate limit, an
-overload, a server error, a refused key or a failed connection, the next row
-continues the same reply. Tools that already ran are not run again.
+overload, a server error, a refused key, a failed connection or a model the
+provider no longer has, the next row continues the same reply. Tools that already
+ran are not run again.
 
 ```bash
 nerva config fallbacks list
@@ -106,6 +107,29 @@ nerva config fallbacks clear
 ```
 
 The desktop has the same list under Model Setup, Local conversation fallbacks.
+
+### A model that failed rests
+
+A model that failed is passed over for 30 seconds. Each further failure doubles
+that, up to 15 minutes. If the provider names a wait itself, that wait is used,
+within the same limit. A refused key or account rests every model of the provider.
+During a rest the next message starts at the first model in the list that does not
+rest, and the reply's notice names the model that answered, the one that rests, and
+until when. So while a local model rests, a cloud row under it gets the messages.
+
+A model that rests is still asked when no other model in the list can answer. An
+answer ends the rest, and so does a reset of the provider's keys. The rest after a
+refused key also ends when the hub reads its keys again, as it does when you add one.
+Rests belong to the profile and survive a restart. `nerva config fallbacks list` and
+the desktop show them; `nerva config fallbacks retry`, or **Ask them again now** on
+the desktop, ends them all.
+
+A provider that takes too long to answer is not asked twice for one message, but it
+rests, so the next message does not wait for it.
+
+With an empty list nothing rests, and the chosen model is asked every time.
+
+### What is checked for each row
 
 Each row is checked again when it is needed. A row is skipped, and the reply's
 notice says why, when:
@@ -155,7 +179,8 @@ stopped before the provider sent its usage is not counted.
 The list is not used when:
 
 - the reply already started;
-- the provider rejected the request itself (HTTP 400, 404 or 413);
+- the provider rejected the request itself (HTTP 400, 404 or 413), unless it says
+  that it does not have the model;
 - the provider took too long to answer, or dropped the connection without an
   answer. The request may still be running there, so it is not sent twice;
 - a job or a caller pinned the model or chose a reasoning level;
@@ -164,6 +189,52 @@ The list is not used when:
 - a managed policy pins the model that failed;
 - the agent is Howard, which keeps its own local route;
 - the opt-in `memory.context_compression` prepares the turn;
-- the call is a helper task, such as naming a conversation.
+- the call is a helper task, such as naming a conversation. Those have their own
+  lists, below.
 
 A custom endpoint, a signed package or the ChatGPT plan cannot be a fallback row.
+
+## Order the fallback models of a background task
+
+Naming a conversation, rewording a memory search, reviewing a chat and the other
+background tasks each have a list of their own, empty at first. It holds up to four
+rows and is never mixed with the conversation's list, so you can put small, cheap
+models here and strong ones there.
+
+```bash
+nerva config task-models                  # the tasks, and the model of each
+nerva config fallbacks --task session_title add ollama http://localhost:11434 qwen3:1.7b
+nerva config fallbacks --task session_title add anthropic claude-haiku-4-5 --accept-cloud
+nerva config fallbacks --task session_title list
+```
+
+`--task` goes before the action, and every action above works with it. The desktop
+has the same list under Model Setup, Task models, **If its model fails**. That page
+adds models of the local server in use; the terminal also takes a model of the other
+local server.
+
+The model chosen for the task is asked first, then the list. When you gave the task a
+cloud provider on the Model Panel, the order is that provider, the list, then the
+task's local model. The next model is asked only after a failure that produced
+nothing, under the same rules as above, and failed models rest in the same way, in
+both kinds of list. After a cloud request that may still be running, only local
+models are asked.
+
+Only three tasks can have a cloud row: `session_title`, `query_rewrite` and
+`compression`. The others read whole conversations, identity files or code to run,
+and a list that names a cloud for them is refused. A cloud row is used only when all
+of this holds, judged for that row each time:
+
+- every agent of the conversation may use a cloud, and the model is approved for it;
+- the hub allows a cloud, today's cloud limit is not reached, and the turn is not a
+  guest's and holds no private memory;
+- you accepted the provider's data terms under Trust, if it asks for that;
+- the provider still answers from the host you accepted;
+- the text is what that task may send: your own message, or for a summary a
+  conversation held on a channel. A summary of a web chat stays on this computer.
+
+Otherwise the row is passed over. The desktop shows which model did the task last,
+and what became of each one before it. A policy that fixes the task's model or
+provider turns the list off, unless it fixes the list too.
+
+Reading images and judging approvals have their own settings and no list here.

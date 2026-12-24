@@ -209,7 +209,7 @@ def test_fallback_review_and_clear_are_owner_only_and_audited_by_key(client, loc
     view = response.json()
     assert view == {"profile": "studio", "scope": "named", "provider": "lm-studio",
                     "origin": "http://127.0.0.1:1234", "primary": "primary", "managed": False,
-                    "blocked": None, "primary_row": None, "rows": [], "revision": view["revision"]}
+                    "blocked": None, "primary_row": None, "rows": [], "notes": [], "resting": [], "revision": view["revision"]}
     rows = [alternative("private-small"), alternative("private-large")]
     assert save_order(client, view, rows, False).status_code == 422
     assert read_local_fallbacks() == []

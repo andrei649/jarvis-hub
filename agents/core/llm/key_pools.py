@@ -643,7 +643,7 @@ def reset(provider: str, managed_id: str | None, live: AuthProfilePool | None = 
     if managed_id is not None and all(p.key_id != managed_id for p in pool._profiles):
         raise PoolError("unknown_key", "the pool has no key with that id")
     count = max(pool.reset(managed_id), live.reset(managed_id) if live is not None else 0)
-    from . import quota
+    from . import model_rests, quota
 
     wanted = [p for p in pool._profiles if managed_id is None or p.key_id == managed_id]
     try:
@@ -652,6 +652,7 @@ def reset(provider: str, managed_id: str | None, live: AuthProfilePool | None = 
         store.release(provider, [one for p in wanted for one in _prints(p.api_key)])
     except Exception:  # noqa: BLE001
         logger.warning("the shared rate-limit holds of %s could not be cleared", provider)
+    model_rests.end_provider(provider)
     return count
 
 

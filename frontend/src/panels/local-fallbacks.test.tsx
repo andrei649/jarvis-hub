@@ -180,4 +180,46 @@ describe('local conversation fallbacks', () => {
     expect(calls.filter(c => c.method === 'PUT')[1].body.acknowledge_training).toBe(true);
     expect(await screen.findByText('Fallback order saved.')).toBeTruthy();
   });
+
+  it('names a model that rests and asks it again without losing an unsaved order', async () => {
+    const rest = { provider: 'anthropic', place: 'api.anthropic.com', model: 'claude-a', until: 1, reason: 'HTTP 503',
+      text: 'resting until 14:05:00 after HTTP 503' };
+    hub(() => ({ ...base, resting: calls.some(c => c.method === 'DELETE') ? [] : [rest], notes: ['', 'The hub is not connected to this local server.'] }));
+    render(<LocalFallbacks />);
+    expect((await screen.findByText(/resting until 14:05:00 after HTTP 503/)).textContent).toContain('anthropic/claude-a');
+    expect(screen.getByText('elsewhere').closest('li')!.textContent).toContain('not connected to this local server');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove elsewhere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask them again now' }));
+    await waitFor(() => expect(screen.queryByText(/resting until/)).toBeNull());
+    expect(calls.find(c => c.method === 'DELETE')!.url).toContain('/api/admin/local-fallbacks/rests');
+    expect(screen.queryByText('elsewhere')).toBeNull();
+  });
+
+  it('edits the list of one background task, names what a cloud would get and shows who answered last', async () => {
+    const task = { ...base, rows: [], notes: [], task: 'session_title', local_only_reason: '',
+      sends: 'The first message of a new conversation, to name it.',
+      last: { provider: 'ollama', model: 'one', tried: [{ provider: 'ollama', model: 'main', reason: 'HTTP 503' }] } };
+    hub(() => task, body => ({ ...task, revision: NEXT, notes: body.rows.map(() => ''), rows: body.rows }));
+    const plain = global.fetch;
+    global.fetch = vi.fn(async (url: any, init?: any) => String(url).includes('?include_models=true')
+      ? response({ ...task, models: [], cloud: [CLOUD] }) as any : plain(url, init));
+    render(<LocalFallbacks task="session_title" name="Session titles" />);
+    const section = await screen.findByRole('region', { name: 'Fallback models: Session titles' });
+    await waitFor(() => expect(section.textContent).toContain('answered by ollama/one'));
+    expect(section.textContent).toContain('ollama/main (HTTP 503)');
+    await addClaude('claude-b');
+    fireEvent.click(screen.getByRole('checkbox', { name: /api\.anthropic\.com can receive the text of this task .* The first message of a new conversation/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save fallback order' }));
+    await waitFor(() => expect(calls.find(c => c.method === 'PUT')?.body.acknowledge_cloud).toBe(true));
+    expect(calls.every(c => c.url.endsWith('/api/admin/local-fallbacks?task=session_title'))).toBe(true);
+  });
+
+  it('offers no cloud for a task that stays on this computer', async () => {
+    const reason = 'It reads whole conversations and writes memory, so it stays on this machine.';
+    hub(() => ({ ...base, rows: [], notes: [], task: 'review', local_only_reason: reason }));
+    render(<LocalFallbacks task="review" name="Review" />);
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'List cloud providers with a key' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'List available local models' })).toBeTruthy();
+  });
 });

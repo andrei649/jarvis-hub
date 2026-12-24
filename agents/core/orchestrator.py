@@ -5705,10 +5705,12 @@ class Orchestrator:
         def _supports_json_schema() -> bool:
             """H440 — whether the strict-local backend constrains an answer to a schema for
             the title model configured right now (a refusal is remembered per model and
-            server address, so a model swap asks again)."""
+            server address, so a model swap asks again). Not with a list of other models
+            (H635): the one that answers may not take a schema, and the prompt asks for one."""
             try:
                 from .llm.auxiliary_text import local_json_schema_supported
-                return (cloud_route("session_title") is None
+                from .llm.fallback_settings import task_fallbacks
+                return (cloud_route("session_title") is None and not task_fallbacks("session_title")
                         and local_json_schema_supported(router, "session_title"))
             except Exception:           # no local backend, a bad override: no schema
                 return False
