@@ -492,15 +492,21 @@ async def test_a_cloud_call_without_an_answer_gets_no_invented_price_off_the_tur
     async def unanswered(*args, **kwargs):
         await ask(*args, **kwargs)
         hub.orch._last_model_calls["jarvis"] = [ModelCalls("gpt-4o", "cloud", None, answered=False)]
-        return {"jarvis": f"{DailyLimitRefused.PREFIX} full]" if held else "[jarvis error: no answer]"}
+        return {"jarvis": f"{DailyLimitRefused.PREFIX}The daily limit is taken." if held else "[jarvis error: no answer]"}
 
     hub.patch.setattr(hub.orch, "_call_agents_parallel", unanswered)
+    metered, record = {}, hub.orch._record_interactions
+
+    def recorded(*args, **kwargs):
+        record(*args, **kwargs)
+        metered.update(hub.orch._last_metered_calls["jarvis"])      # the turn's own, gone after it
+
+    hub.patch.setattr(hub.orch, "_record_interactions", recorded)
     sid = await hub.orch.memory.new_session(f"h426_unanswered_{held}")
     await _say(hub, "is anybody there", sid)
     assert await after_turn.settled(hub.orch, timeout=20)
     report = ledger.daily_report()
     assert (report["rows"], report["today_usd"], report["unmeasured_calls"]) == ([], 0, 0 if held else 1)
-    metered = hub.orch._last_metered_calls["jarvis"]
     assert (metered["model"], metered["locality"], metered["priced"]) == ("gpt-4o", "cloud", held)
 
 
