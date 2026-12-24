@@ -372,6 +372,9 @@ def _delegation_line(row: dict) -> str:
         flags.append("stalled")
     if row.get("background"):
         flags.append("background")
+    if row.get("status") == "waiting":         # H491: the requests it waits for
+        asked = (row.get("result") or {}).get("pending_approvals") or []
+        flags.append("your answer to " + ", ".join(f"#{a.get('task_id')}" for a in asked if isinstance(a, dict)))
     tail = f" [{', '.join(flags)}]" if flags else ""
     return f"- {row.get('spawn_id')} ({row.get('kind')}) {row.get('status')}{tail}: {goal}"
 
@@ -385,6 +388,10 @@ def _delivery(row: dict) -> str:
         lines.append(str(result.get("output") or "").strip()[:4000] or "(no text)")
     else:
         lines.append(f"error: {result.get('error') or 'failed'} {str(result.get('detail') or '')[:300]}".strip())
+    decided = [d for d in result.get("decisions") or [] if isinstance(d, dict)]
+    if decided:                        # H491: what it went on from
+        lines.append("It went on after: " + "; ".join(
+            f"#{d.get('task_id')} {str(d.get('outcome') or '?')}" for d in decided) + ".")
     tree = result.get("worktree") if isinstance(result.get("worktree"), dict) else row.get("worktree")
     if isinstance(tree, dict) and tree.get("branch") and tree.get("kept"):
         files = ", ".join(tree.get("changed_files") or [])[:300]
@@ -404,7 +411,8 @@ async def delegations_command(ctx: Any) -> str:
         rows = await asyncio.to_thread(queue.delegation_list, limit=15)
         if not rows:
             return "No sub-agent has run yet."
-        undelivered = sum(1 for r in rows if r.get("delivered_at") is None and r.get("status") != "running")
+        undelivered = sum(1 for r in rows if r.get("delivered_at") is None
+                          and r.get("status") not in ("running", "waiting", "resumed"))
         tail = f"\n{undelivered} finished result(s) not received yet: /delegations collect." if undelivered else ""
         return "\n".join(["Recent sub-agents (newest first):", *(_delegation_line(r) for r in rows)]) + tail
     if action == "collect":

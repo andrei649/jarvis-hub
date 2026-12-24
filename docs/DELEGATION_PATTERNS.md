@@ -17,6 +17,16 @@ Every sub-agent started through `delegate_task` or `SubagentLifecycleAPI` obeys 
 4. **Untrusted output fencing**: Everything a child returns to a parent turn is marked `untrusted_output=True`, wrapped inside Nerva's untrusted-data fence, and validated against `output_schema` when supplied.
 5. **Conversation-scoped supervision**: `list`, `steer`, `stop`, and `collect` only see and act upon children spawned by the same `(parent_agent, parent_session)`. Agent-origin steers (`origin="agent"`) guide the worker's next step and can never approve human inbox tasks (`SubAgentManager.decide` requires `origin="user"`).
 
+### When a sub-agent needs an approval
+
+Nobody can answer a prompt inside a sub-agent's turn, so it never waits there. Its gated call becomes one card in the owner's inbox, titled with the action and "asked by sub-agent `<id>` of `<parent>`". Its run ends as `waiting`, its slot is free, and the parent receives `status: "waiting"` with `pending_approvals: [{task_id, title}]` instead of a sentence to interpret.
+
+When the owner has settled every request it made (approved and run, refused, expired), the next autonomy tick (60 s by default) starts one continuation: the same agent, principal, room, model pin and worktree, no tool the first run did not have, and the same brief with what was decided and what the action returned. The action itself is run by the approval queue, once; the continuation is told not to repeat it. Everything the continuation does with an effect asks again, because a tool's answer is outside data. Its result comes back once through `collect`, with `decisions`.
+
+- The hand-over is one conditional write in the queue's database, so a restart or a second hub process does not continue it twice. A hub that dies during the continuation reports that run `lost`; it is not run again by itself.
+- It keeps waiting while the approval mode is `off`, spawning is paused or halted, or every slot is taken. It ends without continuing when its agent is no longer on the hub, when the owner stops it (`POST /api/subagents/{id}/stop`; its request stays in the inbox), or after eight stops for an approval.
+- A continuation of a sub-agent that was not started from the desktop or by voice runs as the hub's own turn: it is offered tools that need approval only with `llm.internal_actuation` on.
+
 ---
 
 ## Using `SubagentLifecycleAPI` from a Plugin

@@ -778,7 +778,8 @@ class TaskQueue:
         """)
         delegation_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(subagent_delegations)")}
         for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT"),
-                              ("origin_json", "TEXT"), ("announced_at", "REAL")):
+                              ("origin_json", "TEXT"), ("announced_at", "REAL"),
+                              ("waiting_json", "TEXT")):      # H491: what it waits for, and how to go on
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
@@ -5730,10 +5731,23 @@ class TaskQueue:
         return reaped
 
     # ── G18 (H401): durable sub-agent delegation rows ─────────────────────────────
-    def delegation_start(self, row: Mapping[str, object]) -> None:
-        """Record a spawn as it starts (status ``running``)."""
+    def delegation_start(self, row: Mapping[str, object]) -> bool:
+        """Record a spawn as it starts (status ``running``).
+
+        H491 — a row with ``continues`` (the claim its caller holds on the ``waiting`` row
+        ``resumed_from``) is written only together with closing that row as ``resumed``, in
+        one transaction. False: somebody else continued it, or it was stopped, and nothing
+        was written — the caller must not run."""
         now = float(row.get("created_at") or time.time())
         with self._lock:
+            if row.get("continues"):
+                taken = self._conn.execute(
+                    "UPDATE subagent_delegations SET status='resumed', finished_at=?, resumed_by=?, waiting_json=NULL "
+                    "WHERE delegation_id=? AND status='waiting' AND resumed_by=?",
+                    (now, str(row["delegation_id"])[:80], str(row["resumed_from"]), str(row["continues"]))).rowcount
+                if taken != 1:
+                    self._conn.rollback()
+                    return False
             self._conn.execute(
                 "INSERT INTO subagent_delegations (delegation_id, spawn_id, boot_id, kind, parent, agent, "
                 "parent_session, child_session, goal, background, status, created_at, heartbeat_at, "
@@ -5751,6 +5765,77 @@ class TaskQueue:
                  _opt_text(row.get("resumed_from"), 80)),
             )
             self._conn.commit()
+            return True
+
+    def delegation_wait(self, delegation_id: str, waiting: Mapping[str, object], result: object, *,
+                        worktree: Mapping[str, object] | None = None,
+                        origin: Mapping[str, object] | None = None) -> bool:
+        """H491 — close a running row as ``waiting`` for the owner: *waiting* names the
+        requests (``tasks``) and keeps what the sub-agent needs to go on. *origin* is where
+        its result is announced once it has one. False when it was not running."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET status='waiting', waiting_json=?, result_json=?, "
+                "worktree_json=COALESCE(?, worktree_json), origin_json=COALESCE(origin_json, ?), "
+                "resumed_at=NULL, resumed_by=NULL WHERE delegation_id=? AND status='running'",
+                (json.dumps(waiting, ensure_ascii=False, sort_keys=True), _bounded_result_json(result),
+                 _json_or_none(worktree), json.dumps(origin, sort_keys=True) if origin else None,
+                 str(delegation_id)))
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def delegations_waiting(self, limit: int = 50) -> list[dict]:
+        """H491 — the sub-agents that wait for the owner and nobody is continuing now, oldest
+        first, each with its ``waiting`` record. A claim of a process that died before it
+        started the continuation runs out."""
+        stale = time.time() - DELEGATION_STALE_SECONDS
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM subagent_delegations WHERE status='waiting' "
+                "AND (resumed_at IS NULL OR resumed_at < ?) ORDER BY created_at LIMIT ?",
+                (stale, max(1, min(int(limit), 500)))).fetchall()
+        found = []
+        for row in rows:
+            try:
+                waiting = json.loads(row["waiting_json"])
+            except (TypeError, ValueError):
+                waiting = None
+            found.append({**_delegation_row(dict(row)), "waiting": waiting if isinstance(waiting, dict) else None})
+        return found
+
+    def delegation_claim_wait(self, delegation_id: str, claim: str) -> bool:
+        """H491 — take a waiting sub-agent to continue it, for as long as a dead process's
+        heartbeat would stand. True for one caller only."""
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? WHERE delegation_id=? "
+                "AND status='waiting' AND (resumed_at IS NULL OR resumed_at < ?)",
+                (now, str(claim)[:80], str(delegation_id), now - DELEGATION_STALE_SECONDS))
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def delegation_release_wait(self, delegation_id: str, claim: str) -> None:
+        """H491 — give back a claim whose continuation did not start."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
+                "WHERE delegation_id=? AND status='waiting' AND resumed_by=?", (str(delegation_id), str(claim)[:80]))
+            self._conn.commit()
+
+    def delegation_close_wait(self, delegation_id: str, status: str, result: object) -> bool:
+        """H491 — end a waiting sub-agent without continuing it (``stopped`` by the owner, or
+        ``failed`` when it can never go on). Its result is then delivered like any other. The
+        requests it made stay in the inbox. False when it no longer waits."""
+        if status not in DELEGATION_TERMINAL:
+            raise ValueError(f"not a terminal delegation status: {status}")
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET status=?, finished_at=?, result_json=?, background=1, "
+                "waiting_json=NULL WHERE delegation_id=? AND status='waiting'",
+                (status, time.time(), _bounded_result_json(result), str(delegation_id)))
+            self._conn.commit()
+            return cursor.rowcount == 1
 
     def delegation_unannounced(self, since: float) -> list[dict]:
         """H072: finished background results nobody has received and no notice has named,
@@ -6245,4 +6330,5 @@ def _delegation_row(row: dict) -> dict:
     out["background"] = bool(out.get("background"))
     out.pop("origin_json", None)     # where its notice goes; no listing shows it
     out.pop("announced_at", None)
+    out.pop("waiting_json", None)    # H491: how to continue it; its result names the requests
     return out

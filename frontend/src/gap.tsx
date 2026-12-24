@@ -1971,6 +1971,8 @@ export function SubAgentsPanel() {
     return () => window.clearInterval(timer);
   }, [liveWork, reload]);
   const atCap = stats.cap != null && (stats.active ?? 0) >= stats.cap;
+  // H491: a sub-agent that stopped for an approval, by the numbers of its requests in Decisions.
+  const waitsFor = (asked) => (Array.isArray(asked) ? asked : []).map((a) => `#${a?.task_id ?? '?'}`).join(', ') || 'its request';
   const statusColor = (s) => (s === 'done' ? 'var(--green)' : s === 'failed' ? 'var(--red)' : 'var(--amber)');
   // H400 — whether a NEW sub-agent would start now: the emergency stop, the kill switch and
   // the owner's pause all refuse new spawns (the model's delegate_task included) and leave
@@ -2007,7 +2009,9 @@ export function SubAgentsPanel() {
     act('/api/subagents/spawn', body,
       (r) => {
         setPending(false);
-        setNote(r && r.ok === false
+        setNote(r && r.status === 'waiting'
+          ? `${r.id} waits for your answer to ${waitsFor(r.result?.pending_approvals)}`
+          : r && r.ok === false
           ? `refused · ${r.reason || 'spawn_failed'}`
           : `spawned ${(r && r.id) || ''} · ${(r && r.status) || 'done'}`);
         setTask('');
@@ -2255,8 +2259,17 @@ export function SubAgentsPanel() {
                       >stop</button>
                     </>
                   )}
+                  {s.status === 'waiting' && (
+                    <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
+                      onClick={() => stopSpawn(s.id)}>stop</button>
+                  )}
                 </span>
               </Row>
+              {s.status === 'waiting' && (
+                <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '0 0 4px 8px' }}>
+                  waits for your answer to {waitsFor(s.pending_approvals)} in Decisions, then goes on by itself
+                </div>
+              )}
               {details(s.id)}
               {s.status === 'failed' && s.failure && (
                 <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', margin: '0 0 4px 8px' }}>
@@ -2299,6 +2312,8 @@ export function SubAgentsPanel() {
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Tag>{job.agent || 'sub'}</Tag>
                   <Tag c={statusColor(job.status)}>{job.status}</Tag>
+                  {job.status === 'waiting' && <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
+                    onClick={() => { stopSpawn(job.delegation_id); loadHistory(); }}>stop</button>}
                   <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {new Date(job.created_at * 1000).toLocaleString()}</span>
                   <button className="tool-btn" onClick={() => openTranscript(job.delegation_id)}>transcript</button>
                   <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>

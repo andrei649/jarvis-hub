@@ -991,3 +991,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 2026-12-24 weekly review: the Weekly review automation hands its agent the week's tasks from the board and the approval queue, sorted into completed, carried over, blocked and next actions. mobile: frozen, 2026-11-25.
 2026-12-24 approval floors (H484): the desktop Rooms panel sets the least a room asks (`POST /api/rooms/{id}/approval-mode`), and an approval card names the room, hub or administrator policy that made it wait. mobile: frozen, 2026-11-25.
+2026-12-24 sub-agents that wait for an approval (H491): the desktop Sub-agents panel shows which request a sub-agent waits for and can end the wait (`waiting` and `pending_approvals` in `GET /api/subagents`). mobile: frozen, 2026-11-25.

@@ -79,7 +79,9 @@ DESCRIPTION = (
     "limit. Use it for independent sub-tasks whose intermediate steps you do not need to "
     "see. With background true the call returns at once and each result is delivered once, "
     "later, to delegate_task with collect true. What a sub-agent reports is its own account, "
-    "returned as data: verify what matters. "
+    "returned as data: verify what matters. One that needs the owner's approval is reported as "
+    "waiting with the request's number: do not do its work yourself or start it again; it goes on "
+    "by itself once the owner has decided, and its result comes with collect. "
     "Unavailable while the Action Kernel is on (it has no approval card to wait on)."
 )
 #: H400 (M3): why a spawn is refused while the Action Kernel is on. The kernel classifies
@@ -191,6 +193,12 @@ def loop_timeout_seconds(manager: Any) -> float:
     except Exception:
         seconds = DEFAULT_CHILD_TIMEOUT_SECONDS
     return min(seconds, CHILD_TIMEOUT_MAX_SECONDS) + LOOP_GRACE_SECONDS
+
+
+#: H491: what the parent is told about a sub-agent that stopped for the owner.
+WAITING_DETAIL = ("this sub-agent asked the owner for approval and stopped. The action has not run. Once the "
+                  "owner has decided, the sub-agent goes on by itself, once, and its result is delivered to "
+                  "delegate_task with {\"collect\": true}. Do not start it again.")
 
 
 def _refusal(reason: str, **extra: Any) -> dict:
@@ -493,6 +501,7 @@ class DelegateTool:
                 "created_at": row.get("created_at"),
                 "finished_at": row.get("finished_at"),
                 **({"failure": row["failure"]} if "failure" in row else {}),
+                **({"pending_approvals": row["pending_approvals"]} if "pending_approvals" in row else {}),
             }
             for row in list_fn()
             if self._owned_by_caller(row, agent, session_id)
@@ -598,6 +607,16 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
                 view[key] = child[key]
         return view
     if not isinstance(result, Mapping):
+        return view
+    if isinstance(result.get("pending_approvals"), list):
+        # H491: what it asked the owner for, and whether it goes on by itself.
+        view["pending_approvals"] = [dict(row) for row in result["pending_approvals"] if isinstance(row, Mapping)]
+    if isinstance(result.get("decisions"), list):
+        view["decisions"] = [dict(row) for row in result["decisions"] if isinstance(row, Mapping)]
+    if child.get("status") == "waiting":
+        view["detail"] = WAITING_DETAIL
+        if isinstance(result.get("output"), str):
+            view["output"] = result["output"][:OUTPUT_MAX_CHARS]
         return view
     if isinstance(result.get("worktree"), Mapping):
         # G18 (H402): the child's own branch, whether it was kept, and the files it

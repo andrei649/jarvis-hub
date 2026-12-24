@@ -236,7 +236,8 @@ def _tasks(root: Path, report: Report) -> None:
             if closed:
                 report.left_out.append(_count(closed, "open task", "open tasks") + " (closed in the copy)")
         if _has(conn, "subagent_delegations"):
-            conn.execute("UPDATE subagent_delegations SET status='stopped', finished_at=? WHERE status='running'",
+            conn.execute("UPDATE subagent_delegations SET status='stopped', finished_at=? "
+                         "WHERE status IN ('running', 'waiting')",
                          (time.time(),))
             conn.execute("UPDATE subagent_delegations SET delivered_at=?, delivered_to=? WHERE delivered_at IS NULL",
                          (time.time(), REASON))

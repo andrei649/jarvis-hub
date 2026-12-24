@@ -85,10 +85,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
+from . import subagent_approvals
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
 from .iteration_budget import IterationBudget
 from .tool_rpc import bind_sync_thread_sink, current_tool_turn, reset_sync_thread_sink
+from .turn_approvals import child_approvals
 
 logger = logging.getLogger("jarvis.subagents")
 
@@ -246,13 +248,19 @@ CONTEXT_MAX_CHARS = 8000
 # Spawn lifecycle. `stopping` is the window between stop() (or a timeout) and the child
 # task unwinding; every other move is a terminal write.
 SPAWN_TRANSITIONS: dict[str, frozenset] = {
-    "running": frozenset({"done", "failed", "stopping", "stopped"}),
+    "running": frozenset({"done", "failed", "stopping", "stopped", "waiting"}),
+    # H491: its run is over and its slot is free; it goes on, in a run of its own, when the
+    # owner has decided what it asked for (`resumed`), or is stopped before that.
+    "waiting": frozenset({"resumed", "stopped", "failed", "done"}),
+    "resumed": frozenset(),
     "stopping": frozenset({"stopped", "failed", "done"}),
     "done": frozenset(),
     "failed": frozenset(),
     "stopped": frozenset(),
 }
 TERMINAL_STATUSES = frozenset({"done", "failed", "stopped"})
+#: Statuses in which a run has ended and is settled (its row, its tree, its log line).
+ENDED_STATUSES = TERMINAL_STATUSES | {"waiting"}
 
 # JSON-schema-ish type names the validator understands (no external dependency).
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
@@ -989,8 +997,15 @@ class SubAgentManager:
                  stall_seconds: Any = DEFAULT_STALL_SECONDS,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
                  state_dir: Optional[Path] = None,
-                 admission_runtime: Any = None) -> None:
+                 admission_runtime: Any = None,
+                 continue_gate: Optional[Callable[[str], Optional[tuple[str, bool]]]] = None) -> None:
         self._runner = runner or NullRunner()
+        # H491 — the approvals each running child has asked for, what it would need to go on
+        # after them, and why an agent's waiting child must not go on now: ``(reason, final)``,
+        # where a final one ends it and any other keeps it waiting.
+        self._asked: dict[str, list[int]] = {}
+        self._to_go_on: dict[str, dict] = {}
+        self._continue_gate = continue_gate
         # G18 (H401) — the durable delegation rows (the autonomy queue in prod: a
         # ``TaskQueue`` or a reader returning one), this boot's id, the per-child live
         # transcripts and timeout dumps under ``state_dir``, and the stall monitor.
@@ -1317,6 +1332,10 @@ class SubAgentManager:
         # Built before a slot is taken: nothing between the reservation and the child's
         # task can fail and strand the slot.
         prompt = build_child_prompt(task, context, answer_schema) if focused else task
+        # H491: a sub-agent the owner has answered goes on with the same brief and the answer.
+        answered = _resume_from if isinstance(_resume_from, dict) and _resume_from.get("claim") else None
+        if answered is not None:
+            prompt = f"{prompt}\n\n{answered['said']}"
         caller_turn = current_tool_turn()
         async with self._gate_lock:
             # Blocking reads (a stat each), off the loop; the lock keeps this admission
@@ -1403,6 +1422,15 @@ class SubAgentManager:
                    "parent_session": parent_session, "activity_at": now, "stalled": False,
                    "worktree": None, "transcript": None, "resumed_from": resumed_from_id}
                 self._spawns[spawn_id] = rec
+                self._asked[spawn_id] = []
+                self._to_go_on[spawn_id] = {
+                    "task": task, "context": context, "output_schema": output_schema,
+                    "answer_schema": answer_schema, "focused": bool(focused), "tools": rec["tools"],
+                    "model": model, "provider": provider,
+                    "overrides": ov.as_dict() if ov is not None else None,
+                    "round": int(answered["round"]) if answered is not None else 0}
+                if answered is not None:
+                    rec["decisions"] = answered["decisions"]
                 chan = SteerChannel(spawn_id)
                 self._channels[spawn_id] = chan
                 self._active += 1
@@ -1424,7 +1452,16 @@ class SubAgentManager:
             before = _cost_totals(self._safe_probe())
             transcript = self._open_transcript(rec, resume_from=_resume_from)
             tree = None
-            if not read_only and self._worktree_provider is not None:
+            kept = answered.get("tree") if answered is not None else None
+            if kept:
+                # H491: it goes on in the tree it was working in, never unisolated without it.
+                if await asyncio.to_thread(Path(kept["path"]).is_dir):
+                    rec["worktree"] = {k: v for k, v in kept.items() if k not in ("kept", "reason")}
+                elif rec["status"] == "running":
+                    self._set_status(rec, "failed")
+                    rec["result"] = {"error": "worktree_unavailable",
+                                     "detail": "the worktree it was working in no longer exists"}
+            elif not read_only and self._worktree_provider is not None:
                 try:
                     tree = await asyncio.to_thread(self._worktree_provider, spawn_id)
                 except Exception as exc:  # noqa: BLE001 — refused isolation never runs unisolated
@@ -1435,7 +1472,14 @@ class SubAgentManager:
                         transcript.append("end", status="failed", error="worktree_unavailable", detail=detail)
                 if tree is not None:
                     rec["worktree"] = tree.to_dict() if hasattr(tree, "to_dict") else dict(tree)
-            await self._durable_start(rec, task, _origin() if background and _resume_from is None else None)
+            started = await self._durable_start(
+                rec, task, _origin() if background and _resume_from is None else None,
+                claim=answered["claim"] if answered is not None else None)
+            if answered is not None and started is not True and rec["status"] == "running":
+                # H491: another process continued it, or its record cannot be written. It must
+                # not run twice, so it does not run here.
+                self._set_status(rec, "failed")
+                rec["result"] = {"error": "not_continued", "detail": "its waiting record could not be taken"}
             if rec["status"] != "running":
                 if rec["status"] == "stopping":
                     self._set_status(rec, "stopped")
@@ -1515,7 +1559,7 @@ class SubAgentManager:
             self._close_on_error(rec, child, before)
         if monitor is not None:
             monitor.cancel()
-        if rec["status"] in TERMINAL_STATUSES:      # a child still unwinding is logged when it ends
+        if rec["status"] in ENDED_STATUSES:         # a child still unwinding is logged when it ends
             await self._persist(rec)
             await self._settle_owned(rec, child)
         return await self._answer(rec, selection, child)
@@ -1642,16 +1686,140 @@ class SubAgentManager:
         return {"id": spawn_id, "status": status, "events": events,
                 "next": events[-1]["seq"] if events else after}
 
-    async def _durable_start(self, rec: dict, task: str, origin: Optional[dict] = None) -> None:
-        await self._store_call("delegation_start", {
+    async def _durable_start(self, rec: dict, task: str, origin: Optional[dict] = None, *,
+                             claim: Optional[str] = None) -> bool:
+        started = await self._store_call("delegation_start", {
             "delegation_id": rec["delegation_id"], "spawn_id": rec["id"], "boot_id": self.boot_id,
             "kind": rec["kind"], "parent": rec["parent"], "agent": rec["agent"],
             "parent_session": rec.get("parent_session"), "child_session": rec["session_id"],
             "goal": task, "background": rec["background"], "created_at": rec["created_at"],
             "worktree": rec.get("worktree"), "transcript_path": rec.get("transcript"),
-            "resumed_from": rec.get("resumed_from"), "origin": origin})
-        if rec.get("resumed_from"):
+            "resumed_from": rec.get("resumed_from"), "origin": origin, "continues": claim})
+        if rec.get("resumed_from") and claim is None:
             await self._store_call("delegation_bind_resume", rec["resumed_from"], rec["delegation_id"])
+        return started is True
+
+    # ── H491: waiting for the owner, and going on once ───────────────────────
+
+    def _asked_for(self, rec: dict) -> list[dict]:
+        """The approvals this child queued, when it can wait for them: it has a durable row to
+        wait in. Reads the queue."""
+        asked, store = self._asked.get(rec["id"]) or [], self._get_store()
+        if not asked or rec.get("read_only") or not callable(getattr(store, "delegation_wait", None)):
+            return []
+        try:
+            return subagent_approvals.requests(store, asked)
+        except Exception:  # noqa: BLE001 — it then ends like any child, its requests named to nobody
+            logger.warning("sub-agent %s: its approval requests could not be read", rec["id"], exc_info=True)
+            return []
+
+    async def _wait_for_owner(self, rec: dict, to_go_on: Optional[dict], transcript: Optional[Transcript]) -> bool:
+        """Record that *rec* waits. When that cannot be written nothing would continue it, so
+        it ends as what it did until now, and its result says that it does not go on."""
+        asked = rec["result"]["pending_approvals"]
+        tree = rec.get("worktree")
+        if tree and tree.get("path"):
+            rec["worktree"] = {**tree, "kept": True, "reason": "waiting_for_approval"}
+        try:
+            waiting = {**(to_go_on or {}), "tasks": asked, "standing": subagent_approvals.standing()}
+            kept = to_go_on is not None and await self._store_call(
+                "delegation_wait", rec["delegation_id"], waiting, rec["result"],
+                worktree=rec.get("worktree"), origin=_origin()) is True
+        except Exception:  # noqa: BLE001
+            logger.warning("sub-agent %s: it cannot wait for its approval", rec["id"], exc_info=True)
+            kept = False
+        if kept:
+            if transcript is not None:
+                transcript.append("waiting", requests=[row["task_id"] for row in asked])
+            return True
+        rec["worktree"] = tree
+        self._set_status(rec, "done")
+        rec["result"] = {**rec["result"], "continues": False}
+        return False
+
+    async def resume_decided(self) -> list[str]:
+        """Continue every waiting sub-agent whose approval requests are all settled, each in a
+        new background run (its result is delivered once, like any background one). Run on
+        every coordinator tick; answers the ids started. While new sub-agents are stopped,
+        every slot is taken, or ``continue_gate`` holds the agent, they keep waiting."""
+        store = self._get_store()
+        if store is None or not callable(getattr(store, "delegations_waiting", None)):
+            return []
+        started = []
+        for row in await self._store_call("delegations_waiting", subagent_approvals.PASS_LIMIT) or []:
+            if (self._active >= self.max_concurrent or (self.budget is not None and self.budget.remaining <= 0)
+                    or self._halt_refusal(await asyncio.to_thread(self._halt_state)) is not None):
+                break
+            try:
+                spawned = await self._go_on(store, row)
+            except Exception:  # noqa: BLE001 — one that cannot go on never holds the others
+                logger.warning("sub-agent %s could not be continued", row.get("spawn_id"), exc_info=True)
+                continue
+            if spawned:
+                started.append(spawned)
+        return started
+
+    async def _go_on(self, store: Any, row: dict) -> Optional[str]:
+        from .autonomy.mode import room_scope
+
+        key, waiting = row["delegation_id"], row.get("waiting") or {}
+        tasks = waiting.get("tasks")
+        if not isinstance(tasks, list) or not tasks or not isinstance(waiting.get("standing"), dict):
+            await self._cannot_go_on(row, "waiting_record_unreadable", "what it waited for could not be read")
+            return None
+        settled = await asyncio.to_thread(subagent_approvals.decisions, store, tasks)
+        if settled is None:
+            return None
+        with room_scope(waiting["standing"].get("room")):
+            held = self._continue_gate(row["agent"]) if self._continue_gate is not None else None
+        if held is not None:
+            reason, final = held
+            if final:
+                await self._cannot_go_on(row, reason, f"it cannot go on: {reason.replace('_', ' ')}", settled)
+            return None
+        claim = f"go-on:{uuid.uuid4().hex}"
+        if await self._store_call("delegation_claim_wait", key, claim) is not True:
+            return None
+        said = [decision for decision, _result in settled]
+        # A recorded allowlist of None had no registry to be drawn from: nothing, never all.
+        tools = waiting.get("tools") if isinstance(waiting.get("tools"), list) else []
+        out: Any = None
+        try:
+            with subagent_approvals.as_before(waiting["standing"]):
+                out = await self.spawn_background(
+                    str(waiting.get("task") or row["goal"]), agent="" if row["agent"] == "sub" else row["agent"],
+                    parent=row["parent"], output_schema=waiting.get("output_schema"), model=waiting.get("model"),
+                    provider=waiting.get("provider"), overrides=waiting.get("overrides"), tools=tools,
+                    context=waiting.get("context"), answer_schema=waiting.get("answer_schema"),
+                    focused=waiting.get("focused") is True, kind=row["kind"],
+                    _resume_from={"delegation_id": key, "parent_session": row.get("parent_session"),
+                                  "transcript_path": row.get("transcript_path"), "consumer": "owner-decision",
+                                  "claim": claim, "said": subagent_approvals.continuation(settled),
+                                  "decisions": said, "round": int(waiting.get("round") or 0) + 1,
+                                  "tree": row.get("worktree")})
+        finally:
+            if not isinstance(out, dict) or out.get("status") != "running":
+                await self._store_call("delegation_release_wait", key, claim)
+        if out.get("status") == "running":
+            before = self._spawns.get(row["spawn_id"])
+            if before is not None and before["status"] == "waiting":
+                self._set_status(before, "resumed")
+                before["resumed_by"] = out["id"]
+            return out["id"]
+        if out.get("reason") in subagent_approvals.FINAL_REFUSALS:
+            await self._cannot_go_on(row, out["reason"], str(out.get("detail") or "")[:DETAIL_MAX], settled)
+        return None
+
+    async def _cannot_go_on(self, row: dict, reason: str, detail: str, settled: Optional[list] = None) -> None:
+        """End a waiting sub-agent that no later pass could continue. What the owner decided,
+        and whether the action ran, is in the result its parent receives."""
+        result = {"error": reason, "detail": detail,
+                  **({"decisions": [decision for decision, _result in settled]} if settled else {})}
+        if await self._store_call("delegation_close_wait", row["delegation_id"], "failed", result) is True:
+            rec = self._spawns.get(row["spawn_id"])
+            if rec is not None and rec["status"] == "waiting":
+                self._set_status(rec, "failed")
+                rec["result"] = result
 
     async def _monitor(self, rec: dict, transcript: Transcript) -> None:
         """Heartbeat the durable row and mark a child that has shown no activity for
@@ -1717,7 +1885,7 @@ class SubAgentManager:
 
     async def _settle_owned(self, rec: dict, child: Optional[asyncio.Future]) -> None:
         """Keep admission live through the actual durable/worktree settlement task."""
-        if rec["status"] not in TERMINAL_STATUSES:
+        if rec["status"] not in ENDED_STATUSES:
             return
         spawn_id = rec["id"]
         task = self._settlement_tasks.get(spawn_id)
@@ -1746,10 +1914,14 @@ class SubAgentManager:
         worktree (the kept branch is the reviewable artefact; its changed files are the
         stale-file reminder), and close the durable row — delivered in line unless the
         spawn ran in the background."""
-        if rec.get("settled") or rec["status"] not in TERMINAL_STATUSES:
+        if rec.get("settled") or rec["status"] not in ENDED_STATUSES:
             return
         rec["settled"] = True
         transcript = self._transcripts.pop(rec["id"], None)
+        self._asked.pop(rec["id"], None)
+        to_go_on = self._to_go_on.pop(rec["id"], None)
+        if rec["status"] == "waiting" and await self._wait_for_owner(rec, to_go_on, transcript):
+            return
         tree = rec.get("worktree")
         if tree and tree.get("path") and self._worktree_provider is not None:
             if child is not None and not child.done() or rec.get("threads_running"):
@@ -1954,6 +2126,20 @@ class SubAgentManager:
             self._set_status(rec, "failed")
             rec["result"] = {"error": "run failed"}
             return None
+        asked = self._asked_for(rec)
+        if asked:
+            # H491: it stopped for the owner. What it said until now is not its answer, so no
+            # schema is held against it.
+            said = result if isinstance(result, dict) else {"output": str(result)}
+            rec["result"] = {**said, "pending_approvals": asked}
+            if self._to_go_on[spawn_id]["round"] >= subagent_approvals.MAX_ROUNDS:
+                self._set_status(rec, "failed")
+                rec["result"].update(error="too_many_approvals", detail=(
+                    f"it stopped for an approval more than {subagent_approvals.MAX_ROUNDS} times; it does not "
+                    "go on after this one"))
+            else:
+                self._set_status(rec, "waiting")
+            return result
         violations = (validate_output(result, output_schema)
                       if output_schema is not None else [])
         blank = (isinstance(result, dict) and isinstance(result.get("output"), str)
@@ -1981,6 +2167,8 @@ class SubAgentManager:
             self._set_status(rec, "done")
             rec["result"] = ({**result, "structured": structured}
                              if answer_schema is not None and isinstance(result, dict) else result)
+        if rec.get("decisions") and isinstance(rec["result"], dict):
+            rec["result"] = {**rec["result"], "decisions": rec["decisions"]}
         return result
 
     async def _end_cancelled(self, rec: dict, child: asyncio.Future, chan: SteerChannel,
@@ -2077,6 +2265,8 @@ class SubAgentManager:
                     from .kernel.plan_mode import read_only_floor
 
                     stack.enter_context(read_only_floor("review", allowed=isolation.get("tools") or frozenset()))
+                if spawn_id in self._asked:       # H491: what this child asks the owner for
+                    stack.enter_context(child_approvals(self._asked[spawn_id]))
                 stack.enter_context(selection_scope(pins))
                 stack.enter_context(request_overrides_scope(ov))
                 return await self._runner(task, session_id, agent, **kwargs)
@@ -2178,6 +2368,8 @@ class SubAgentManager:
                    "done": sum(1 for c in children if c.get("status") == "done"),
                    "failed": sum(1 for c in children if c.get("status") in ("failed", "stopped", "stopping")),
                    "refused": sum(1 for c in children if "status" not in c)}
+        if waiting := sum(1 for c in children if c.get("status") == "waiting"):      # H491
+            summary["waiting"] = waiting
         return {"ok": summary["done"] == summary["total"], "children": children, "summary": summary,
                 "notice": self._batch_notice(children)}
 
@@ -2336,8 +2528,14 @@ class SubAgentManager:
 
     def stop(self, spawn_id: str, reason: str = "operator") -> dict:
         """Cancel a running child. The status is `stopping` until the child task
-        unwinds (its awaiting `spawn()` records `stopped`)."""
+        unwinds (its awaiting `spawn()` records `stopped`). One that waits for the owner
+        (H491, this boot's or an earlier one's) will not go on; its request stays in the
+        inbox, where approving it still runs the action."""
         rec = self._spawns.get(spawn_id)
+        if rec is None or rec["status"] == "waiting":
+            stopped = self._stop_waiting(spawn_id, rec, str(reason or "operator")[:80])
+            if stopped is not None:
+                return stopped
         if rec is None:
             return {"ok": False, "reason": "unknown_spawn", "id": spawn_id}
         if rec["status"] != "running":
@@ -2352,6 +2550,24 @@ class SubAgentManager:
         if fut is not None and not fut.done():
             fut.cancel()
         return {"ok": True, "id": spawn_id, "status": rec["status"]}
+
+    def _stop_waiting(self, spawn_id: str, rec: Optional[dict], reason: str) -> Optional[dict]:
+        store = self._get_store()
+        if not callable(getattr(store, "delegation_close_wait", None)):
+            return None
+        try:
+            row = store.delegation_by_spawn(spawn_id) or store.delegation_get(spawn_id)
+            result = {"error": "stopped", "reason": reason}
+            if row is None or not store.delegation_close_wait(row["delegation_id"], "stopped", result):
+                return None
+        except Exception:  # noqa: BLE001
+            logger.warning("sub-agent %s could not be stopped", spawn_id, exc_info=True)
+            return {"ok": False, "reason": "store_unavailable", "id": spawn_id}
+        if rec is not None:
+            rec["stop_reason"], rec["result"] = reason, result
+            self._set_status(rec, "stopped")
+        return {"ok": True, "id": spawn_id, "status": "stopped",
+                "detail": "it will not go on; its request stays in the inbox until you decide it"}
 
     # ── approval seam ────────────────────────────────────────────
     async def decide(self, spawn_id: str, task_id: int, action: str,
@@ -2389,6 +2605,8 @@ class SubAgentManager:
             if r.get("status") == "failed" and isinstance(result, dict):
                 row["failure"] = {"error": str(result.get("error") or "failed"),
                                   "detail": str(result.get("detail") or "")[:200]}
+            if r.get("status") == "waiting" and isinstance(result, dict):
+                row["pending_approvals"] = list(result.get("pending_approvals") or [])      # H491
             out.append(row)
         return out
 

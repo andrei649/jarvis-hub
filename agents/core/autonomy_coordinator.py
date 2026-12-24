@@ -697,6 +697,7 @@ class AutonomyCoordinator:
                     )
                 else:
                     await self._orch.autonomy.tick(max_tier=max_tier)
+                await self._continue_subagents()
                 try:
                     if dispatch_enabled:
                         await self.kanban_dispatcher().tick()
@@ -2846,6 +2847,7 @@ class AutonomyCoordinator:
                 read_only_probe=self._tool_is_read_only,
                 stall_seconds=lambda: self._orch.get_setting("autonomy.subagent_stall_seconds", 120),
                 admission_runtime=runtime_for(self._orch),
+                continue_gate=self._subagent_may_go_on,      # H491
             ),
         )
         self._g18_kernel = _action_kernel
@@ -2884,6 +2886,29 @@ class AutonomyCoordinator:
             logger.debug("no fallback model for the sub-agent notice", exc_info=True)
             return None
         return model if isinstance(model, str) and model and model != rejected else None
+
+    def _subagent_may_go_on(self, agent: str):
+        """H491 — why a sub-agent the owner has answered must not go on now, or None. An
+        agent this hub no longer has ends it: its work is never handed to another agent, which
+        may run on another model. While the approval mode is off nothing goes on by itself."""
+        if agent != "sub" and agent not in (getattr(self._orch, "agents", None) or {}):
+            return "agent_no_longer_here", True
+        policy = getattr(getattr(self._orch, "autonomy", None), "policy", None)
+        try:
+            mode = policy.effective_mode("jarvis" if agent == "sub" else agent)
+        except Exception:
+            logger.warning("the approval mode is unreadable; waiting sub-agents keep waiting", exc_info=True)
+            return "approval_mode_unknown", False
+        return ("approval_mode_off", False) if mode not in ("auto", "ask") else None
+
+    async def _continue_subagents(self) -> None:
+        """H491 — let the sub-agents whose approvals are settled go on."""
+        manager = getattr(self._orch, "subagents", None)
+        if callable(getattr(manager, "resume_decided", None)):
+            try:
+                await manager.resume_decided()
+            except Exception:
+                logger.warning("waiting sub-agents could not be looked at", exc_info=True)
 
     def _subagent_spawn_budget(self):
         """Total-spawn budget for one boot, or ``None`` when the setting is 0.

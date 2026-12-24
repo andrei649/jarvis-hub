@@ -556,7 +556,8 @@ async def subagents_list():
         return nocache_json({"spawns": [], "stats": {}})
     # H435: what a sub-agent was told to do is its asker's words, and so are the shape of the
     # answer they asked for, a steer and a reason.
-    out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason"),
+    out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason",
+                                   "pending_approvals", "decisions"),
            "stats": m.stats()}
     gate_state = getattr(m, "gate_state", None)
     if callable(gate_state):
@@ -580,6 +581,8 @@ async def subagents_spawn(body: SubAgentSpawnBody):
         return guarded
     result = await m.spawn(body.task, agent=body.agent, output_schema=body.output_schema,
                            model=body.model, provider=body.provider, overrides=body.overrides)
+    if result.get("status") == "waiting":      # H491: it goes on once the owner has decided
+        return nocache_json(result, status_code=202)
     status = 200 if result.get("ok") else _spawn_refusal_status(result.get("reason"))
     return nocache_json(result, status_code=status)
 
