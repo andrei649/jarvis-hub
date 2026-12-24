@@ -42,8 +42,8 @@ Same thesis as Jarvis: self-hosted, always-on, local-capable, acts on your behal
 secrets, no reversible/irreversible governance, an unmoderated skill marketplace ("ClawHub") — and
 by Feb 2026 it became the **#1 infostealer target**, with in-the-wild malware (Vidar) harvesting
 users' agent `SOUL.md`/`MEMORY.md` files. *This is our single most powerful contrast.*
-- **How we win:** approval queue + tamper-evident audit log + encrypted secrets + signed/sandboxed
-  skills + kill-switch + a family agent that never touches the internet. Enforced in code, proven by tests.
+- **How we win:** approval queue + hash-chained audit log + encrypted secrets + skill signatures you
+  can require + kill-switch + a family agent that never uses a cloud model. Enforced in code, proven by tests.
 - **Where they're ahead:** raw virality, breadth of chat-app bridges, mindshare.
 - **The line:** *"Nerva is OpenClaw with brakes, a seatbelt, and a flight recorder."*
 
@@ -60,7 +60,7 @@ The most mature open-source "second brain": ingests PDF/Notion/org-mode, Obsidia
 WhatsApp clients, Ollama support, scheduled automations. AGPL, ~35k★, YC W24.
 - **How we win:** its memory is **vector RAG, not a knowledge graph**; automations are
   **user-scheduled, not self-originated**; no autonomy/approval/preference-learning loop. Our
-  nightly KG consolidation + governed autonomy is genuinely ahead.
+  knowledge graph, its opt-in nightly consolidation and governed autonomy are genuinely ahead.
 - **Where they're ahead, be honest:** ingestion breadth and client polish. (Cloud tier deprecating
   Apr 2026 — a proof point for our "don't bet on hosted-AI subs" stance, not a dunk.)
 
@@ -95,9 +95,9 @@ references we interoperate with, e.g. Wyoming protocol).
 |---|:---:|:---:|:---:|:---:|:---:|
 | Runs on your hardware (local-first) | ✅ | ◐ | ❌ | ✅ | ❌ |
 | Proactive / acts for you | ✅ | ✅ | ✅ | ◐ | ✅ |
-| Persistent personal memory | ✅ KG + nightly | ◐ vector | ✅ | ◐ vector | ✅ |
+| Persistent personal memory | ✅ KG, opt-in nightly pass | ◐ vector | ✅ | ◐ vector | ✅ |
 | **Governed autonomy** (approval queue) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **Tamper-evident audit log** | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **Hash-chained audit log** (tamper-evident once you set `NERVA_AUDIT_KEY`) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Strict-local family agent** | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Preference learning (suggests which kinds of action to automate) | ◐ | ❌ | ◐ | ❌ | ◐ |
 | Open / self-hostable | ✅ | ✅ | ❌ | ✅ | ❌ |
@@ -111,11 +111,11 @@ Legend: ✅ yes · ◐ partial/qualified · ❌ no. *The three bold rows are our
 
 | They say… | We say… |
 |---|---|
-| *"Isn't local AI just worse than GPT/Gemini?"* | Hybrid by design — local for the 99% of daily tasks at $0, with an explicit, auditable per-agent cloud escalation for the heavy 1%. You don't trade capability for privacy; you choose per task. |
-| *"OpenClaw does this and it's free."* | And it's the #1 infostealer target of 2026 — plaintext secrets, no action governance. We're the same thesis with the security model it skipped: approval queue, encrypted secrets, audit log, signed skills. |
+| *"Isn't local AI just worse than GPT/Gemini?"* | A small local model is weaker at heavy reasoning, and we say so. Local is the default at $0; you can connect a cloud model for the agents you choose, and the family, security and digital-twin agents never use one. |
+| *"OpenClaw does this and it's free."* | And it's the #1 infostealer target of 2026 — plaintext secrets, no action governance. We're the same thesis with the security model it skipped: approval queue, encrypted secrets, audit log, skill signatures you can require. |
 | *"Why not just use Alexa+/Gemini? It's easier."* | Easier because it's their cloud and their business. Your calendar, email, and family data live on someone else's servers and feed someone else's model. Ours runs on your machine, $0/month, trains no one. |
-| *"Is a solo/open project safe to depend on?"* | It's open and inspectable — every action audited, every fact editable/deletable, self-hostable so you're never locked in. The security model is the product, not an afterthought. |
-| *"Setup sounds hard."* | One-click `INSTALL.bat` / `install.sh`; it installs everything and runs the test suite to prove it. First screen guides you to load a model. |
+| *"Is a solo/open project safe to depend on?"* | It's open and inspectable — every autonomous action audited, every fact deletable, self-hostable so you're never locked in. The security model is the product, not an afterthought. |
+| *"Setup sounds hard."* | One-click `INSTALL.bat` / `install.sh`; it installs the locked dependencies and ends with a real start and one scripted chat turn as a check. First screen guides you to load a model. |
 
 ---
 

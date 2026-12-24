@@ -21,8 +21,8 @@ Phase-2 question — this launch sells *trust and adoption*, not subscriptions.
 
 | Wave | Persona | Where they are | The message that lands |
 |------|---------|----------------|------------------------|
-| **Launch** | **Homelab Hank** (self-hoster) + **Founder Felix** (privacy-dev) | r/LocalLLaMA, r/selfhosted, HN, GitHub, X | "Local-first, governed, $0/month, open. Acts for you — every action audited." |
-| **+weeks** | **Privacy-first Priya** (non-CLI, wants packaged) | YouTube tutorials, newsletters, word of mouth | "It just works — one click, no terminal. Your data never leaves home." |
+| **Launch** | **Homelab Hank** (self-hoster) + **Founder Felix** (privacy-dev) | r/LocalLLaMA, r/selfhosted, HN, GitHub, X | "Local-first, governed, $0/month, open. Acts for you — every autonomous action audited." |
+| **+weeks** | **Privacy-first Priya** (non-CLI, wants packaged) | YouTube tutorials, newsletters, word of mouth | "It just works — one click, no terminal. Your data stays home." |
 | **+months** | **Counselor Carla** (regulated pro) | LinkedIn, professional communities, direct | "Provable governance + audit trail for client-confidential work." |
 
 Wave 1 is technical, reachable, and amplifies. Win them first; they carry waves 2–3.
@@ -34,14 +34,14 @@ Wave 1 is technical, reachable, and amplifies. Win them first; they carry waves 
 **Spine:** *The AI that works while you sleep — owned by the person it serves.*
 
 1. **Hook (3s):** "Your AI shouldn't live in someone else's cloud."
-2. **Proof (15s):** 16 agents, on your hardware, proactive, governed — approval queue + tamper-evident
-   audit log, family agent never touches the internet, $0/month.
+2. **Proof (15s):** 16 agents, on your hardware, proactive, governed — approval queue + hash-chained
+   audit log, a family agent that never uses a cloud model, $0/month on local models.
 3. **Story (60s):** the BUG-14 catch — the family agent *could* have reached the cloud; we caught it
    pre-launch and made it impossible by construction, with a test. *That's what governed means here.*
 
 **The four ranked proof-points** (from the GTM research — lead with #1):
-1. Runs on your GPU; nothing leaves by default; the family agent never touches the internet *(architectural, not a promise)*.
-2. Open-source + every tool call in a tamper-evident audit log *(auditable trust)*.
+1. Runs on your GPU; no cloud model until you connect one; the family agent never uses one *(architectural, not a promise)*.
+2. Open-source + every autonomous action in a hash-chained audit log *(auditable trust)*.
 3. Governed autonomy — approval queue + kill-switch *(the post-OpenClaw-incident differentiator)*.
 4. $0/month, no data business.
 
@@ -110,7 +110,7 @@ tier) + newsletters (Ben's Bites, TLDR) with early access. Discord stood up, rea
 | Risk | Mitigation |
 |------|------------|
 | **Setup friction** kills activation | One-click install tested cold; first-run banner guides; demo GIF shows it working |
-| **"Is local good enough?"** doubt | Endorse hybrid explicitly; lead with "$0 for 99%, audited cloud for the 1%" |
+| **"Is local good enough?"** doubt | Endorse hybrid explicitly; lead with "$0 on local models, a cloud model only where you connect one" |
 | **We become the OpenClaw headline** (our own security) | Secure-by-default is demoable + audited; lead with it, don't hide it |
 | **Big Tech absorbs the category** | Compete on the wedge they structurally won't: governance + family-privacy + open-source ownership |
 | **Hosted-AI-subscription trap** (Khoj/Rewind died there) | Monetize convenience + sync + support, never gate core local features |

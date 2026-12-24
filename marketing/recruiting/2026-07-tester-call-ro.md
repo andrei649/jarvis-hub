@@ -39,12 +39,12 @@ publicul pentru care privatul-local contează.
 ## Varianta Facebook (ton personal)
 
 > De un an construiesc un asistent AI personal care rulează **la tine acasă, pe
-> calculatorul tău** — nu în cloudul nimănui. Îl cheamă Jarvis (da, știu 😄).
+> calculatorul tău** — nu în cloudul nimănui. Îl cheamă Nerva.
 >
 > Ce face diferit: orice acțiune „serioasă" (trimite mail, plătește, postează)
-> **se oprește și îți cere aprobarea**, cu preview — și totul rămâne într-un
-> jurnal criptografic pe care nimeni nu-l poate rescrie. Datele familiei nu
-> pleacă NICIODATĂ de pe mașina ta. Zero abonament, zero cloud obligatoriu.
+> **se oprește și îți cere aprobarea**, cu preview — și fiecare acțiune autonomă
+> rămâne într-un jurnal de audit pe care îl poți verifica. Agentul de familie nu
+> folosește NICIODATĂ un model din cloud. Zero abonament, zero cloud obligatoriu.
 >
 > **Caut 2–3 oameni** care să-l folosească pe bune, 2–4 săptămâni, și să-mi
 > spună sincer unde doare. Nu e produs finisat — e software în stadiu „îl
@@ -68,12 +68,12 @@ publicul pentru care privatul-local contează.
 > pe hardware-ul propriu al utilizatorului. Diferența față de valul de agenți
 > autonomi din 2026 (și de eșecurile lor de securitate foarte mediatizate):
 > **autonomie guvernată** — acțiunile ireversibile trec printr-o coadă de
-> aprobare cu preview, fiecare acțiune e înregistrată într-un audit log
-> tamper-evident, iar datele personale nu părăsesc mașina în configurația
-> implicită. Open source, fără abonament.
+> aprobare cu preview, fiecare acțiune autonomă e înregistrată într-un audit log
+> înlănțuit criptografic, iar niciun model din cloud nu e folosit până nu
+> conectezi tu unul. Open source, fără abonament.
 >
 > Caut oameni care să-l ruleze ca daily-driver 2–4 săptămâni și să-mi dea
-> feedback structurat săptămânal. E pre-1.0: instalarea e ghidată, suportul
+> feedback structurat săptămânal. E 1.0, la primii utilizatori: instalarea e ghidată, suportul
 > sunt eu, iar feedbackul vostru stabilește direct ce se construiește.
 >
 > **Profil căutat:** GPU cu 8+ GB VRAM sau Mac cu chip M și memorie unificată

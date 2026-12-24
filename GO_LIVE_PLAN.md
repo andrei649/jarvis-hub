@@ -257,28 +257,28 @@ Chatbots are **reactive** — they wait for you. Workflow builders are **rigid**
 
 **Nerva is your personal AI operating system** — 16 specialist agents that work 24/7, proactively, on your hardware.
 
-It doesn't wait to be asked. It monitors your system health, watches your email and calendar, scans its own logs for bugs, and consolidates every conversation into a knowledge graph every night. Every morning at 07:00 it delivers a prioritized brief.
+It doesn't wait to be asked. It monitors your system health, watches your email and calendar, scans its own logs for bugs, and keeps what it learns in a local knowledge graph (with living memory switched on, a nightly pass consolidates it). Once Telegram is connected and it knows which chat is yours, it delivers a prioritized brief each morning.
 
-When it needs a decision, it sends a Telegram message with one-tap Approve/Reject.
+When it needs a decision, the request waits in the approval queue, and on Telegram too once you connect it: read the whole request, then approve or reject it.
 
 ---
 
 ### Core Value Props
 
 **Privacy by design**
-Frigga — the family memory agent — never touches the internet. No exceptions. Every other agent has an explicit cloud opt-in toggle. Your data doesn't train anyone's model.
+Frigga — the family memory agent — never uses a cloud model. No exceptions, and the same holds for Ultron (security) and Howard (digital twin). No other agent uses one until you connect it. Your data doesn't train anyone's model.
 
 **Proactive, not reactive**
 Jarvis runs a self-tasking queue 24 hours a day. It finds its own work, executes reversible tasks autonomously, and escalates irreversible or costly actions to you on Telegram. You spend 10 minutes reviewing a digest, not managing 100 notifications.
 
 **It knows you better over time**
-Every night, Jarvis reads the last 60 conversations, extracts entities and relationships, and writes them into a knowledge graph. Every query fuses vector recall and graph recall. The more you use it, the more useful it becomes — without you configuring anything.
+As you talk, Nerva picks out people, projects and facts into a knowledge graph. With living memory switched on, a nightly pass consolidates the recent conversations, and long-term recall fuses vector and graph results into later answers.
 
 **Runs on your machine**
-LM Studio + Ollama on local GPU. Zero API cost for 99% of tasks. Athena escalates to Claude API for heavy reasoning — everything else runs at home. Total operating cost: **$0/month**.
+LM Studio + Ollama on local GPU. Athena is cloud-only and stays unavailable until you connect a cloud model — every other agent can run at home. Operating cost on local models: **$0/month**.
 
 **Production-grade under the hood**
-~2,400 tests. 36× database speedup. Circuit breakers per plugin. Reciprocal rank fusion for hybrid recall. Fast/heavy model tiering based on prompt complexity. This isn't a demo.
+40,000+ automated Python tests. 36× database speedup. Circuit breakers per plugin. Reciprocal rank fusion for hybrid recall. Fast/heavy model tiering based on prompt complexity. This isn't a demo.
 
 ---
 
@@ -318,8 +318,8 @@ LM Studio + Ollama on local GPU. Zero API cost for 99% of tasks. Athena escalate
 
 | Metric | Value |
 |--------|-------|
-| Active agents | 18 (+ 14 bench) |
-| Channels | 4 (web, voice, Telegram, sandbox) |
+| Active agents | 16 (+ 14 bench) |
+| Channels | 3 (web, voice, Telegram) |
 | Tests passing | see [STATUS.md](STATUS.md) (auto-synced) |
 | API endpoints | see [STATUS.md](STATUS.md) (auto-synced) |
 | Monthly cost | $0 |

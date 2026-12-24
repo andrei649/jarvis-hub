@@ -26,7 +26,7 @@ unul și vrei să testezi, spune.
 
 ### De ce Windows 11 și nu Windows 10?
 Windows 10 a ajuns End-of-Life pe 14 oct. 2025. Nu e o barieră tehnică dură (stack-ul Python rulează),
-dar pre-1.0 nu susținem un OS EOL — matricea de suport e **Windows 11 / Linux / macOS**.
+dar nu susținem un OS EOL — matricea de suport e **Windows 11 / Linux / macOS**.
 
 ### E open-source? Pot adăuga OpenRouter / alte endpoint-uri OpenAI-compatible / modele locale?
 Da, open-source. **OpenRouter e deja integrat**: o singură cheie → sute de modele pe un endpoint
@@ -41,13 +41,15 @@ VRAM (pe un Mac, mai multă memorie unificată) sau offload în RAM DDR5, cu sc�
 devine incomod e chiar una din întrebările pe care le testăm în alpha.
 
 ### Ce date pleacă de pe mașina mea?
-Local-first. În configurația implicită / strict-local, datele personale și cele de familie **nu pleacă**
-de pe mașina ta. În hybrid pleacă doar ce are nevoie un tur de orchestrator cloud — iar acțiunile
+Local-first. Niciun model din cloud nu e folosit până nu conectezi tu unul, iar agentul de familie nu
+folosește unul nici atunci. În hybrid pleacă doar ce are nevoie un tur de orchestrator cloud, iar un serviciu
+pe care îl conectezi (de exemplu Telegram) vede ce trimiți prin el. Acțiunile
 ireversibile trec oricum prin **coada de aprobare** cu preview.
 
 ### E sigur să-l rulez pe calculatorul personal?
 E construit exact pe frica asta: orice acțiune ireversibilă **se oprește și cere aprobarea ta cu
-preview**, totul intră într-un **audit log tamper-evident** local, iar codul e open-source (inspectabil
+preview**, fiecare acțiune autonomă intră într-un **audit log înlănțuit criptografic**, local (devine
+tamper-evident după ce setezi `NERVA_AUDIT_KEY`), iar codul e open-source (inspectabil
 linie cu linie). Cine vrea maxim de izolare → **mod strict-local**, fără apeluri externe.
 
 ### Cât mă costă?

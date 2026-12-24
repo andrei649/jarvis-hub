@@ -3,7 +3,7 @@
 > The main marketing brand reference. Positioning, naming, messaging, voice, and visual identity —
 > all downstream of [MOONSHOT.md](../MOONSHOT.md) (the *why*) and consistent with
 > [GO_LIVE_PLAN.md](../GO_LIVE_PLAN.md) §3 (the launch brief).
-> Generated: 2026-07-04 · Owner: Andrei · Status: **v0.11.0** (feature-complete + refactor done; productionizing toward 1.0)
+> Generated: 2026-07-04 · Owner: Andrei · Status: **1.0 released**
 >
 > **Visual identity rewritten 2026-11-23.** The owner replaced the HUD v2 "sci-fi cockpit" identity
 > (void black, signal cyan, Space Grotesk, letter-spaced mono micro-labels) with the **Ledger**
@@ -26,7 +26,7 @@ life, finds its own work, and asks for a decision only when it genuinely needs o
 "viral agent" (the OpenClaw cautionary tale: plaintext secrets, unaudited autonomy, the #1
 infostealer target of 2026).
 
-**The wedge:** nobody else ships the intersection — **local-first + proactive autonomy + living
+**The wedge:** nobody else ships the intersection — **local-first + proactive autonomy + opt-in living
 memory + observability + governance** in one system. Competitors hold one axis at best; the brand
 is the intersection.
 
@@ -39,8 +39,8 @@ is the intersection.
 | Product | **Nerva** (published by **Digitaholic**) | The end-user product and primary identity ([NERVA_VISION.md](../NERVA_VISION.md) §2). Repo/engine codename stays `jarvis-hub` until the GitHub repo rename (owner task). |
 | The agent roster | **the Cabinet** | 16 specialists across 4 tiers (Command / Business / Tech / Foundation). "Andrei's Cabinet" is the founder-instance flavor name, not the product name. |
 | The UI | **Nerva** (the interface), drawn in the **Ledger** design | Home is **Today**: today's page. Since 2026-11-23 "HUD" and "cockpit" are retired from marketing copy; never "dashboard" either. It is a working book you keep and sign, not a chart you watch. The owner can switch the interface's look between installed themes (section 7.9); the brand is Ledger. |
-| Retired | WorldView, Argus | The globe and its bridge agent left the product on 2026-10-27. Neither name appears in current copy. |
-| Individual agents | Jarvis, Friday, Pepper, Jerome · Athena, Stark, Veronica, Vision · Steve, Oracle, Ultron · Gecko, Hercules, Hephaestus, Frigga, Howard | Personalities are part of the brand; don't rename or flatten them. Frigga is the *proof* agent: strictly local, family data, zero network — lead with her in trust stories. |
+| Retired | WorldView, Argus | Retired 2026-10-27: the globe and its bridge agent left the product. Neither name appears in current copy. |
+| Individual agents | Jarvis, Friday, Pepper, Jerome · Athena, Stark, Veronica, Vision · Steve, Oracle, Ultron · Gecko, Hercules, Hephaestus, Frigga, Howard | Personalities are part of the brand; don't rename or flatten them. Frigga is the *proof* agent: strictly local, family data, never a cloud model — lead with her in trust stories. |
 
 ✅ **Naming risk — RESOLVED (2026-07-19):** the product renamed to **Nerva** across every
 user-facing surface (HUD, executable + `Documents/Nerva` data folder, landing, README, logo).
@@ -74,7 +74,7 @@ rename (owner task). Logo assets: `docs/brand/nerva-mark.svg` + `nerva-wordmark.
    refuse cloud assistants. Speak to: ownership, $0 COGS, inspectability, one-command install.
 2. **The post-OpenClaw disillusioned** — wanted the always-on agent, got burned (or scared) by
    ungoverned autonomy. Speak to: approval queue, reversible/irreversible split, Merkle audit log,
-   signed skills, kill-switch.
+   skill signatures you can require, kill-switch.
 3. **Families & "digital household" builders** — want AI on family data without leaking it.
    Speak to: Frigga (strict-local), LAN-only data, mic-mute trust indicator.
 4. **(Phase 2) Regulated professionals & design partners** — can't send data out. Speak to:
@@ -300,10 +300,8 @@ in frame. `node scripts/hud_footage.mjs --still` takes it again. (Before 2026-11
 2. **It also proved the failure mode** — ungoverned autonomy + cloud memory = the #1 infostealer
    target. The "knows-you device" graveyard (Humane, Dot, Rewind, Pi) was uniformly cloud-bound.
 3. **The durable position is local + governed** — privacy promise *and* $0 COGS, in one move.
-4. **Nerva is that position, shipped** — the H1-H22 core is complete and the H23/O26
-   productionization layer is actively landing, with every principle (local-first, opt-in cloud,
-   inspectable, budgeted interrupts)
-   enforced in code, not in a values page.
+4. **Nerva is that position, shipped** — 1.0 is released, with every principle (local-first, opt-in
+   cloud, inspectable, budgeted interrupts) enforced in code, not in a values page.
 5. **The ask:** self-host it (one `INSTALL.bat` / `install.sh`), and sign its first
    approved action.
 

@@ -7,7 +7,7 @@ shot reads best as the lead image; demo-mode badge stays visible, which is the p
 
 Caut 2-3 oameni care vor sa testeze Nerva pe bune, 2-4 saptamani.
 
-E un asistent AI local-first care ruleaza pe calculatorul tau sau cu cheia ta API. Diferenta importanta: actiunile serioase se opresc pentru aprobare, iar sistemul pastreaza un audit log tamper-evident. Nu e o lansare publica. E alpha testing cu feedback sincer si suport direct de la mine.
+E un asistent AI local-first care ruleaza pe calculatorul tau sau cu cheia ta API. Diferenta importanta: actiunile serioase se opresc pentru aprobare, iar sistemul pastreaza un audit log pe care il poti verifica. Nu e o lansare publica. E alpha testing cu feedback sincer si suport direct de la mine.
 
 Ai nevoie de Windows 11, Linux sau macOS (Apple Silicon) si una din doua: ceva pe care sa ruleze un model local in LM Studio/Ollama (GPU cu 8+ GB VRAM sau un Mac cu chip M si memorie unificata) sau o cheie API proprie OpenAI/Anthropic/Google cu billing activ.
 
@@ -19,13 +19,13 @@ De un an construiesc Nerva: un asistent AI personal, local-first, care poate luc
 
 Caut 2-3 alpha testeri care chiar il pot folosi 2-4 saptamani si imi pot spune unde doare.
 
-Ai nevoie de Windows 11/Linux/macOS (Apple Silicon) si fie GPU cu 8+ GB VRAM sau un Mac cu chip M si memorie unificata, fie o cheie API proprie cu billing la OpenAI/Anthropic/Google. Nu e pentru curiozitate de 10 minute. E pentru oameni care vor sa testeze un produs real inainte de 1.0.
+Ai nevoie de Windows 11/Linux/macOS (Apple Silicon) si fie GPU cu 8+ GB VRAM sau un Mac cu chip M si memorie unificata, fie o cheie API proprie cu billing la OpenAI/Anthropic/Google. Nu e pentru curiozitate de 10 minute. E pentru oameni care vor sa testeze un produs real, la prima lui versiune stabila.
 
 Interesat? Scrie-mi `Jarvis alpha`.
 
 ## LinkedIn Version
 
-Caut 2-3 alpha testeri pentru Nerva, un proiect personal la care lucrez de un an: un AI operating system local-first, cu agenti specializati, memorie, aprobare pentru actiuni importante si audit log tamper-evident.
+Caut 2-3 alpha testeri pentru Nerva, un proiect personal la care lucrez de un an: un AI operating system local-first, cu agenti specializati, memorie, aprobare pentru actiuni importante si un audit log verificabil.
 
 Nu fac o lansare publica inca. Caut oameni care il pot rula 2-4 saptamani ca daily-driver partial si pot da feedback structurat, saptamanal.
 
@@ -36,7 +36,7 @@ Profil potrivit:
 - confort minim cu terminalul;
 - disponibilitate pentru 15 minute pe zi plus un check-in saptamanal.
 
-Este pre-1.0, deci suportul sunt eu. Exact asta vreau sa testez: unde instalarea, onboardingul si folosirea zilnica inca nu sunt suficient de clare.
+Este prima versiune (1.0), deci suportul sunt eu. Exact asta vreau sa testez: unde instalarea, onboardingul si folosirea zilnica inca nu sunt suficient de clare.
 
 Daca esti interesat, trimite-mi mesaj cu `Jarvis alpha`.
 
@@ -57,7 +57,7 @@ Daca raspunsurile se potrivesc, iti trimit ghidul si facem prima instalare supra
 
 I am looking for 2-3 serious alpha testers for Nerva, a local-first personal AI system I have been building for the last year.
 
-It is pre-1.0, so this is not a public launch. I need people who can run it for 2-4 weeks, use it regularly, and give direct feedback on installation, onboarding, and daily use.
+It is a first release (1.0), and this is not a public launch. I need people who can run it for 2-4 weeks, use it regularly, and give direct feedback on installation, onboarding, and daily use.
 
 You need Windows 11, Linux or macOS (Apple Silicon), and either hardware for a local model in LM Studio/Ollama (an 8 GB VRAM GPU, or an M-series Mac with unified memory) or your own billed API key for OpenAI, Anthropic, or Google.
 
