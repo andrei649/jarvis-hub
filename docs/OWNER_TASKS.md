@@ -1031,6 +1031,11 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
      ```powershell
      gh run list --branch main --commit $(git rev-parse HEAD) --event push
      ```
+     Then rehearse the installation and an upgrade from that commit. It needs a full clone and a few minutes, works in a temporary folder and pushes nothing. Go on only when it ends with the commit and `ready to tag`:
+     ```powershell
+     python scripts/pilot_rehearsal.py
+     ```
+     For a later version add `--from workspace-pilot-1` (the tag that is installed), so that this upgrade is rehearsed too.
   3. Choose a name that does not start with `v` and push it. A name like `v1.1.0-pilot` starts the public release workflow, which then fails its version check.
      ```powershell
      git tag -a workspace-pilot-1 -m "Nerva Workspace pilot 1"

@@ -86,6 +86,16 @@ directorul `.git` — de exemplu un pachet `git bundle`, clonat cu `sudo git clo
 <eticheta-pilotului> /cale/nerva-pilot.bundle /opt/jarvis-hub` —, nu o simplă copie a fișierelor:
 upgrade-ul și revenirea (§15) folosesc `git describe`, `git fetch` și `git checkout`.
 
+**Repetiția (la Digitaholic, înainte de a crea eticheta).** Din checkout-ul complet al proiectului,
+`python scripts/pilot_rehearsal.py <commit>` face într-un director temporar pașii acestui ghid
+pentru un server fără acces la GitHub: pachetul `git bundle`, clonarea, `scripts/bootstrap.py`,
+`check`, pornirea hub-ului pe un port liber de pe loopback, configurarea (§6), autentificarea și un
+document, apoi copia de siguranță și upgrade-ul la o a doua etichetă (§15), după care verifică
+organizația, contul, documentul și jurnalul de audit. Se termină cu commit-ul și `ready to tag`, sau
+cu `NOT ready` și motivul. Pentru versiunea următoare adăugați `--from <eticheta-instalată>`: se
+repetă și upgrade-ul de la ea. Depozitul este doar citit și nimic nu se publică; systemd, Caddy,
+modelul și emailul firmei nu fac parte din repetiție.
+
 **Home-ul separat.** `sudo -u jarvis` setează `HOME` la home-ul utilizatorului, iar instalarea scrie
 acolo cache-ul pip (~45 MB pentru `requirements-beta.lock`) și `~/.config/jarvis/`. Copia de
 siguranță nocturnă (§14) arhivează tot directorul de date, deci un home egal cu
@@ -887,9 +897,10 @@ sudo systemctl restart jarvis-hub                                # 4. repornire 
 ```
 
 La pasul 1 notați valoarea `"archive"` (calea arhivei) sau numele pe care îl arată
-`backup list`: `verify` și `restore` le acceptă pe amândouă (§14). Cu un pachet `git bundle` primit în locul accesului la GitHub (§2), pasul 2 este
-`sudo -u jarvis git -C /opt/jarvis-hub fetch --tags /cale/nerva-pilot-nou.bundle` (pachetul trebuie
-să poată fi citit de utilizatorul `jarvis`). Pe Debian, pasul 3 este comanda cu
+`backup list`: `verify` și `restore` le acceptă pe amândouă (§14). Cu un pachet `git bundle` primit în locul accesului la GitHub (§2), prima comandă de la pasul 2 este
+`sudo -u jarvis git -C /opt/jarvis-hub fetch /cale/nerva-pilot-nou.bundle tag <eticheta-nouă>`
+(pachetul trebuie să poată fi citit de utilizatorul `jarvis`; `fetch --tags` cu un pachet care conține
+doar eticheta se oprește cu `couldn't find remote ref HEAD`). Pe Debian, pasul 3 este comanda cu
 `/usr/local/bin/python3.12 scripts/bootstrap.py` din §2 (pe Ubuntu cu `python3.13` instalat,
 `python3.12 scripts/bootstrap.py`). Ca la instalare, ignorați rândurile finale „Start it … / Then
 open …”.
