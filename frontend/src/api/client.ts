@@ -1,6 +1,6 @@
 import { appUrl } from '../base-path';
 import { savedChatWire, wireFetch } from './chat-wire';
-import { backupSaveWorker, saveBackup } from './backup-save';
+import { backupSaveWorker, saveBackup, saveBackupWithTicket } from './backup-save';
 import { pageOriginHeaders } from './page-origin';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
@@ -58,14 +58,43 @@ export function getAdminToken(): string {
 
 const WRITES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+let _tokenCheck: { token: string; works: Promise<boolean>; answered: boolean } | null = null;
+let _refusedToken = '';   // the kept owner token the hub last refused
+
+/** Whether the hub accepts the owner token kept in this browser. Asked once per page and
+ *  token, and `again` when an owner request that carried it was refused. Always false on
+ *  loopback, where there is no sign-in screen to decide about. */
+export function ownerTokenWorks(again = false): Promise<boolean> {
+  const token = getAdminToken();
+  if (!token || !isNetworkedOrigin()) return Promise.resolve(false);
+  if (_tokenCheck?.token !== token || (again && _tokenCheck.answered && _refusedToken !== token)) {
+    const check = { token, answered: false, works: Promise.resolve(false) };
+    check.works = fetch(appUrl('/autonomy/mode'), { credentials: 'same-origin', cache: 'no-store',
+      headers: { Accept: 'application/json', ...pageOriginHeaders(), 'X-Admin-Token': token } })
+      .then((res) => {
+        const refused = res.status === 401 || res.status === 403;
+        // A busy or failing hub has not judged the token: ask again next time.
+        if (!res.ok && !refused) throw new Error(`token not judged: ${res.status}`);
+        check.answered = true;
+        _refusedToken = refused ? token : '';
+        return res.ok;
+      })
+      .catch(() => { if (_tokenCheck === check) _tokenCheck = null; return false; });
+    _tokenCheck = check;
+  }
+  return _tokenCheck.works;
+}
+
 function buildHeaders(admin?: boolean, method = 'GET'): Record<string, string> {
   const h: Record<string, string> = { Accept: 'application/json', ...pageOriginHeaders() };
   const u = getToken();
   if (u) h['X-User-Token'] = u;
-  if (admin) { const a = getAdminToken(); if (a) h['X-Admin-Token'] = a; }
+  // The hub reads no session beside a header token, so one it refused gives way to the session.
+  if (admin) { const a = getAdminToken(); if (a && !(a === _refusedToken && csrfToken())) h['X-Admin-Token'] = a; }
   // H509: a cookie-authenticated write must echo the session's CSRF token. Sent only
-  // when no header credential rides along (a header request is judged on its own).
-  if (WRITES.has(method) && !h['X-User-Token'] && !h['X-Admin-Token']) {
+  // when no header credential rides along (a header request is judged on its own). An
+  // owner route never reads a guest token, so one kept here does not replace the session.
+  if (WRITES.has(method) && !h['X-Admin-Token'] && (admin || !h['X-User-Token'])) {
     const c = csrfToken();
     if (c) h['X-CSRF-Token'] = c;
   }
@@ -186,8 +215,11 @@ async function request(
   }
   const init: RequestInit = { method, headers: mergedHeaders, signal, credentials: 'same-origin',
     cache: opts.cache, redirect: opts.redirect };
-  if (body !== undefined) {
-    (init.headers as Record<string, string>)['Content-Type'] = 'application/json';
+  if (body instanceof Blob) {
+    mergedHeaders['Content-Type'] = 'application/octet-stream';
+    init.body = body;
+  } else if (body !== undefined) {
+    mergedHeaders['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
   let res: Response;
@@ -206,7 +238,13 @@ async function request(
         return request(method, path, body, { ...opts, _retried: true });
       }
     }
-    if (res.status === 401 && !getToken()) requireSignIn();
+    if (res.status === 401) {
+      const sent = !!mergedHeaders['X-Admin-Token'];
+      const works = await ownerTokenWorks(sent);
+      if (sent && !works && !opts._retried && (await loadOwnerSession()).signed_in)
+        return request(method, path, body, { ...opts, _retried: true });
+      if (!works && !getToken()) requireSignIn();
+    }
     return res;
   }
   if (res.status === 401 && typeof window !== 'undefined') {
@@ -430,10 +468,19 @@ export async function apiExportBlender(source: string): Promise<Blob> {
  *  - No header credential (the owner's cookie session, or loopback): an anchor to the
  *    same-origin URL; the browser streams it straight to disk with the cookie.
  *  - A header token: the File System Access API, piping the response body to the file.
- *  - For backups without a picker, the HUD worker can hand the stream to the browser. */
-export async function apiDownload(path: string, filename: string, opts?: { admin?: boolean }): Promise<'navigated' | 'streamed'> {
+ *  - A backup without a picker: the HUD worker hands the stream to the browser. With no
+ *    worker either (plain HTTP on a network address, blocked browser storage, a first load) or
+ *    one that cannot take the stream, a one-use ticket lets the browser fetch the archive.
+ *    Then the page learns only of a refusal: `requested`, and `onRefused` if one comes later. */
+export async function apiDownload(path: string, filename: string, opts?: { admin?: boolean; onRefused?: (error: Error) => void }): Promise<'navigated' | 'streamed' | 'requested'> {
   const headers = buildHeaders(opts?.admin);
-  const needsHeader = !!(headers['X-User-Token'] || headers['X-Admin-Token']);
+  const backup = path.startsWith('/api/admin/backup/download?');
+  // The backup route is the owner's: a guest token kept here signs nothing for it.
+  const needsHeader = !!(headers['X-Admin-Token'] || (!backup && headers['X-User-Token']));
+  // Over plain HTTP from the network a browser does not say where a link's request comes from,
+  // so the hub cannot count the session cookie for it.
+  if (backup && !needsHeader && globalThis.isSecureContext === false && isNetworkedOrigin())
+    return downloadWithTicket(path, opts?.onRefused);
   if (!needsHeader) {
     const a = document.createElement('a');
     a.href = appUrl(path); a.download = filename; a.rel = 'noopener';
@@ -441,11 +488,11 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
     return 'navigated';
   }
   const picker = (globalThis as any).showSaveFilePicker;
-  const backup = path.startsWith('/api/admin/backup/download?');
   const worker = typeof picker !== 'function' && backup
     ? backupSaveWorker() : null;
   if (typeof picker !== 'function' && !worker) {
-    throw Object.assign(new Error('stream_unavailable'), { status: 0, body: { error: 'this browser cannot stream a download sent with a token: sign in as the owner (session) or copy the archive from the backups folder' } });
+    if (backup) return downloadWithTicket(path, opts?.onRefused);
+    throw Object.assign(new Error('stream_unavailable'), { status: 0, body: { error: 'this browser cannot stream a download sent with a token: sign in as the owner (session)' } });
   }
   const handle = worker ? null : await picker({ suggestedName: filename });
   headers.Accept = 'application/octet-stream';
@@ -460,7 +507,7 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
     throw Object.assign(new Error('invalid_backup'), {body:{error:'Expected a complete backup archive'}});
   }
   if (worker) {
-    await saveBackup(worker, res, filename);
+    try { await saveBackup(worker, res, filename); } catch { return downloadWithTicket(path, opts?.onRefused); }
     return 'navigated';
   }
   const writable = await handle.createWritable();
@@ -468,13 +515,17 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
   return 'streamed';
 }
 
+/** H162 — the header stays on this request; the browser's own download carries the ticket. */
+async function downloadWithTicket(path: string, onRefused?: (error: Error) => void): Promise<'requested'> {
+  const name = new URLSearchParams(path.slice(path.indexOf('?'))).get('name');
+  const { ticket } = await apiPost<{ ticket: string }>('/api/admin/backup/download-ticket', { name }, { admin: true });
+  await saveBackupWithTicket(ticket, onRefused);
+  return 'requested';
+}
+
 /** A raw-body PUT (G21 file browser upload): the bytes as sent, never JSON-encoded. */
 export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: { admin?: boolean }): Promise<T> {
-  await profileReading('PUT');
-  if (needsOwnerSession('PUT')) await loadOwnerSession();
-  const headers = buildHeaders(opts?.admin, 'PUT');
-  headers['Content-Type'] = 'application/octet-stream';
-  const res = await fetch(appUrl(path), { method: 'PUT', headers, body: data, credentials: 'same-origin' });
+  const res = await request('PUT', path, data, opts);
   if (!res.ok) await failMutation('PUT', path, res);
   return res.json() as Promise<T>;
 }

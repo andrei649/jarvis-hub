@@ -6,23 +6,29 @@
    in with, or when a request answers 401. The owner secret goes to the hub once and is
    never stored by the page; the hub answers with an HttpOnly cookie the page cannot read.
    A guest with a user token can still use that token instead (kept in this browser, as
-   before). While signed in, a small corner control offers sign-out and sign-out
-   everywhere.
+   before). An owner token kept in this browser (the headers admin tools use) that the hub
+   accepts keeps the page open too: owner screens work with it, and a corner control opens
+   the sign-in screen for the rest (H162). While signed in, a small corner control offers
+   sign-out and sign-out everywhere.
 
    On loopback, a hub that asks for a user token and refused the one this page had (or got none)
    is asked again here: the first question was a browser prompt, and that comes once. */
 import React, { useEffect, useState } from 'react';
 import {
-  isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession, signIn, signInWanted,
-  signOut, signOutEverywhere, type OwnerSession,
+  dismissSignIn, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession, signIn, signInWanted,
+  requireSignIn, signOut, signOutEverywhere, type OwnerSession,
 } from './api/owner-session';
-import { getToken, onTokenWanted, setToken, tokenRefused, tokenWanted } from './api/client';
+import {
+  getAdminToken, getToken, onTokenWanted, ownerTokenWorks, setToken, tokenRefused, tokenWanted,
+} from './api/client';
 import { LABEL } from './theme/type';
 
-function needsSignIn(s: OwnerSession | null, wanted: boolean): boolean {
+/** `tokenWorks`: the hub accepts the owner token kept here; null while it is being asked. */
+function needsSignIn(s: OwnerSession | null, wanted: boolean, tokenWorks: boolean | null): boolean {
   if (!s || s.signed_in) return false;
   if (getToken()) return false;               // a guest token is in use; the hub judges it
-  return wanted || s.sign_in_available === true;
+  if (tokenWorks === null) return false;
+  return wanted || (!tokenWorks && s.sign_in_available === true);
 }
 
 /* Where the hub would refuse the owner secret, the screen says why and what to change, asks
@@ -71,6 +77,7 @@ export function OwnerSignIn() {
   const networked = isNetworkedOrigin();
   const [session, setSession] = useState<OwnerSession | null>(ownerSession());
   const [wanted, setWanted] = useState<boolean>(signInWanted());
+  const [tokenWorks, setTokenWorks] = useState<boolean | null>(getAdminToken() ? null : false);
   const [secret, setSecret] = useState('');
   const [guest, setGuest] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -79,9 +86,12 @@ export function OwnerSignIn() {
 
   useEffect(() => {
     if (!networked) return undefined;
-    const off = onOwnerSession((s, w) => { setSession(s); setWanted(w); });
+    let shown = true;
+    const askToken = () => void ownerTokenWorks().then((works) => { if (shown) setTokenWorks(works); });
+    const off = onOwnerSession((s, w) => { setSession(s); setWanted(w); askToken(); });
     void loadOwnerSession();
-    return off;
+    askToken();
+    return () => { shown = false; off(); };
   }, [networked]);
 
   if (!networked) return <UserTokenAsk />;
@@ -104,7 +114,15 @@ export function OwnerSignIn() {
     );
   }
 
-  if (!needsSignIn(session, wanted)) return null;
+  const keepsToken = tokenWorks === true && !getToken();
+  if (!needsSignIn(session, wanted, tokenWorks)) {
+    return !keepsToken ? null : (
+      <button className="tool-btn" type="button" data-testid="owner-token-chip" onClick={() => requireSignIn()}
+        style={{ ...LABEL, position: 'fixed', left: 12, bottom: 12, zIndex: 900, fontSize: 'var(--n-fs-meta)' }}>
+        OWNER TOKEN · SIGN IN
+      </button>
+    );
+  }
   const guestToken = session?.guest_token_available !== false;
   const refusal = guest ? undefined : NO_SIGN_IN[session?.reason || ''];
   const refused = refusal && (guestToken ? `${refusal} You can still use a guest token.` : refusal);
@@ -156,6 +174,9 @@ export function OwnerSignIn() {
             textDecoration: 'underline' }}>
           {guest ? 'Sign in as the owner instead' : 'I have a guest token'}
         </button> : null}
+        {keepsToken ? <button type="button" onClick={() => dismissSignIn()}
+          style={{ background: 'none', border: 0, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', cursor: 'pointer',
+            textDecoration: 'underline' }}>Keep using the owner token</button> : null}
       </form>
     </div>
   );

@@ -50,6 +50,11 @@ export function requireSignIn(): void {
   if (!_wanted) { _wanted = true; publish(); }
 }
 
+/** Close the sign-in screen: this browser goes on with the owner token it keeps. */
+export function dismissSignIn(): void {
+  if (_wanted) { _wanted = false; publish(); }
+}
+
 /** Read the session from the hub (once; `force` re-reads, e.g. after a CSRF refusal). */
 export function loadOwnerSession(force = false): Promise<OwnerSession> {
   if (_loading && !force) return _loading;

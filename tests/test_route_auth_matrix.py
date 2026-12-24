@@ -75,6 +75,9 @@ INTENTIONALLY_OPEN = {
     "POST /api/workspace/login/sso",        # trusted-proxy peer + shared secret (compare_digest) + active user only
     "POST /api/workspace/invites/lookup",   # 32-byte single-use token authenticates; 30 tries/h/IP
     "POST /api/workspace/invites/accept",   # same token; consumes it, sets the password, mints the session
+    # H162: a one-use ticket (32 random bytes, 60 s) an owner request has just been given for
+    # one archive; not from another site, and only while the sign-in it was issued to holds.
+    "POST /api/backup/download",
     # H509 owner browser sign-in (routers/browser_auth.py): same-origin + JSON only, the
     # owner secret checked in constant time after a per-IP and global failure throttle;
     # sign-out can only revoke the session cookie it is shown, same-origin only.
@@ -203,6 +206,7 @@ IN_HANDLER_GUARDED = {
     "GET /api/oauth/mcp/callback": "a waiting MCP sign-in's state plus its owner-binding cookie",
     "GET /api/oauth/chatgpt/callback": "an owner-started, unexpired ChatGPT sign-in and its local browser cookie",
     "POST /api/widget/{token}/message": "widget capability token in the path",
+    "POST /api/backup/download": "one-use download ticket issued to the owner, in the form body",
     "GET /api/widget/{token}": "widget capability token in the path",
     "GET /api/widget/{token}/config": "widget capability token in the path",
     # G12: an OpenAI-compatible API key (Authorization: Bearer), never the hub tokens.
@@ -395,6 +399,11 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_pending_input_http_poll.py::test_revocation_retires_polled_or_unpolled_wait",
         _INH + "test_pending_input_actor_follows_the_credential"),
     "agents/core/routers/autonomy.py:_consent_admin_current": (_INH + "test_consent_recheck_follows_the_credential",),
+    # H162: which sign-in a backup download ticket belongs to (it ends with that sign-in).
+    "agents/core/routers/backup.py:_ticket_holder": (
+        "tests/test_h162_backup_auth_modes.py::test_a_session_ticket_works_only_in_that_signed_in_browser",
+        "tests/test_h162_backup_auth_modes.py::"
+        "test_a_ticket_from_a_hub_without_a_credential_stays_on_the_hub_machine"),
     # H509: the owner browser sign-in opens a session only for an admin credential.
     "agents/core/routers/browser_auth.py:auth_login": (
         "tests/test_g13_browser_signin.py::test_wrong_secret_is_refused_and_opens_nothing",

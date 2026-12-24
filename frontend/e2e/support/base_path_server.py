@@ -3,8 +3,9 @@
 No app lifespan/providers run. Three shallow app instances share the actual route
 objects, with independent configured roots and middleware stacks. Read-only app
 requests reach those routes. Mutations and cognition streaming are fixture-only
-responses before dispatch, except the offline schedule parser and appearance
-preferences (real guarded routes over the temporary Settings DB). No user data
+responses before dispatch, except the offline schedule parser, appearance
+preferences (real guarded routes over the temporary Settings DB) and the backup
+download ticket (real routes over a fixture file in the temporary data root). No user data
 or model services are involved.
 
 The proxy keeps its connections to the app alive and reuses them: one connection
@@ -36,6 +37,10 @@ BACKUP_NAME = 'nerva-browser-fixture.tar.gz.enc'
 BACKUP_TOKEN = 'h130-backup-fixture-token'
 BACKUP_CHUNK = b'backup-browser-fixture-' * 256
 BACKUP_CHUNKS = 32
+# A file in the temporary data root, served by the hub's own ticket routes.
+TICKET_BACKUP = Path(TEST_HOME.name) / 'backups' / 'jarvis-backup-browser-ticket.tar.gz.enc'
+TICKET_BACKUP.parent.mkdir()
+TICKET_BACKUP.write_bytes(BACKUP_CHUNK * BACKUP_CHUNKS)
 transport_hits = 0
 
 import uvicorn
@@ -80,12 +85,17 @@ async def isolated(scope, receive, send):
     if prefix == '/one' and scope['path'] == '/api/admin/backup' and dict(scope['headers']).get(b'x-admin-token') == BACKUP_TOKEN.encode():
         return await JSONResponse({'backups': [{'name': BACKUP_NAME,
                                                  'bytes': len(BACKUP_CHUNK) * BACKUP_CHUNKS,
+                                                 'encrypted': True},
+                                                {'name': TICKET_BACKUP.name,
+                                                 'bytes': TICKET_BACKUP.stat().st_size,
                                                  'encrypted': True}]})(scope, receive, send)
     if scope['path'] == '/api/cognition/stream':
         async def frames():
             yield 'data: {"type":"test","text":"ready"}\n\n'
         return await StreamingResponse(frames(), media_type='text/event-stream')(scope, receive, send)
-    if scope['method'] not in ('GET', 'HEAD') and scope['path'] not in ('/api/schedule/parse', '/api/preferences/appearance'):
+    if scope['method'] not in ('GET', 'HEAD') and scope['path'] not in (
+            '/api/schedule/parse', '/api/preferences/appearance',
+            '/api/admin/backup/download-ticket', '/api/backup/download'):
         # Observe body delivery/streaming without invoking business mutations.
         body = b''
         while True:

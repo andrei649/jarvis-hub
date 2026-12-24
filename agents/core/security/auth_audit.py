@@ -47,7 +47,7 @@ _AUDITED_KEY = "nerva.auth_failure_audited"
 _SURFACES = frozenset({
     "mcp", "workspace", "websocket", "pairing", "chat",
     "webhook", "a2a", "room_peer", "widget", "oauth", "browser_broker", "satellite",
-    "capability", "runtime", "editor"})
+    "capability", "runtime", "editor", "backup"})
 #: What the presented secret opens: the owner's or a guest's routes, or a ``service`` door.
 _TIERS = ("admin", "user", "all", "service")
 _SURFACE_KINDS = {

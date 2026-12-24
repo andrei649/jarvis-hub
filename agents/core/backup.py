@@ -1153,9 +1153,10 @@ def resolve_backup_arg(arg: str, out_dir: Optional[str] = None) -> Optional[Path
 # H162 review M1: an archive from elsewhere is accepted only ENCRYPTED with this box's
 # backup key. Fernet is authenticated, so an archive that opens with the key was made by
 # someone holding it — the owner — and not crafted by whoever can reach the upload route.
-# Decrypting a Fernet token needs the whole token in memory (the local drill does the
-# same), so the cap is far below the archive limits: larger archives are restored with
-# `nerva backup restore` from the backups directory.
+# An archive in chunks opens 32 MiB at a time, but one that an older version made is a single
+# token and is read whole. An upload can be either, so the cap is far below the archive
+# limits: larger archives are restored from the backups directory (the list, or
+# `nerva backup restore`).
 UPLOAD_MAX_BYTES = 512 * 1024 ** 2
 UPLOAD_FREE_FLOOR_BYTES = 1024 ** 3   # stop an upload when the disk gets this close to full
 _UPLOAD_TAG = "upload-"             # an uploaded archive is "jarvis-backup-upload-<stamp>.tar.gz.enc"

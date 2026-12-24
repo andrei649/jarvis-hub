@@ -51,6 +51,9 @@ class _Tokens:
     def verify(self, token):
         return None
 
+    def scope_of_hash(self, token_hash):
+        return None
+
     def env_revoked(self, scope):
         return self.revoked and scope == "admin"
 
@@ -289,6 +292,20 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
             client.post(f"/api/widget/{token}/message", json={"message": "hi"}))
 
 
+def _probe_backup_ticket(client, monkeypatch, tmp_path):
+    from agents.core.routers import backup
+
+    archive = tmp_path / "jarvis-backup-h511.tar.gz.enc"
+    archive.write_bytes(b"synthetic archive")
+    monkeypatch.setattr(backup._backup, "resolve_backup_arg",
+                        lambda name: archive if name == archive.name else None)
+    monkeypatch.setattr(backup, "DOWNLOAD_TICKETS", backup.DownloadTickets())
+    issued = client.post("/api/admin/backup/download-ticket", json={"name": archive.name},
+                         headers={"X-Admin-Token": ADMIN})
+    return (client.post("/api/backup/download", data={"ticket": "a" * 43}),
+            client.post("/api/backup/download", data={"ticket": issued.json()["ticket"]}))
+
+
 def _probe_widget_snippet(client, monkeypatch, tmp_path):
     token, revoked = _real_widgets(monkeypatch, tmp_path)
     assert client.get(f"/api/widget/{revoked}").status_code == 404
@@ -410,6 +427,7 @@ HTTP_PROBES = {
     "GET /api/oauth/mcp/callback": (_probe_mcp_oauth_callback, {403}),
     "GET /api/oauth/chatgpt/callback": (_probe_chatgpt_callback, {403}),
     "POST /api/widget/{token}/message": (_probe_widget_message, {404}),
+    "POST /api/backup/download": (_probe_backup_ticket, {404}),
     "GET /api/widget/{token}": (_probe_widget_snippet, {404}),
     "GET /api/widget/{token}/config": (_probe_widget_config, {404}),
     "POST /v1/chat/completions": (_api_probe("post", "/v1/chat/completions", _CHAT), {401}),

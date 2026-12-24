@@ -10,12 +10,17 @@ before any store opens. `DELETE /api/admin/backup/restore` withdraws a staged re
 (a stage also expires on its own). A backup name is resolved by matching the trusted backups
 listing, so no request value reaches a path expression.
 
+`POST /api/backup/download` is the one route here without the admin guard: it takes a one-use
+ticket that `POST /api/admin/backup/download-ticket` issued to the owner a moment earlier, for
+the browser that cannot send a header with a download it saves itself (H162).
+
 Also hosts the destructive sibling `POST /api/admin/forget` (H23.9): a confirm-gated,
 backup-first "forget me" purge of the user's structured content at rest.
 """
 
 import asyncio
 import logging
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,9 +30,11 @@ from agents.core import backup as _backup
 from agents.core import data_export as _export
 from agents.core import data_purge as _purge
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import _web, admin_guard, audit_door
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.secrets import SecretStoreError
+from agents.core.security import browser_session as _browser
+from agents.core.security.download_ticket import TTL_SECONDS, DownloadTickets
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -228,14 +235,25 @@ async def backup_download(name: str = Query(..., min_length=1, max_length=255)):
 
     H253: 409 ``backup_not_encrypted`` for a plain archive. Whoever holds one can read the
     stored credentials, so it stays on this machine; it can still be restored from the list."""
-    if "/" in name or "\\" in name or name.startswith("."):
-        return JSONResponse({"error": "backup not found"}, status_code=404)
-    path = await asyncio.to_thread(_backup.resolve_backup_arg, name)
+    path, refusal = await asyncio.to_thread(_downloadable, name)
+    return refusal or _archive_response(path)
+
+
+def _downloadable(name: str) -> tuple:
+    """``(path, None)`` of the listed archive called *name*, or ``(None, refusal)``.
+
+    Both ways to download go through here. A path, or a link out of backups/, names no
+    archive (404). A plain archive does not leave this machine (409, H253)."""
+    path = None if "/" in name or "\\" in name or name.startswith(".") else _backup.resolve_backup_arg(name)
     if path is None:
-        return JSONResponse({"error": "backup not found"}, status_code=404)
+        return None, JSONResponse({"error": "backup not found"}, status_code=404)
     if not _backup.is_encrypted_archive(path):
-        return JSONResponse({"error": "backup_not_encrypted", "detail": PLAIN_DOWNLOAD_REFUSED},
-                            status_code=409)
+        return None, JSONResponse({"error": "backup_not_encrypted", "detail": PLAIN_DOWNLOAD_REFUSED},
+                                  status_code=409)
+    return path, None
+
+
+def _archive_response(path) -> FileResponse:
     logger.info("backup download: %s", path.name)
     safe = path.name.encode("ascii", "replace").decode("ascii").replace('"', "_")
     return FileResponse(path, media_type="application/octet-stream", headers={
@@ -243,6 +261,86 @@ async def backup_download(name: str = Query(..., min_length=1, max_length=255)):
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
     })
+
+
+DOWNLOAD_TICKETS = DownloadTickets()
+_TICKET_FORM = re.compile(rb"ticket=([A-Za-z0-9_-]{43})")
+_TICKET_FORM_MAX = 64
+
+
+def _ticket_holder(request: Request) -> tuple:
+    """The sign-in the admin guard has just admitted this request with."""
+    web = _web()
+    supplied = request.headers.get("x-admin-token", "")
+    if web._admin_credential_ok(supplied):
+        return ("credential", _browser.token_hash(supplied))
+    if not supplied and web._owner_session_ok(request):
+        return ("session", _browser.token_hash(_browser.cookie_token(request)))
+    return ("this machine",)
+
+
+def _holder_still_signed_in(request: Request, holder: tuple) -> bool:
+    """Whether the sign-in a ticket was issued to still holds: the header credential is still
+    valid, the same browser session is still open in the browser that asks, or the hub still
+    has no owner credential and the caller is on its own machine."""
+    web = _web()
+    if holder[0] == "credential":
+        return web._owner_credential_hash_valid(holder[1])
+    if holder[0] == "session":
+        cookie = _browser.cookie_token(request)
+        if not cookie or _browser.token_hash(cookie) != holder[1]:
+            return False
+        session = _browser.get_session_store().resolve(cookie)
+        return session is not None and web._owner_credential_hash_valid(session["cred_hash"])
+    return not web._admin_configured() and web._real_client_host(request) in web._LOCALHOSTS
+
+
+@router.post("/api/admin/backup/download-ticket",
+             dependencies=[Depends(admin_guard), Depends(same_origin_write)])
+async def backup_download_ticket(request: Request):
+    """Issue a one-use ticket for one listed archive (H162). Body: {name}.
+
+    For the browser that cannot send the owner's header with a download it saves itself: the
+    page posts the ticket to ``POST /api/backup/download`` in a form. 200 ``{ticket,
+    expires_in}``; 404 for a name that is not in the listing, 409 for a plain archive (H253).
+    The ticket ends with the sign-in it was issued to, and is never logged."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name:
+        return JSONResponse({"error": "name is required (see GET /api/admin/backup)"}, status_code=400)
+    path, refusal = await asyncio.to_thread(_downloadable, name)
+    if refusal is not None:
+        return refusal
+    holder = await asyncio.to_thread(_ticket_holder, request)
+    return nocache_json({"ticket": DOWNLOAD_TICKETS.issue(path.name, holder), "expires_in": TTL_SECONDS})
+
+
+@router.post("/api/backup/download", dependencies=[Depends(_not_cross_site)])
+async def backup_download_with_ticket(request: Request):
+    """Download the archive a ticket was issued for (H162). Form body: ``ticket=…``, nothing else.
+
+    The ticket is the credential, so this route has no owner guard. An unknown, used, expired or
+    malformed ticket, one whose sign-in has ended and an archive that is gone all answer the
+    same 404. A page of another site is refused before the ticket is looked at. Each ticket
+    judged here leaves a row in the sign-in audit (H512)."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _TICKET_FORM_MAX:
+            break
+    form = _TICKET_FORM.fullmatch(body)
+    ticket = DOWNLOAD_TICKETS.redeem(form.group(1).decode("ascii")) if form else None
+    path = None
+    admitted = ticket is not None and await asyncio.to_thread(_holder_still_signed_in, request, ticket.holder)
+    audit_door(request, "backup", ok=admitted, supplied=bool(body))
+    if admitted:
+        path, _refusal = await asyncio.to_thread(_downloadable, ticket.name)
+    if path is None:
+        return nocache_json({"error": "this download link has expired or was already used"}, status_code=404)
+    return _archive_response(path)
 
 
 _UPLOAD_STATUS = {"too_large": 413, "empty": 400, "exists": 409, "key_missing": 422,

@@ -648,10 +648,11 @@ page reads its running answer again) or `pairing` (a messenger's pairing code or
 gives no address, so the client is `unknown`). The doors of tier `service` have one each:
 `webhook`, `a2a`, `room_peer`, `widget`, `oauth` (the return of a provider's sign-in, with a state
 this hub did not give out), `browser_broker`, `capability`, `satellite`, `runtime` (the loopback
-bridge of the Hermes worker) and `editor` (the token that binds an editor to its session). `capability` is a capability token that this hub did not mint or that
+bridge of the Hermes worker), `editor` (the token that binds an editor to its session) and `backup`
+(the one-use ticket with which a browser saves a backup). `capability` is a capability token that this hub did not mint or that
 has expired: at the open check, and in the `x-capability-token` header when the Action Kernel is on
-(when it is off nothing compares that header). Each records its refusals; only `webhook`, `a2a`, `widget` and
-`satellite` also record who was let in. The address is the browser's when the proxy in front is
+(when it is off nothing compares that header). Each records its refusals; only `webhook`, `a2a`, `widget`,
+`satellite` and `backup` also record who was let in. The address is the browser's when the proxy in front is
 listed in `JARVIS_TRUSTED_PROXIES`, else the proxy's. An unlisted Host name is refused before any
 sign-in decision and leaves no row here. A number that names one step the caller already began, behind
 a guard that let the caller in, is not a sign-in and leaves no row when it is wrong, for example the

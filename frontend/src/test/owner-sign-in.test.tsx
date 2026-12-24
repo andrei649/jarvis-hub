@@ -86,6 +86,167 @@ describe('owner browser sign-in (H509)', () => {
     expect(second[1].headers['X-User-Token']).toBe('guest-token');
   });
 
+  it('a file upload and an owner write carry the session, a kept guest token or not (H162)', async () => {
+    setHost('nerva.lan');
+    const fetchMock = vi.fn().mockImplementation((url) => String(url).endsWith('/api/auth/session')
+      ? Promise.resolve(ok({ signed_in: true, csrf: 'csrf-put' }))
+      : Promise.resolve(ok({ ok: true })));
+    global.fetch = fetchMock;
+    const { client } = await fresh();
+    await client.apiPutBytes('/api/admin/backup/upload', new Blob(['x']), { admin: true });
+    client.setToken('guest-token');
+    await client.apiPost('/api/admin/backup', {}, { admin: true });
+    const sent = (part) => fetchMock.mock.calls.find(([u]) => String(u).endsWith(part))[1].headers['X-CSRF-Token'];
+    expect(sent('/api/admin/backup/upload')).toBe('csrf-put');
+    expect(sent('/api/admin/backup')).toBe('csrf-put');
+  });
+
+  it('saves a backup with a ticket where a link cannot use the session: plain HTTP from the network (H162)', async () => {
+    const fetchMock = vi.fn().mockImplementation((url) => String(url).endsWith('/api/auth/session')
+      ? Promise.resolve(ok({ signed_in: true, csrf: 'csrf-lan' })) : Promise.resolve(ok({ ticket: 'one-use' })));
+    global.fetch = fetchMock;
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const save = async (secure) => {
+      vi.stubGlobal('isSecureContext', secure);
+      const { client } = await fresh();
+      vi.useFakeTimers();
+      const saved = client.apiDownload('/api/admin/backup/download?name=a.tar.gz', 'a.tar.gz', { admin: true });
+      await vi.advanceTimersByTimeAsync(3000);
+      vi.useRealTimers();
+      return saved;
+    };
+    try {
+      setHost('nerva.lan');
+      expect(await save(false)).toBe('requested');
+      expect([submit.mock.calls.length, click.mock.calls.length]).toEqual([1, 0]);
+      const asked = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/download-ticket'));
+      expect(JSON.parse(asked[1].body)).toEqual({ name: 'a.tar.gz' });
+      expect(asked[1].headers['X-CSRF-Token']).toBe('csrf-lan');
+      expect(await save(true)).toBe('navigated');
+      expect([submit.mock.calls.length, click.mock.calls.length]).toEqual([1, 1]);
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals(); submit.mockRestore(); click.mockRestore(); }
+  });
+
+  it('an upload with a stale CSRF value re-reads the session and is sent once more (H162)', async () => {
+    setHost('nerva.lan');
+    let csrf = 'first-tab';
+    const fetchMock = vi.fn().mockImplementation((url, init) => {
+      if (String(url).endsWith('/api/auth/session')) return Promise.resolve(ok({ signed_in: true, csrf }));
+      return Promise.resolve(init.headers['X-CSRF-Token'] === 'second-tab' ? ok({ name: 'a.tar.gz.enc' }, 201)
+        : ok({ detail: 'csrf token missing or wrong' }, 403));
+    });
+    global.fetch = fetchMock;
+    const { session, client } = await fresh();
+    await session.loadOwnerSession();
+    csrf = 'second-tab';                       // another tab signed in again
+    const file = new Blob(['x']);
+    expect(await client.apiPutBytes('/api/admin/backup/upload', file, { admin: true })).toEqual({ name: 'a.tar.gz.enc' });
+    const puts = () => fetchMock.mock.calls.filter(([, i]) => i.method === 'PUT').map(([, i]) => i);
+    expect(puts()).toHaveLength(2);
+    expect(puts()[1].body).toBe(file);
+    expect(puts()[1].headers['Content-Type']).toBe('application/octet-stream');
+    csrf = 'never-right';
+    await session.loadOwnerSession(true);
+    await expect(client.apiPutBytes('/api/admin/backup/upload', file, { admin: true })).rejects.toMatchObject({ status: 403 });
+    expect(puts()).toHaveLength(4);            // one retry, not a loop
+  });
+
+  it('a networked page states its address on reads; a loopback page sends nothing new (H162)', async () => {
+    setHost('nerva.lan');
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(ok({ signed_in: false })));
+    global.fetch = fetchMock;
+    const read = async () => {
+      const { session, client } = await fresh();
+      fetchMock.mockClear();
+      await session.loadOwnerSession();
+      await client.apiGet('/api/admin/backup', { admin: true });
+      return fetchMock.mock.calls.map(([, i]) => i.headers['X-Nerva-Page-Origin']);
+    };
+    expect(await read()).toEqual([realLocation.origin, realLocation.origin]);
+    setHost('localhost');
+    expect(await read()).toEqual([undefined, undefined]);
+  });
+
+  /* The hub: `valid` owner tokens open owner routes, an open session opens everything. */
+  function hubWith({ valid = [], signedIn = false, available = true }) {
+    const state = { valid, signedIn };
+    const fetchMock = vi.fn().mockImplementation((url, init = {}) => {
+      const u = String(url), h = init.headers || {};
+      if (u.endsWith('/api/auth/session')) return Promise.resolve(ok(state.signedIn
+        ? { signed_in: true, csrf: 'c' } : { signed_in: false, sign_in_available: available }));
+      const token = h['X-Admin-Token'];
+      const admitted = token ? state.valid.includes(token) : state.signedIn;
+      return Promise.resolve(admitted ? ok({ backups: [] }) : ok({ detail: 'admin token required' }, 401));
+    });
+    global.fetch = fetchMock;
+    return { state, fetchMock };
+  }
+
+  it('an owner token the hub accepts keeps the page open, and sign-in one click away (H162)', async () => {
+    setHost('nerva.lan');
+    localStorage.setItem('hud.admin_token', 'good');
+    hubWith({ valid: ['good'] });
+    const { client, ui } = await fresh();
+    render(<ui.OwnerSignIn />);
+    const offer = await screen.findByText('OWNER TOKEN · SIGN IN');
+    await expect(client.apiGet('/api/agents')).rejects.toMatchObject({ status: 401 });   // a guest read, no header
+    await client.apiGet('/api/admin/backup', { admin: true });
+    expect(screen.queryByTestId('owner-sign-in')).toBeNull();
+    fireEvent.click(offer);
+    expect(await screen.findByLabelText('Owner secret')).toBeTruthy();
+    fireEvent.click(screen.getByText('Keep using the owner token'));
+    await waitFor(() => expect(screen.queryByTestId('owner-sign-in')).toBeNull());
+  });
+
+  it('an owner token the hub refuses, at once or later, still brings the sign-in screen (H162)', async () => {
+    setHost('nerva.lan');
+    localStorage.setItem('hud.admin_token', 'old');
+    hubWith({ valid: [] });
+    const first = await fresh();
+    const { unmount } = render(<first.ui.OwnerSignIn />);
+    expect(await screen.findByLabelText('Owner secret')).toBeTruthy();
+    unmount();
+    const { state } = hubWith({ valid: ['old'] });
+    const second = await fresh();
+    render(<second.ui.OwnerSignIn />);
+    await screen.findByText('OWNER TOKEN · SIGN IN');
+    state.valid = [];                          // revoked while the page is open
+    await expect(second.client.apiGet('/api/admin/backup', { admin: true })).rejects.toMatchObject({ status: 401 });
+    expect(await screen.findByLabelText('Owner secret')).toBeTruthy();
+  });
+
+  it('a busy hub has not judged the owner token: it is asked again (H162)', async () => {
+    setHost('nerva.lan');
+    localStorage.setItem('hud.admin_token', 'good');
+    hubWith({ valid: ['good'] });
+    const answer = (global.fetch as any).getMockImplementation();
+    const busy = { status: 429 };
+    (global.fetch as any).mockImplementation((u: any, i: any) => busy.status && String(u).endsWith('/autonomy/mode')
+      ? Promise.resolve(ok({ detail: 'busy' }, busy.status)) : answer(u, i));
+    const { client } = await fresh();
+    expect(await client.ownerTokenWorks()).toBe(false);
+    busy.status = 503;
+    expect(await client.ownerTokenWorks()).toBe(false);
+    busy.status = 0;
+    expect(await client.ownerTokenWorks()).toBe(true);
+  });
+
+  it('a refused owner token left in the browser does not hide the session (H162)', async () => {
+    setHost('nerva.lan');
+    localStorage.setItem('hud.admin_token', 'old');
+    const { fetchMock } = hubWith({ valid: [], signedIn: true });
+    const { client } = await fresh();
+    const read = () => client.apiGet('/api/admin/backup', { admin: true });
+    expect(await Promise.all([read(), read(), read()])).toEqual([{ backups: [] }, { backups: [] }, { backups: [] }]);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/autonomy/mode'))).toHaveLength(1);
+    await client.apiPost('/api/admin/backup', {}, { admin: true });
+    const write = fetchMock.mock.calls.filter(([, i]) => i.method === 'POST');
+    expect(write).toHaveLength(1);
+    expect(write[0][1].headers).toMatchObject({ 'X-CSRF-Token': 'c' });
+    expect(write[0][1].headers['X-Admin-Token']).toBeUndefined();
+  });
+
   it('uses the stream session for a one-attempt interrupt without retrying its POST', async () => {
     setHost('nerva.lan');
     const fetchMock = vi.fn().mockImplementation((url) => String(url).endsWith('/api/auth/session')

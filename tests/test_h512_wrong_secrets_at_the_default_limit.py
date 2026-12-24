@@ -275,6 +275,12 @@ def _broker(kind):
     return setup
 
 
+def _backup_ticket(_rig):
+    c = _phone()
+    return lambda: c.post("/api/backup/download", data={"ticket": CANARY[:43].ljust(43, "z")},
+                          headers={"Origin": "null"})
+
+
 def _capability(rig):
     from agents.core.security.capability import CapabilityBroker
 
@@ -510,6 +516,7 @@ DOORS = {
     "browser controller, detach": (_broker("detach"), "service", "invalid", "browser_broker"),
     "browser artifact, upload": (_broker("upload"), "service", "invalid", "browser_broker"),
     "browser artifact, download": (_broker("download"), "service", "invalid", "browser_broker"),
+    "POST /api/backup/download": (_backup_ticket, "service", "invalid", "backup"),
     "capability token": (_capability, "service", "invalid", "capability"),
     "capability header, owner act": (_capability_header("owner"), "service", "invalid", "capability"),
     "capability header, guest act": (_capability_header("guest"), "service", "invalid", "capability"),

@@ -70,9 +70,11 @@ export function BackupRowActions({ name, uploaded = false, plain = false, onRest
   };
   const [replace, setReplace] = useState(false);
   const download = () => {
-    apiDownload(`/api/admin/backup/download?${new URLSearchParams({ name })}`, name, { admin: true })
-      .then((how) => onNote(how === 'streamed' ? `downloaded ${name}` : `download of ${name} started in your browser · keep this tab open and check Downloads for completion`))
-      .catch((x: any) => { if (x?.name !== 'AbortError') onNote(`not downloaded · ${why(x)}`); });
+    const refused = (x: any) => { if (x?.name !== 'AbortError') onNote(`not downloaded · ${why(x)}`); };
+    apiDownload(`/api/admin/backup/download?${new URLSearchParams({ name })}`, name, { admin: true, onRefused: refused })
+      .then((how) => onNote(how === 'streamed' ? `downloaded ${name}`
+        : `download of ${name} ${how === 'requested' ? 'requested' : 'started in your browser'} · keep this tab open and check Downloads for completion`))
+      .catch(refused);
   };
   const restore = () => apiPost('/api/admin/backup/restore', { name, replace_credentials: replace }, { admin: true })
     .then((r) => { onNote(restoreQueuedNote(r, name)); onRestore(); return true; })

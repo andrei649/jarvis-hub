@@ -242,6 +242,10 @@ class _ForwardedProtoMiddleware:
     place, as uvicorn's layer does: the router writes ``scope["route"]`` into the
     same dict, and the outer golden-signals middleware reads its route label from
     it — a copy would leave every forwarded request counted as ``<unmatched>``.
+
+    It runs outside the rate limiter, which reads the owner's browser session to decide
+    who is exempt: that session counts over HTTPS only, so under the socket's own scheme
+    a signed-in owner behind a TLS proxy was limited as a stranger (H162).
     """
 
     def __init__(self, app):
@@ -977,9 +981,7 @@ from core.web_base_path import configured_root_path, render_ui_html, RootPathRou
 
 app = FastAPI(root_path=configured_root_path(), title="Nerva", version=_APP_VERSION, lifespan=lifespan)
 app.add_middleware(RootPathRoutingMiddleware)
-# H691: the scheme a listed proxy states — just outside the root-path adapter, so
-# every route sees it; nothing between here and the router reads the scheme.
-app.add_middleware(_ForwardedProtoMiddleware)
+# H691: the scheme a listed proxy states is added further down, just outside _rate_limit.
 
 # CORS (HF-2): same-origin only by default — with no header the browser blocks
 # cross-origin reads, which is what we want. Set
@@ -1165,6 +1167,7 @@ _OWN_DOORS = (
     ("/api/room-peers/peer/", "service", "room_peer"), ("/api/widget/", "service", "widget"),
     ("/api/oauth/", "service", "oauth"),
     ("/api/security/capabilities/check", "service", "capability"),
+    ("/api/backup/", "service", "backup"),
 )
 
 
@@ -1192,6 +1195,14 @@ def _over_limit_row(request: Request, wrong: str, authed: bool) -> None:
                       **_audit_origin(request))
 
 
+def _carries_a_waiting_ticket(request: Request) -> bool:
+    """H162: a browser saves a backup with a one-use ticket in the body and no header to show,
+    so the limiter cannot tell it from a stranger. Past the limit the route still judges the
+    ticket, but only while the owner has one waiting (at most a minute)."""
+    return (request.method == "POST" and request.url.path == "/api/backup/download"
+            and DOWNLOAD_TICKETS.waiting())
+
+
 @app.middleware("http")
 async def _rate_limit(request: Request, call_next):
     """HF-2: throttle unauthenticated network clients (DoS / token brute-force).
@@ -1212,7 +1223,8 @@ async def _rate_limit(request: Request, call_next):
             # One right header is nothing to look at twice; two may hide a wrong one.
             both = "x-user-token" in request.headers and "x-admin-token" in request.headers
             wrong = _wrong_header(request, refused=not authed) if both or not authed else ""
-            if (not authed or wrong == "admin") and _rate_limited(ip, time.time()):
+            if ((not authed or wrong == "admin") and _rate_limited(ip, time.time())
+                    and (wrong or not _carries_a_waiting_ticket(request))):
                 logger.warning("Rate limit exceeded for %s on %s",
                                log_safe(ip), log_safe(request.url.path))
                 _over_limit_row(request, wrong, authed)
@@ -1233,6 +1245,11 @@ async def _rate_limit(request: Request, call_next):
                         submit_auth_event("auth_failure", tier="admin", reason="session_invalid",
                                           **_audit_origin(request))
     return await call_next(request)
+
+
+# H691: registered after _rate_limit so that it runs before it. What is added further down
+# runs earlier still and must not read the scheme.
+app.add_middleware(_ForwardedProtoMiddleware)
 
 
 # Hermes absorption 5b — the Host-header guard (agents/core/host_policy.py). A page
@@ -2982,7 +2999,7 @@ from agents.core.routers.media_director import router as _media_director_router 
 from agents.core.routers.acquisition import router as _acquisition_router  # noqa: E402
 from agents.core.routers.ambient import router as _ambient_router  # noqa: E402
 from agents.core.routers.self_improvement import router as _self_improvement_router  # noqa: E402
-from agents.core.routers.backup import router as _backup_router  # noqa: E402
+from agents.core.routers.backup import DOWNLOAD_TICKETS, router as _backup_router  # noqa: E402
 from agents.core.routers.company import router as _company_router  # noqa: E402
 from agents.core.routers.operator_bench import router as _operator_bench_router  # noqa: E402
 from agents.core.routers.host_probe import router as _host_probe_router  # noqa: E402
