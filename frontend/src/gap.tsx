@@ -2587,7 +2587,7 @@ export function MeshPeersPanel() {
   return (
     <Card title="MESH PEERS" live={asLive(d)} sub={d ? `${peers.length} allowlisted` : null} onReload={reload}>
       {/* H563: where a peer reaches this hub, as the hub reports it */}
-      {d?.listener?.note && <div role="status" style={{ ...noteS, marginBottom: 6, color: d.listener.network ? 'var(--amber)' : 'var(--ink-3)' }}>{d.listener.note}</div>}
+      {d?.listener?.note && <div role="status" style={{ ...noteS, marginBottom: 6, color: d.listener.network ? 'var(--amber)' : 'var(--ink-2)' }}>{d.listener.note}</div>}
       <State e={e} loading={loading} n={peers.length} />
       {peers.slice(0, 12).map((p, i) => (
         <Row key={p.peer_id ?? i}>
