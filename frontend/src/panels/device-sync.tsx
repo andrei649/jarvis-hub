@@ -10,6 +10,9 @@ type SyncPeer = {
   has_token?: boolean;
 };
 
+/** H349: what the next push does with one installed skill, and the counts that decided it. */
+type SkillDecision = { skill: string; send: boolean; why: string; use_count: number; view_count: number };
+
 type SyncStatus = {
   inbound_mode?: 'stage_only';
   enabled: boolean;
@@ -18,6 +21,8 @@ type SyncStatus = {
   device_id: string;
   device_label?: string;
   skill_policies?: Record<string, boolean>;
+  share_used?: boolean;
+  skill_decisions?: SkillDecision[];
   peers?: SyncPeer[];
   transports?: string[];
   org?: OrgStatus | null;
@@ -150,6 +155,17 @@ export function DeviceSyncPanel() {
     }
   };
 
+  const shareUsed = async (enabled: boolean) => {
+    try {
+      const res: any = await apiPut('/api/sync/used-skills', { enabled }, { admin: true });
+      setNote(enabled ? `skills used here go with the next push: ${(res?.sends || []).join(', ') || 'none yet'}`
+        : 'only the skills you enable are sent');
+      refresh();
+    } catch (err: any) {
+      setNote(String(err?.message || 'not saved'));
+    }
+  };
+
   const addPeer = async () => {
     if (!peerId.trim() || !peerUrl.trim()) return;
     try {
@@ -178,7 +194,9 @@ export function DeviceSyncPanel() {
     }
   };
 
-  const policies = Object.entries(status?.skill_policies || {});
+  const decisions = status?.skill_decisions || [];
+  const installed = new Set(decisions.map((row) => row.skill));
+  const policies = Object.entries(status?.skill_policies || {}).filter(([slug]) => !installed.has(slug));
   const peers = status?.peers || [];
 
   return (
@@ -234,6 +252,28 @@ export function DeviceSyncPanel() {
           disable skill
         </button>
       </div>
+
+      {status?.skill_decisions && (
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>
+          <input type="checkbox" checked={!!status.share_used} onChange={(ev) => shareUsed(ev.target.checked)} />
+          also send the skills I use on this hub, not only the ones I enable
+        </label>
+      )}
+
+      {decisions.length > 0 && (
+        <div style={{ marginBottom: 10 }} aria-label="installed skills">
+          {decisions.map((row) => (
+            <div key={row.skill} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--n-fs-meta)', marginBottom: 3 }}>
+              <code>{row.skill}</code>
+              <span>{row.send ? 'goes' : 'stays'}: {row.why}</span>
+              <span style={{ color: 'var(--ink-2)' }}>used {row.use_count}× · read {row.view_count}×</span>
+              <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => toggleSkill(row.skill, !row.send)}>
+                {row.send ? 'disable' : 'enable'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {policies.length > 0 && (
         <div style={{ marginBottom: 10 }}>

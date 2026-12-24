@@ -6664,6 +6664,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sync/used-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sync Set Used Skills
+         * @description H349 — send along the skills used on this hub, without naming each one. The answer lists
+         *     what the next push takes.
+         */
+        put: operations["sync_set_used_skills_api_sync_used_skills_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sync/skills/{skill_name}": {
         parameters: {
             query?: never;
@@ -25865,6 +25886,11 @@ export interface components {
              */
             enabled: boolean;
         };
+        /** SyncUsedSkillsBody */
+        SyncUsedSkillsBody: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** TTSRequest */
         TTSRequest: {
             /** Text */
@@ -37248,6 +37274,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SyncDeviceLabelBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_set_used_skills_api_sync_used_skills_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncUsedSkillsBody"];
             };
         };
         responses: {

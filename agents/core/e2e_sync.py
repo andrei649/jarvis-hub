@@ -80,6 +80,19 @@ _MAX_PENDING_RECORD_BYTES = 512 * 1024
 _INBOX_APPLICATION_ID = 0x4E535931
 
 
+#: Why a skill goes with a push or stays (:meth:`E2ESync.skill_decisions`), as every surface says it.
+_WHY_SENT = {
+    "you_chose": "you switched it on",
+    "you_refused": "you switched it off",
+    "not_chosen": "you did not switch it on",
+    "used": "it was used on this hub",
+    "only_read": "it was read on this hub, never used",
+    "never_used": "it was never used on this hub",
+    "retired": "it is stale or archived on this hub",
+    "shipped": "it comes with Nerva",
+}
+
+
 class E2ESyncError(Exception):
     """Raised when a record cannot be decrypted or a sync invariant is violated."""
 
@@ -345,7 +358,11 @@ class E2ESync:
         peer_requester: Optional[Callable[[str, str, Optional[dict[str, Any]]], dict[str, Any]]] = None,
         installed_dir: Optional[str | Path] = None,
         secret_store: Any = None,
+        usage: Callable[[], Any] | None = None,
     ) -> None:
+        #: H349: the hub's skill counts, read when a push decides about a skill nobody named.
+        self._usage = usage
+        self._share_used = False
         self.device_id = device_id or env_str("JARVIS_DEVICE_ID") or _DEFAULT_DEVICE_ID
         self._installed_dir = Path(installed_dir) if installed_dir is not None else None
         self._secret_store = secret_store
@@ -417,6 +434,7 @@ class E2ESync:
                 for k, v in doc["skill_policies"].items()
                 if str(k).strip()
             }
+        self._share_used = doc.get("share_used") is True
         if isinstance(doc.get("peers"), dict):
             self._peers = {
                 str(k): dict(v)
@@ -443,6 +461,7 @@ class E2ESync:
             "device_id": self.device_id,
             "device_label": self._device_label,
             "skill_policies": dict(self._skill_policies),
+            "share_used": self._share_used,
             "peers": dict(self._peers),
             "last_push_at": self._last_push_at,
             "last_pull_at": self._last_pull_at,
@@ -534,6 +553,8 @@ class E2ESync:
             "device_id": self.device_id,
             "device_label": self.device_label,
             "skill_policies": dict(self._skill_policies),
+            "share_used": self._share_used,
+            "skill_decisions": self.skill_decisions(),
             "peers": [{**peer, "has_token": bool(self._secret(_PEER_TOKEN + peer["peer_id"]))}
                       for peer in self.list_peers()],
             "org": self.org_status(),
@@ -561,6 +582,48 @@ class E2ESync:
             self._skill_policies[slug] = bool(enabled)
             self._save_state()
         return {"ok": True, "skill": slug, "sync_enabled": bool(enabled), **self._sharing_check(slug, enabled)}
+
+    def set_share_used(self, enabled: bool) -> dict[str, Any]:
+        """Whether a skill the owner did not name goes along once it was used on this hub (H349)."""
+        with self._lock:
+            self._share_used = enabled is True
+            self._save_state()
+        return {"ok": True, "share_used": self._share_used,
+                "sends": [row["skill"] for row in self.skill_decisions() if row["send"]]}
+
+    def skill_decisions(self) -> list[dict[str, Any]]:
+        """Each installed skill: whether the next push to the owner's devices takes it, and why (H349).
+
+        The owner's word about one skill comes first. The rest stay, unless the owner asked for
+        the ones they use (:meth:`set_share_used`): then the counts decide. A skill that was used
+        here goes; one that was only read, never touched, retired or that ships with Nerva stays,
+        and so does every one when the counts cannot be read. The counts are never sent."""
+        from agents.core.skills.loader import loader_name
+        from agents.core.skills.usage import ORIGIN_BUNDLED, STATE_ACTIVE, usage_summary
+
+        store = self._usage() if self._usage is not None else None
+        try:
+            folders = sorted(self.installed_dir().iterdir())
+        except OSError:
+            return []
+        rows = []
+        for folder in folders:
+            slug = folder.name.lower()
+            if not _SKILL_SLUG_RE.fullmatch(slug) or not (folder / "SKILL.md").is_file():
+                continue
+            counts = usage_summary(store, loader_name(folder) or folder.name)
+            used, read = counts["use_count"], counts["view_count"]
+            if slug in self._skill_policies:
+                send = self._skill_policies[slug]
+                reason = "you_chose" if send else "you_refused"
+            else:
+                reason = ("not_chosen" if not self._share_used else "shipped" if counts["origin"] == ORIGIN_BUNDLED
+                          else "retired" if counts["state"] != STATE_ACTIVE else "used" if used
+                          else "only_read" if read else "never_used")
+                send = reason == "used"
+            rows.append({"skill": slug, "send": send, "reason": reason, "why": _WHY_SENT[reason],
+                         "use_count": used, "view_count": read, "last_used_at": counts["last_used_at"]})
+        return rows
 
     def _sharing_check(self, slug: str, wanted: bool) -> dict[str, Any]:
         """Whether an installed skill can really be sent, said when it is switched on."""
@@ -1272,9 +1335,12 @@ class E2ESync:
         artefacts = self.collect_sync_artefacts(
             include_config=include_config, include_skills=include_skills
         )
-        # Opted in by name; a skill nobody named stays here.
-        chosen = sorted(slug for slug, on in self._skill_policies.items() if on and include_skills
-                        and (self._installed_folder(slug) or not (self._resolved_skills_dir() / slug).is_dir()))
+        # Opted in by name, or used here when the owner asked for those (H349); the rest stay.
+        chosen = {slug for slug, on in self._skill_policies.items() if on and include_skills
+                  and (self._installed_folder(slug) or not (self._resolved_skills_dir() / slug).is_dir())}
+        if include_skills:
+            chosen |= {row["skill"] for row in self.skill_decisions() if row["send"]}
+        chosen = sorted(chosen)
         # One that is installed travels whole, not also as the lone SKILL.md of the synced folder.
         artefacts = [row for row in artefacts if row.get("artefact_type") != "skill" or row.get("slug") not in chosen]
         manifest = self.build_push(artefacts, kind="device_state")

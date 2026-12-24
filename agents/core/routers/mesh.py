@@ -14,7 +14,7 @@ import asyncio
 import sqlite3
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
@@ -34,7 +34,7 @@ async def sync_status():
     s = getattr(orch, "e2e_sync", None) if orch else None
     if s is None:
         return nocache_json({"enabled": False, "available": False, "backend": "unavailable"})
-    return nocache_json(s.status())
+    return nocache_json(await asyncio.to_thread(s.status))
 
 
 class SyncPushBody(BaseModel):
@@ -104,6 +104,20 @@ async def sync_set_device_label(body: SyncDeviceLabelBody):
 
 class SyncSkillPolicyBody(BaseModel):
     enabled: bool = True
+
+
+class SyncUsedSkillsBody(BaseModel):
+    enabled: StrictBool
+
+
+@router.put("/api/sync/used-skills", dependencies=[Depends(admin_guard)])
+async def sync_set_used_skills(body: SyncUsedSkillsBody):
+    """H349 — send along the skills used on this hub, without naming each one. The answer lists
+    what the next push takes."""
+    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    if err is not None:
+        return err
+    return nocache_json(await asyncio.to_thread(s.set_share_used, body.enabled))
 
 
 @router.put("/api/sync/skills/{skill_name}", dependencies=[Depends(admin_guard)])

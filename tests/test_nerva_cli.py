@@ -130,7 +130,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H345: the offers other hubs make, and an organisation's skill mirror.
     assert tree["sync"] == [
         "approve", "label", "now", "offers", "org-join", "org-leave", "peer-add", "peer-rm", "pull", "push",
-        "reconsider", "reject", "review", "skill", "status",
+        "reconsider", "reject", "review", "skill", "status", "used",
     ]
     # H214 + H238 + H590 + H052: Petdex, Hatch-a-Pet, terminal sprite renderer, install/list/show/off & doctor.
     assert tree["pets"] == [

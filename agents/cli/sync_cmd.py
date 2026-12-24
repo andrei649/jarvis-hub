@@ -37,6 +37,9 @@ def register_parser(verbs):
     skill_group.add_argument("--disable", action="store_true")
     skill.add_argument("--org", action="store_true", help="share it with the organisation instead of your devices")
 
+    used = ops.add_parser("used", help="also send the skills used on this hub, without naming each one")
+    used.add_argument("answer", choices=("on", "off"))
+
     p_add = ops.add_parser("peer-add", help="register an owner peer hub URL for ciphertext sync")
     p_add.add_argument("peer_id")
     p_add.add_argument("url")
@@ -207,6 +210,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
     elif op == "skill":
         slug = quote(ns.skill_name, safe="")
         method, path, body = "PUT", f"{BASE}/{'org/' if ns.org else ''}skills/{slug}", {"enabled": bool(ns.enable)}
+    elif op == "used":
+        method, path, body = "PUT", f"{BASE}/used-skills", {"enabled": ns.answer == "on"}
     elif op == "peer-add":
         method, path = "POST", f"{BASE}/peers"
         body = {"peer_id": ns.peer_id, "url": ns.url, "label": ns.label}

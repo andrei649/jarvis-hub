@@ -1027,7 +1027,8 @@ class Orchestrator:
             "incremental KG")
         reg.add("run_history", ".run_history", "RunHistory", label="run history")              # H10.17
         reg.add("soul_versions", ".soul_versioning", "SoulVersionStore", label="prompt VC")    # H10.22
-        reg.add("e2e_sync", ".e2e_sync", "E2ESync", label="E2E device sync")                   # H12.13
+        reg.add("e2e_sync", ".e2e_sync", "E2ESync", label="E2E device sync",                   # H12.13
+                usage=lambda: getattr(self, "skill_usage", None))                              # H349
         reg.add("satellite_hub", ".satellite_hub", "SatelliteHub", label="satellite hub")      # H12.8
         reg.add("cognition", ".cognition", "CognitionFacade",
                 get_setting=self.get_setting, label="cognition (H21)")                          # H21.0

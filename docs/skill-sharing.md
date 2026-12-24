@@ -12,12 +12,25 @@ Set the same `JARVIS_E2E_SYNC_KEY` on each hub, and either one shared folder
 
 ```sh
 nerva sync peer-add laptop https://hub.example.com --token   # asks for that hub's user token
-nerva sync skill team-brief --enable                        # an installed skill is sent only when you name it
+nerva sync skill team-brief --enable                        # an installed skill is sent when you name it
 nerva sync push
 ```
 
 Plain `http` is accepted with a token only for `localhost` or an address of your own network
 (for example `http://192.168.1.20:8080`). A LAN host is reached by its address, not by a name.
+
+### Send the skills you use, without naming each one
+
+```sh
+nerva sync used on        # off by default; the answer lists what the next push takes
+nerva sync status         # `skill_decisions`: each installed skill, goes or stays, why, and its counts
+```
+
+With it on, the counts of this hub decide about a skill you did not name. One that was used here
+goes. One that was only read, never touched, is stale or archived, or comes with Nerva stays.
+Your word about one skill (`--enable`, `--disable`) always comes first. When the counts cannot be
+read, nothing goes that you did not name. The counts themselves are never sent, and an
+organisation's mirror gets only what you propose to it.
 
 On the receiving hub:
 
