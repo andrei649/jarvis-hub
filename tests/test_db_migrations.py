@@ -132,4 +132,5 @@ def test_marketplace_adopter_upgrades_legacy_db(tmp_path):
     assert {"review_status", "signature"} <= cols      # v1 moderation/signature columns
     assert "marketplace_skill_versions" in tables       # v2 rollback archive table
     assert "marketplace_acquired_skills" in tables      # v3 sandbox-only metadata index
-    assert ver == 3                                      # all forward-only migrations applied
+    assert "marketplace_publish_targets" in tables      # v4 repositories a skill may be published to (H352)
+    assert ver == len(mp._MIGRATIONS) == 4               # all forward-only migrations applied
