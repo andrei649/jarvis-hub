@@ -58,7 +58,7 @@ from typing import Any, Optional, Union
 from urllib.parse import urlsplit
 
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
-from agents.core.env_config import env_plain, env_str
+from agents.core.env_config import env_plain, env_str, names_secret
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
@@ -470,6 +470,8 @@ class A2ARegistry(JsonStore):
         name = peer_token_name(peer_id)
         auth = "none"
         if token:
+            if names_secret(token):             # H272: the peer would be sent the name
+                raise ValueError("token_names_a_stored_secret")
             if secret_broker is None:
                 raise ValueError("secret_store_unavailable")
             secret_broker.put(name, str(token))

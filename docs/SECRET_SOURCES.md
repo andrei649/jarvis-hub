@@ -106,8 +106,9 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
   line in `.env` reads as unset, because such a value is shown on screens. An MCP server has a form of its own
   on its screen, for the same purpose.
 - The places that keep a value of their own, encrypted, take the value and refuse a name: the secret store itself, a key
-  added to a provider's pool (`nerva auth add`), a secret of an MCP server or a skill, and the key of a provider package
-  or a custom model address.
+  added to a provider's pool (`nerva auth add`), a secret of an MCP server or a skill, the key of a provider package
+  or a custom model address, the token of another agent (A2A), the key and headers of another hub, a source's own token
+  (`nerva secrets … token`) and the mail password of Nerva Workspace.
 - It is read each time it is used. A stored value you change or delete counts from the next request; the model
   provider and the Telegram bot reconnect within seconds, and a request with the old value is refused, unless you gave
   the same key to something else too (another variable, a key pool, an MCP server, a setting).

@@ -544,6 +544,10 @@ KEEPS_THE_VALUE = {
     "an mcp sign-in": ("post", "/api/admin/mcp", {
         "name": "h272", "transport": "streamable-http", "url": "https://mcp.example/x", "auth": "oauth",
         "oauth": {"client_id": "app", "client_secret": "?"}, "unchecked": True}),
+    "another hub's access key": ("post", "/api/gateways", {
+        "kind": "remote", "label": "h272", "url": "https://hub.example", "token": "?"}),
+    "another hub's extra header": ("post", "/api/gateways", {
+        "kind": "remote", "label": "h272", "url": "https://hub.example", "headers": [{"name": "X-Door", "value": "?"}]}),
 }
 
 
@@ -575,6 +579,29 @@ def test_neither_a_skill_nor_a_providers_own_vault_keeps_the_name_of_a_secret(hu
                                                     prompt="")])
     with pytest.raises(catalog.CatalogError, match="not the name of a stored secret"):
         catalog.validate_inputs(entry, {})           # a link's own manifest may not name one either
+
+
+def test_an_agents_token_a_mail_password_and_a_sources_own_token_are_never_a_name(hub):
+    from agents.core.a2a import peer_token_name
+    from agents.core.workspace import mailer
+    from agents.core.workspace.errors import WorkspaceError
+
+    assert hub.client.post("/api/a2a/peers", json={"peer_id": "h272"}, headers=hub.headers).status_code == 200
+    try:
+        answer = hub.client.put("/api/a2a/peers/h272/outbound", headers=hub.headers,
+                                json={"url": "https://peer.example/a2a", "token": handle("n8n")})
+        assert (answer.status_code, answer.json()) == (400, {"error": "token_names_a_stored_secret"})
+        assert integration_keys._store().get(peer_token_name("h272")) is None
+    finally:
+        hub.client.delete("/api/a2a/peers/h272", headers=hub.headers)
+    with pytest.raises(WorkspaceError) as refused:
+        mailer.parse_update({"host": "127.0.0.1", "port": 2525, "security": "none", "username": "u",
+                             "from_address": "a@example.test", "password": handle("n8n")}, password_stored=False)
+    assert refused.value.extra == {"field": "password", "reason": "names_a_stored_secret"}
+    for source, more in (("bitwarden", ["--no-verify"]), ("bitwarden", []), ("vault", [])):
+        code, said = nerva(source, "token", "--token-stdin", *more, typed=handle("n8n") + "\n")
+        assert code != 0 and "not the name of a stored secret" in said, said
+        assert ExternalSecretSources(integration_keys._store()).token_present(source) is False
 
 
 @pytest.mark.parametrize("text", ["{{secret:n8n}", "{{secret.n8n}}", "{{secret n8n}}", "{{ secrets = n8n }}",

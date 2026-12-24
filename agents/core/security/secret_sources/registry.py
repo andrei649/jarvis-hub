@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from agents.core.env_config import names_secret
 from agents.core.secrets import SecretStore
 
 from . import bitwarden, command, onepassword, vault
@@ -200,6 +201,8 @@ class ExternalSecretSources:
         """Store a source's bootstrap token; the command source keeps one per *adapter*."""
         if not token or not token.strip():
             raise ValueError("empty token")
+        if names_secret(token):                 # H272: the source would be sent the name
+            raise ValueError("a source's token is the value, not the name of a stored secret")
         self.store.set(self._token_name(provider, adapter), token.strip())
         self.clear_cache()
 

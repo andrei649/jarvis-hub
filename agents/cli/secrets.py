@@ -231,6 +231,8 @@ def cmd_secrets(ns: argparse.Namespace, ctx, *, store: SecretStore | None = None
             if not token:
                 err.write("empty token\n")
                 return 2
+            if _is_a_name(token, err):
+                return 2
             if not ns.no_verify and not _verify_token(source, provider, cfg, token):
                 err.write("token verification failed; previous token preserved\n")
                 return 1
@@ -378,6 +380,17 @@ def _list(ns: argparse.Namespace, ctx, source: ExternalSecretSources) -> int:
     return 1 if ns.check and refused else 0
 
 
+def _is_a_name(token: str, err) -> bool:
+    """H272 — refused before the source is asked anything: it would be sent the name."""
+    from agents.core.env_config import names_secret
+    from agents.core.secret_refs import HOLDS_THE_VALUE
+
+    if not names_secret(token):
+        return False
+    err.write(f"not stored: {HOLDS_THE_VALUE}\n")
+    return True
+
+
 def _read_token(ns: argparse.Namespace, ctx, label: str) -> str | None:
     if ns.token_stdin:
         return ctx.inp.readline().rstrip("\r\n")
@@ -434,6 +447,8 @@ def _mapped(ns: argparse.Namespace, ctx, source: ExternalSecretSources, provider
         token = _read_token(ns, ctx, label)
         if not token:
             err.write("empty token\n")
+            return 2
+        if _is_a_name(token, err):
             return 2
         source.set_token(provider, token, adapter="" if provider == "vault" else ns.adapter)
         out.write("encrypted token stored\n")

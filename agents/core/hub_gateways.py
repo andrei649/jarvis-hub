@@ -31,9 +31,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from agents.core.env_config import names_secret
 from agents.core.environments.ssh_transport import _HOST_RE, _USER_RE
 from agents.core.paths import PROFILE_ENV, data_path, profile_error
 from agents.core.persistence.json_store import atomic_write_json
+from agents.core.secret_refs import HOLDS_THE_VALUE
 from agents.core.secrets import SecretStore, SecretStoreError
 from agents.core.web_base_path import normalize_root_path
 
@@ -201,6 +203,8 @@ def _secret_value(value: Any, name: str) -> str:
     """A header value as typed: visible ASCII only, so it can never split a request."""
     if not isinstance(value, str) or not re.fullmatch(r"[\x20-\x7e]{1,4096}", value.strip()):
         raise GatewayError("invalid_gateway", f"{name} must be plain text of 1 to 4096 characters.")
+    if names_secret(value):                     # H272: the other hub would be sent the name
+        raise GatewayError("invalid_gateway", f"{name}: {HOLDS_THE_VALUE}.")
     return value.strip()
 
 

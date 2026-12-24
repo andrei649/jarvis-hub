@@ -867,6 +867,8 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   `agents.core.tls_trust.trust_context()`. `allowed_domains` (≤ 50) match the exact domain only, never a
   subdomain. The SMTP username and password must be ASCII (`422 … reason='not_ascii'`): smtplib can
   send nothing else, and a non-ASCII login stored earlier fails as `smtp_failed reason=auth_failed`.
+  A password written as `{{secret:NAME}}` is refused (`422 field=password reason=names_a_stored_secret`): the
+  value itself is stored.
   Outgoing email counts as configured when `host` and `from_address` are set; an empty `host` turns it
   off. An unreadable stored password (`SecretStoreError`) → `409 smtp_password_unreadable`.
 - **The hub's own trail (H512).** Each sign-in, sign-out, session refresh, refused invite or reset
