@@ -37,11 +37,14 @@ vision policy, and the current byte limit; failed captions are never cached.
 | Sent on Telegram | Read by | What the model gets |
 |---|---|---|
 | Photo, static sticker | the local vision model | a fenced description |
-| Video, video note, GIF | the local vision model on up to three still frames taken across its length, and the local speech engine on the first three minutes of its sound; needs ffmpeg | a fenced description, with how many frames it rests on and whether the sound was heard |
+| Video, video note, GIF | the local vision model on up to three still frames taken across its length (from its first seconds when the file does not state one), and the local speech engine on the first three minutes of its sound; needs ffmpeg | a fenced description, with how many frames it rests on and whether the sound was heard |
 | Voice note | the local speech engine | the sender's words, as if typed |
 | Audio file | the local speech engine, within the length limit below | a fenced transcript, because a file is not the sender speaking |
 | PDF, DOCX, XLSX, PPTX, CSV, text, Markdown | the document parser | fenced text |
 | Location or venue, only from the owner in the private chat | nothing to download | the position rounded to three decimals (about 100 m), with the venue's name and address, fenced |
+
+A command written under a document, sticker, audio file or GIF runs on its own, and the file is not
+fetched.
 
 The files are read on this machine, and only by a vision model on a loopback address. What is read
 from them is part of the message, so it goes to the model that answers the chat, a cloud one

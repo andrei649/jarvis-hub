@@ -490,6 +490,11 @@ class TelegramHostRefused(RuntimeError):
 _TOO_LARGE = frozenset({REASON_TOO_LARGE, VIDEO_REASON_TOO_LARGE, DOCUMENT_REASON_TOO_LARGE, VOICE_REASON_TOO_LARGE})
 
 
+#: A command written under one of these runs as it is: the file is not fetched, and what it
+#: says does not become the command's arguments.
+_COMMAND_ALONE = frozenset({KIND_DOCUMENT, KIND_STICKER, KIND_AUDIO, KIND_ANIMATION})
+
+
 def _unread(result, note: Callable) -> str:
     """The clause that says why one attachment was not read."""
     return too_large_note() if result.reason in _TOO_LARGE else note(result)
@@ -2611,7 +2616,7 @@ class TelegramChannel(ChannelAdapter):
             # H059: the same ladder as text. The kind stands in for a missing caption, so the
             # gateway has a message to hold.
             turn = turn or f"[{attachment.kind}]"
-        elif attachment is not None and not (attachment.kind in {KIND_DOCUMENT, KIND_STICKER}
+        elif attachment is not None and not (attachment.kind in _COMMAND_ALONE
                                              and is_command(decision.text)):
             logger.info("Telegram inbound media: %s", attachment.to_dict())
             read, why = await self._read_attachment(

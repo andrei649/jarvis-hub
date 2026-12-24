@@ -885,7 +885,7 @@ def test_a_clip_that_is_really_a_manifest_fetches_nothing(tmp_path, canary):
     data = "data:video/mp4;base64," + base64.b64encode(manifest).decode()
     assert video_analysis._ollama_frame_messages("what is it", data) is None
     assert not video_analysis._extract_local_audio_wav("ffmpeg", clip, tmp_path / "a.wav", dict(os.environ))
-    assert inbound_video.InboundVideoReader()._extract_frames_and_wav(manifest) == ([], b"")
+    assert inbound_video.InboundVideoReader()._extract_frames_and_wav(manifest) == ([], None, 0.0)
     command = video_renderer._build_ffmpeg_command(
         "ffmpeg", [{"resolved_source": str(clip), "seconds": 1.0}], {}, tmp_path / "out.mp4", width=64, height=64, fps=5)
     assert subprocess.run(command, capture_output=True, timeout=20).returncode != 0

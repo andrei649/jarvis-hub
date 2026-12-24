@@ -21,6 +21,7 @@ from PIL import Image
 
 from agents.core import settings_db
 from agents.core.channels.inbound_voice import InboundVoiceReader
+from agents.core.channels.media_limits import too_large_note
 from agents.core.channels.media_reader import DESCRIBE_PROMPT, VIDEO_FRAME_PROMPT
 from tests.telegram_hub import booted, methods, ogg_opus, words
 
@@ -227,6 +228,12 @@ def test_a_file_that_says_it_is_over_the_limit_is_not_even_asked_for(hub, able, 
     assert "getFile" not in methods(calls) and "download" not in methods(calls)
 
 
+def test_the_limit_is_told_in_plain_figures_at_every_size():
+    said = {size: too_large_note(size).split("than the ")[1].split(" this")[0]
+            for size in (10_000, 999 * KIB, 1000 * KIB, MIB - 1, MIB, 20 * MIB)}
+    assert list(said.values()) == ["9.77 KB", "999 KB", "0.977 MB", "1 MB", "1 MB", "20 MB"]
+
+
 def test_a_file_telegram_itself_says_is_over_the_limit_is_not_downloaded(hub):
     hub.files["p.jpg"], hub.sizes["p.jpg"] = jpeg(), 9 * MIB
     calls = hub.send(photo(), lambda c: "larger than the 8 MB" in words(c))
@@ -283,6 +290,10 @@ def clips(tmp_path_factory):
     h264 = ("-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
     return {"video": make("v.mp4", *colours, *sound, *joined, "-map", "3:a", *h264, "-c:a", "aac"),
             "silent": make("s.mp4", *colours, *joined, *h264),
+            "undecodable": make("x.mp4", *sound, "-f", "lavfi", "-i", "color=c=red:s=64x64:d=21:r=5", *h264, "-c:a", "aac")
+            .replace(b"mp4a", b"zzzz").replace(b"esds", b"zzzz"),
+            "unstated": make("u.webm", "-f", "lavfi", "-i", "color=c=red:s=64x64:d=5:r=5", "-c:v", "libvpx",
+                             "-live", "1", "-f", "webm"),
             "gif": make("g.gif", "-f", "lavfi", "-i", "color=c=red:s=64x64:d=0.4:r=10")}
 
 
@@ -330,6 +341,28 @@ def test_a_gif_is_seen_whether_telegram_sends_it_as_a_silent_video_or_as_a_gif(h
     assert "It has no sound." in turn
 
 
+def test_a_talkative_vision_model_does_not_push_out_the_end_of_the_video_or_its_sound(hub, clips, ears):
+    hub.files["clip"] = clips["video"]
+    hub.eyes.says = lambda body: f"a {colour(images(body)[0])} wall " + "in great detail " * 100
+    hub.send({"video": {"file_id": "clip"}}, answered)
+    inside = quoted(asked(hub), "telegram.video")
+    for part in ("a red wall", "a green wall", "a blue wall", "[Audio] and now the bell rings"):
+        assert part in inside
+    assert "The longest parts were shortened to fit." in asked(hub)
+
+
+def test_a_video_whose_sound_cannot_be_decoded_is_not_called_silent(hub, clips, ears):
+    hub.files["clip"] = clips["undecodable"]
+    hub.send({"video": {"file_id": "clip"}}, answered)
+    assert "No speech could be transcribed from its sound." in asked(hub) and "no sound" not in asked(hub)
+
+
+def test_a_video_that_does_not_state_its_length_is_seen_in_its_first_seconds(hub, clips, ears):
+    hub.files["clip"] = clips["unstated"]
+    hub.send({"video": {"file_id": "clip"}}, answered)
+    assert len(hub.eyes.seen) == 3 and "3 still frames from its first seconds" in asked(hub)
+
+
 # ── sound ────────────────────────────────────────────────────────────────────
 
 
@@ -357,6 +390,13 @@ def test_a_long_audio_file_is_refused_before_it_is_fetched_and_a_long_transcript
     assert "getFile" not in methods(refused)
     calls = hub.send({"audio": {"file_id": "a.ogg", "duration": 4}}, answered)
     assert "answering its beginning" in words(calls)
+
+
+@pytest.mark.parametrize("kind", ["audio", "animation", "document"])
+def test_a_command_written_under_a_file_is_the_command_alone(hub, able, kind):
+    hub.files["big"] = b"words"
+    calls = hub.send({**KINDS[kind](KIB), "caption": "/status"}, lambda c: "e-stop" in words(c))
+    assert "getFile" not in methods(calls) and hub.model.calls == []
 
 
 # ── a document longer than a turn ────────────────────────────────────────────

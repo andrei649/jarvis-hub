@@ -97,6 +97,15 @@ def _single_line(text: str, limit: int) -> str:
     return collapsed[:limit].strip()
 
 
+def _fit(parts: list[str], limit: int) -> list[str]:
+    """Every part in full when all fit joined by spaces; else the longest are cut, none is lost."""
+    left, kept = limit - len(parts), dict(enumerate(parts))
+    for done, at in enumerate(sorted(kept, key=lambda n: len(kept[n]))):
+        kept[at] = kept[at][: left // (len(parts) - done)]
+        left -= len(kept[at])
+    return [kept[at] for at in range(len(parts))]
+
+
 def _unwrap_fence(fenced: str) -> str:
     parsed = split_fenced_tool_result(fenced)
     if parsed is not None:
@@ -118,6 +127,8 @@ class VideoUnderstanding:
     frames: int = 0
     seconds: float = 0.0
     sound: str = SOUND_NONE
+    #: What was seen and heard did not all fit: the longest parts are shortened.
+    cut: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +142,7 @@ class VideoUnderstanding:
             "frames": self.frames,
             "seconds": round(self.seconds),
             "sound": self.sound,
+            "cut": self.cut,
         }
 
 
@@ -168,10 +180,12 @@ class InboundVideoReader:
             return VideoUnderstanding(False, reason=REASON_NO_FFMPEG)
         return None
 
-    def _extract_frames_and_wav(self, data: bytes) -> tuple[list[bytes], bytes, float]:
+    def _extract_frames_and_wav(self, data: bytes) -> tuple[list[bytes], bytes | None, float]:
+        """The stills, the sound and the length. The sound is None when the clip has none, and
+        empty when it has some that could not be decoded; the length is 0 when it is unstated."""
         ffmpeg = self._which("ffmpeg")
         if ffmpeg is None:
-            return [], b"", 0.0
+            return [], None, 0.0
         suffix = _container_suffix(data)
         env = _scrubbed_env()
 
@@ -187,26 +201,29 @@ class InboundVideoReader:
             clip = root / f"clip{suffix}"
             clip.write_bytes(data)
             # Asked for no output, ffmpeg describes the input and stops.
-            seconds = _stated_seconds(run("-hide_banner", *LOCAL_INPUT, "-i", str(clip)).stderr)
-            picture = ("-vf", "scale='min(640,iw)':-2", "-q:v", "5")
+            told = run("-hide_banner", *LOCAL_INPUT, "-i", str(clip)).stderr
+            seconds = _stated_seconds(told)
+            scale, quality = "scale='min(640,iw)':-2", ("-q:v", "5")
             frames: list[bytes] = []
             if seconds > 1:
                 # The middle of each third: one frame each, so a long clip costs no more.
                 for part in range(MAX_VIDEO_FRAMES):
                     at, still = seconds * (part + 0.5) / MAX_VIDEO_FRAMES, root / f"at_{part}.jpg"
-                    run("-loglevel", "error", "-ss", f"{at:.3f}", *LOCAL_INPUT, "-i", str(clip), *picture,
-                        "-frames:v", "1", "-update", "1", str(still))
+                    run("-loglevel", "error", "-ss", f"{at:.3f}", *LOCAL_INPUT, "-i", str(clip),
+                        "-vf", scale, *quality, "-frames:v", "1", "-update", "1", str(still))
                     if still.is_file():
                         frames.append(still.read_bytes())
             if not any(frames):
-                # Shorter than a second, or its length is unstated or wrong: its first frame.
-                still = root / "first.jpg"
-                run("-loglevel", "error", *LOCAL_INPUT, "-i", str(clip), *picture,
-                    "-frames:v", "1", "-update", "1", str(still))
-                frames, seconds = [still.read_bytes()] if still.is_file() else [], 0.0
+                # Shorter than a second, or its length is unstated or wrong: one a second from
+                # its start. Rounding up keeps the first frame of the shortest clip.
+                run("-loglevel", "error", *LOCAL_INPUT, "-i", str(clip), "-vf", f"fps=1:round=up,{scale}",
+                    *quality, "-frames:v", str(MAX_VIDEO_FRAMES), str(root / "first_%d.jpg"))
+                frames, seconds = [still.read_bytes() for still in sorted(root.glob("first_*.jpg"))], 0.0
             frames = [frame for frame in frames if frame]
             if not frames:
-                return [], b"", 0.0
+                return [], None, 0.0
+            if not re.search(rb"Stream #[^\n]*: Audio: ", told):
+                return frames, None, seconds
             wav_path = root / "audio.wav"
             heard = run("-loglevel", "error", *LOCAL_INPUT, "-i", str(clip),
                         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
@@ -260,10 +277,9 @@ class InboundVideoReader:
             except Exception:
                 audio_note = ""
 
-        combined = " ".join(frame_notes)
-        if audio_note:
-            combined = f"{combined} [Audio] {audio_note}"
-        one_line = _single_line(combined, MAX_SUMMARY_CHARS)
+        parts = [*frame_notes, *([f"[Audio] {_single_line(audio_note, len(audio_note))}"] if audio_note else [])]
+        fitted = _fit(parts, MAX_SUMMARY_CHARS)
+        one_line = _single_line(" ".join(fitted), MAX_SUMMARY_CHARS)
         if not one_line:
             return VideoUnderstanding(False, sha256=digest, reason=REASON_FAILED)
 
@@ -278,7 +294,8 @@ class InboundVideoReader:
             flags=all_flags,
             frames=len(frame_notes),
             seconds=seconds,
-            sound=SOUND_HEARD if audio_note else SOUND_UNREAD if wav_bytes else SOUND_NONE,
+            sound=SOUND_HEARD if audio_note else SOUND_NONE if wav_bytes is None else SOUND_UNREAD,
+            cut=fitted != parts,
         )
 
 
@@ -308,13 +325,15 @@ def note(result: VideoUnderstanding) -> str:
 
 def _coverage(result: VideoUnderstanding) -> str:
     """What the description rests on, so that nobody reads it as the whole clip."""
-    looked = "its first frame" if not result.seconds else (
-        f"{result.frames} still frame{'' if result.frames == 1 else 's'} taken across its {clock(round(result.seconds))}")
+    stills = f"{result.frames} still frame{'' if result.frames == 1 else 's'}"
+    looked = (f"{stills} taken across its {clock(round(result.seconds))}" if result.seconds
+              else "its first frame" if result.frames == 1 else f"{stills} from its first seconds")
     sound = {SOUND_NONE: "It has no sound.",
              SOUND_UNREAD: "No speech could be transcribed from its sound."}.get(result.sound, "Its sound was transcribed.")
     if result.sound != SOUND_NONE and result.seconds > MAX_VIDEO_AUDIO_SECONDS:
         sound += f" Only the first {clock(MAX_VIDEO_AUDIO_SECONDS)} of the sound was used."
-    return f"The description rests on {looked}, not on every moment. {sound}"
+    short = " The longest parts were shortened to fit." if result.cut else ""
+    return f"The description rests on {looked}, not on every moment. {sound}{short}"
 
 
 def turn_text(result: VideoUnderstanding, caption: str = "") -> str:

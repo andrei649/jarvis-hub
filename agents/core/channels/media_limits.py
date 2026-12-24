@@ -46,7 +46,7 @@ class MediaTooLarge(Exception):
 def too_large_note(limit: int | None = None) -> str:
     """The clause that tells the sender the size is the reason, and what the limit is."""
     cap = current_max_bytes() if limit is None else limit
-    size = f"{cap / (1 << 20):.3g} MB" if cap >= 1 << 20 else f"{cap / 1024:.3g} KB"
+    size = f"{cap / (1 << 20):.3g} MB" if cap > 999 << 10 else f"{cap / 1024:.3g} KB"
     return f"it is larger than the {size} this hub fetches from Telegram"
 
 
