@@ -6149,6 +6149,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/publishing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Publishing */
+        get: operations["publishing_api_skills_publishing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/publishing/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publishing Target Add
+         * @description Queue the card that allows publishing to one repository.
+         */
+        post: operations["publishing_target_add_api_skills_publishing_targets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/publishing/targets/{target_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Publishing Target Remove */
+        delete: operations["publishing_target_remove_api_skills_publishing_targets__target_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/publishing/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publishing Publish
+         * @description Queue the card that opens one pull request with this approved package.
+         */
+        post: operations["publishing_publish_api_skills_publishing_publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/publishing/{publication}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publishing Refresh
+         * @description What the repository's people decided about one pull request.
+         */
+        post: operations["publishing_refresh_api_skills_publishing__publication__refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/publishing/{publication}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publishing Rollback
+         * @description Queue the card that takes a publication back: close it while open, restore once merged.
+         */
+        post: operations["publishing_rollback_api_skills_publishing__publication__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skill-projects": {
         parameters: {
             query?: never;
@@ -25645,30 +25759,6 @@ export interface components {
             /** Revision */
             revision: string;
         };
-        /**
-         * PublishBody
-         * @description T-0.50 — one finished asset's publish-readiness request.
-         *
-         *     Deliberately carries no credentials and no destination account: this surface
-         *     computes *readiness*, it never uploads. The terminal publish needs
-         *     per-platform OAuth the owner provisions, and stays approval-held.
-         */
-        PublishBody: {
-            /** Platform */
-            platform: string;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
-            /** Asset */
-            asset?: {
-                [key: string]: unknown;
-            } | null;
-            /** Confirmations */
-            confirmations?: {
-                [key: string]: unknown;
-            } | null;
-        };
         /** PublishSkillBody */
         PublishSkillBody: {
             /** Name */
@@ -26975,6 +27065,26 @@ export interface components {
             /** Skill */
             skill: string;
         };
+        /** TargetBody */
+        TargetBody: {
+            /** Repo */
+            repo: string;
+            /**
+             * Base
+             * @default main
+             */
+            base: string;
+            /**
+             * Path
+             * @default skills
+             */
+            path: string;
+            /**
+             * Key Name
+             * @default github_token
+             */
+            key_name: string;
+        };
         /** TasksResponse */
         TasksResponse: {
             /** Tasks */
@@ -27903,6 +28013,30 @@ export interface components {
             /** Target Langs */
             target_langs?: string[];
         };
+        /**
+         * PublishBody
+         * @description T-0.50 — one finished asset's publish-readiness request.
+         *
+         *     Deliberately carries no credentials and no destination account: this surface
+         *     computes *readiness*, it never uploads. The terminal publish needs
+         *     per-platform OAuth the owner provisions, and stays approval-held.
+         */
+        agents__core__routers__creative__PublishBody: {
+            /** Platform */
+            platform: string;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+            /** Asset */
+            asset?: {
+                [key: string]: unknown;
+            } | null;
+            /** Confirmations */
+            confirmations?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** ClearBody */
         agents__core__routers__custom_endpoints__ClearBody: {
             /** Expected Choice Epoch */
@@ -27933,6 +28067,15 @@ export interface components {
         agents__core__routers__provider_selection__ClearBody: {
             /** Expected Revision */
             expected_revision: number;
+        };
+        /** PublishBody */
+        agents__core__routers__skill_publish__PublishBody: {
+            /** Name */
+            name: string;
+            /** Target */
+            target: string;
+            /** Expected Revision */
+            expected_revision: string;
         };
         /** CreateBoardBody */
         agents__core__routers__workshop_studio__CreateBoardBody: {
@@ -33589,7 +33732,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PublishBody"];
+                "application/json": components["schemas"]["agents__core__routers__creative__PublishBody"];
             };
         };
         responses: {
@@ -33622,7 +33765,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PublishBody"];
+                "application/json": components["schemas"]["agents__core__routers__creative__PublishBody"];
             };
         };
         responses: {
@@ -37539,6 +37682,185 @@ export interface operations {
                 "application/json": components["schemas"]["ImportedUpdateBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publishing_api_skills_publishing_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    publishing_target_add_api_skills_publishing_targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publishing_target_remove_api_skills_publishing_targets__target_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publishing_publish_api_skills_publishing_publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__skill_publish__PublishBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publishing_refresh_api_skills_publishing__publication__refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publishing_rollback_api_skills_publishing__publication__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

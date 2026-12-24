@@ -172,6 +172,30 @@ def _review_goal(preview: dict, payload: dict) -> None:
         for field, value in blocks for index, part in enumerate(_docket_parts(value), 1)]
 
 
+def _review_publication(preview: dict, payload: dict) -> None:
+    """Everything a skill publishing card binds (H352): the repository, each file with its
+    digest, the package check and the text of the pull request, in the parts Docket shows uncut."""
+    card = payload.get("preview")
+    if preview["kind"] not in ("skills.publish", "skills.publish_target") or not isinstance(card, dict):
+        return
+    preview["summary"] = "Read what goes to GitHub, and where, before approving."
+    lines: list[tuple[str, str]] = []
+    for name, value in card.items():
+        if name == "files" and payload.get("action") == "publish" and isinstance(payload.get("files"), list):
+            value = [f"{f.get('path')} · {f.get('bytes')} bytes · SHA-256 {f.get('sha256')}"
+                     for f in payload["files"] if isinstance(f, dict)]
+        elif isinstance(value, dict):       # what the package asks for; "more" counts what is not listed
+            value = [f"{kind.replace('_', ' ')}: " + ", ".join(
+                map(str, asked) if isinstance(asked, list) else [f"{n} {what}" for what, n in asked.items()])
+                for kind, asked in value.items() if isinstance(asked, (list, dict)) and asked]
+        field = "file" if name == "files" else name.replace("_", " ")
+        lines += [(field, str(item)) for item in (value if isinstance(value, list) else [value])
+                  if item not in (None, "")]
+    preview["effects"] = [
+        {"field": field if index == 1 else f"{field} ({index})", "value": part}
+        for field, value in lines for index, part in enumerate(_docket_parts(value), 1)]
+
+
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
     from agents.core.autonomy.dry_run import outgoing_message
@@ -258,6 +282,7 @@ async def autonomy_task_preview(task_id: int):
         _review_tool_args(preview, payload)
         _review_media(preview, task)
         _review_goal(preview, payload)
+        _review_publication(preview, payload)
     return nocache_json(preview)
 
 

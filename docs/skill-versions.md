@@ -30,9 +30,9 @@ You can offer an approved catalog package to a repository as a pull request, see
 
 1. On GitHub, create a fine-grained key for that one repository that may write contents and pull requests. Store it in **Secrets** under the name `github_token`, or `github_token_` and a word of yours. Without a key of your own the hub cannot publish.
 2. In **Marketplace**, review revisions of the skill and open **Add a repository** under *Publish to GitHub*. Give the repository, the branch pull requests go to and the folder that holds one folder per skill. This asks for your approval on the Decisions page. Nothing is sent when you give it.
-3. Approve the catalog revision, then choose **ask to publish**. The approval card names the repository, the folder, the licence, every file with its SHA-256, the result of the package check and the text of the pull request. When you accept it, Nerva opens one pull request on a new branch. It never writes to the branch the pull request goes to.
+3. Approve the catalog revision, then choose **ask to publish**. The preview of the approval card names the repository, the folder, the licence, every file with its SHA-256, the result of the package check and the text of the pull request. When you accept it, Nerva opens one pull request on a new branch. It never writes to the branch the pull request goes to.
 4. Choose **check** to see what the repository decided: accepted (merged) or rejected (closed). Nerva does not ask by itself. Their decision never changes your own review of the catalog package.
-5. To take it back, choose **ask to close it** while the pull request is open. Once it is merged, **ask to restore the earlier folder** opens a second pull request that returns the folder to exactly what it held before: your earlier package, what somebody else had there, or no folder. Each is a card of its own. A rollback can be taken back in the same way.
+5. To take it back, choose **ask to close it** while the pull request is open. Once it is merged, **ask to restore the earlier folder** opens a second pull request that returns the folder to exactly what it held before: your earlier package, what somebody else had there, or no folder. Each is a card of its own. A rollback can be taken back in the same way. After several versions, take back the newest one first.
 
 In a terminal (administrator):
 

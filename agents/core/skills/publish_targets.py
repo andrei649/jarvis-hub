@@ -196,6 +196,7 @@ def insert(orch: Any, row: dict, package_zip: bytes | None, enqueue: Any) -> dic
             if other["state"] in BUSY and other["id"] != row["id"]:
                 raise PublishRefused("undecided_publication", _undecided(other), publication=other["id"])
         row["task_id"] = enqueue()
+        conn.execute("DELETE FROM marketplace_publications WHERE id=?", (row["id"],))   # asked again: the newest now
         _save(conn, row)
         conn.execute("UPDATE marketplace_publications SET package_zip=? WHERE id=?", (package_zip, row["id"]))
         conn.execute(

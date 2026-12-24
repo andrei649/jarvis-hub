@@ -256,6 +256,79 @@ async def test_an_open_pull_request_is_closed_behind_a_card(hub):
     assert done.result["reason"] == "already_merged" and hub.state(two)["state"] == "merged"
 
 
+async def test_two_versions_are_taken_back_one_after_the_other_to_no_folder(hub):
+    ids = []
+    for number, version in enumerate(("1.0", "2.0"), 1):
+        ids.append(await hub.publish(hub.write(version, version)))
+        hub.github.merge(number)
+        hub.refresh(ids[-1])
+    assert hub.post(f"{API}/{ids[0]}/rollback", status=409)["error"] == "not_latest"
+    for number, (ident, returns_to) in enumerate(((ids[1], "version 1.0"), (ids[0], "no folder")), 3):
+        back = hub.post(f"{API}/{ident}/rollback")
+        assert returns_to in back["publication"]["returns_to"]
+        assert (await hub.accept(back)).status == TaskStatus.DONE.value
+        hub.github.merge(number)
+        hub.refresh(back["publication"]["id"])
+    assert hub.github.files(FOLDER) == {}
+
+
+async def test_a_publication_that_failed_first_and_was_merged_later_can_be_taken_back(hub):
+    one = await hub.publish(hub.write("1.0"))
+    hub.github.merge(1)
+    hub.refresh(one)
+    second = hub.write("2.0", "the deadline")
+    hub.github.answer[("GET", "/git/ref/heads/main")] = 401
+    failed = hub.ask(second)
+    assert (await hub.accept(failed)).result["reason"] == "key_refused"
+    hub.github.answer.clear()
+    back = hub.post(f"{API}/{one}/rollback")
+    await hub.accept(back)
+    hub.github.merge(2)
+    hub.refresh(back["publication"]["id"])
+    two = await hub.publish(second)
+    assert two == failed["publication"]["id"]
+    hub.github.merge(3)
+    hub.refresh(two)
+    assert "no folder" in hub.post(f"{API}/{two}/rollback")["publication"]["returns_to"]
+
+
+async def test_a_close_that_never_arrived_is_not_said_to_be_yours(hub, monkeypatch):
+    one = await hub.publish(hub.write("1.0"))
+    work = hub.github._route
+    with monkeypatch.context() as patch:           # the request itself is lost, not only its answer
+        patch.setattr(hub.github, "_route", lambda m, p, b: httpx.Response(200, json={}) if m == "PATCH" else work(m, p, b))
+        hub.github.lose.append(("PATCH", "/pulls/1"))
+        assert (await hub.accept(hub.post(f"{API}/{one}/rollback"))).result["reason"] == "no_answer"
+    assert hub.refresh(one)["decision"] == "pending"
+    hub.github.pulls[0]["state"] = "closed"
+    assert hub.refresh(one)["decision"] == "rejected"
+
+
+async def test_the_decision_shows_everything_the_card_binds(hub):
+    def shown(asked):
+        got = hub.client.get(f"/api/autonomy/tasks/{asked['task_id']}/preview", headers=ADMIN).json()
+        assert all(len(row["value"]) <= 400 for row in got["effects"])
+        return got, "\n".join(f"{row['field']}: {row['value']}" for row in got["effects"])
+
+    asked = hub.ask(hub.write("1.0", **{"long.txt": b"x"}))
+    card = hub.rig.queue.get(asked["task_id"]).payload
+    preview, text = shown(asked)
+    assert preview["irreversible"] is True and preview["target"] == card["target"]
+    assert len(card["files"]) == 3
+    for each in card["files"]:
+        assert f"file: {each['path']} · {each['bytes']} bytes · SHA-256 {each['sha256']}" in text
+    for part in ("repository: example-org/skills", "base branch: main", f"folder: {FOLDER}", "licence: MIT",
+                 "left out: SKILL.sig", "check: ", card["pull_title"], card["package_sha256"]):
+        assert part in text
+    await hub.accept(asked)
+    hub.github.merge(1)
+    hub.refresh(asked["publication"]["id"])
+    _, text = shown(hub.post(f"{API}/{asked['publication']['id']}/rollback"))
+    assert "removes: SKILL.md" in text and "removes: long.txt" in text and "returns to: no folder" in text
+    _, text = shown(hub.post(f"{API}/targets", {"repo": "example-org/other"}))
+    assert "repository: example-org/other" in text and "key: the stored github_token" in text
+
+
 @pytest.mark.parametrize("lost", [("POST", "/git/refs"), ("POST", "/pulls")])
 async def test_a_lost_answer_never_leads_to_a_second_pull_request(hub, lost):
     revision = hub.write("1.0")

@@ -310,8 +310,9 @@ def roll_back(orch: Any, ident: str) -> dict:
     if any(where[key] != row[key] for key in ("repo", "base")):
         raise PublishRefused("target_changed", "the publish target now names another branch than this publication used")
     earlier = store.publications(orch, target=row["target"], folder=row["folder"])
-    newest = next(other for other in earlier if other["state"] == "merged")
-    if newest["id"] != ident:
+    newest = next(other for other in earlier if other["state"] == "merged" and other["base"] == row["base"])
+    # A later change that was itself taken back left the folder as this one had made it.
+    if newest["id"] != ident and newest["folder_tree"] != row["folder_tree"]:
         raise PublishRefused("not_latest", "a later change of this skill was merged; take that one back first",
                              publication=newest["id"])
     before = row.get("before_tree") or ""
@@ -643,6 +644,8 @@ async def _settled(orch: Any, row: dict, pull: dict) -> dict:
         values["changed_there"] = head["sha"] != stored["commit"]
     if merged and isinstance(pull.get("merge_commit_sha"), str) and _SHA40.fullmatch(pull["merge_commit_sha"]):
         values["merge_commit"] = pull["merge_commit_sha"]
+    if state == "open":
+        values["withdrawn"] = False         # a close of ours that was asked for never arrived
     if state != stored["state"] and state != "open":
         values["decided_at"] = time.time()
     changed = await asyncio.to_thread(store.change, orch, row["id"], **values)

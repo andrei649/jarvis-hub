@@ -391,6 +391,14 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain('Desk player (desk)');
   });
 
+  it.each(['skills.publish', 'skills.publish_target'])('the preview of a %s card shows every line of what goes to GitHub', async (kind) => {
+    const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
+    mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });
+    render(<DecisionInboxPanel />);
+    fireEvent.click(await screen.findByTitle('dry-run preview'));
+    for (const each of effects) expect(await screen.findByText(each.value)).toBeTruthy();
+  });
+
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
     const fn = mockFetch({
       // GET blocked queue AND the dry-run share one mock payload
