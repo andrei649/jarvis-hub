@@ -680,12 +680,13 @@ class ImportRunner:
                     facts[fact.fingerprint] = replace(known, origin_file=f"{known.origin_file}\n{path}")
         return tuple(facts.values())
 
-    def _importer(self) -> SkillImporter | None:
-        return SkillImporter(str(self.skills_dir)) if self.skills_dir else None
+    def _importer(self, dry_run: bool) -> SkillImporter | None:
+        return SkillImporter(str(self.skills_dir), read_only=dry_run) if self.skills_dir else None
 
     async def _skills(self, dry_run: bool) -> list[dict]:
-        importer = self._importer()
+        importer = self._importer(dry_run)
         results = []
+        planned: set[str] = set()
         for skill_dir in self.source.skill_dirs:
             if importer is None:
                 results.append({"slug": skill_dir.name, "status": "skipped", "reason": "skills_dir_unset"})
@@ -698,10 +699,19 @@ class ImportRunner:
             wanted = probe["status"] == "would_import" or (
                 probe["status"] == "changed" and self.update_skills
             )
+            # An install can hold skills in more than one folder: say which one this row is.
+            probe["source_dir"] = skill_dir.relative_to(self.source.root).as_posix()
+            if dry_run and probe["status"] == "would_import":
+                if probe["slug"] in planned:
+                    # The write would find the first skill of this name already there.
+                    probe.update(status="skipped", reason="exists")
+                    probe.pop("quarantined", None)
+                planned.add(probe["slug"])
             if dry_run or not wanted:
                 results.append(probe)
                 continue
-            results.append(await self._install_skill(importer, skill_dir, probe))
+            result = await self._install_skill(importer, skill_dir, probe)
+            results.append({**result, "source_dir": probe["source_dir"]})
         if importer is not None:
             # A record already followed to its new folder is not "removed".
             followed = {row["slug"] for row in results if row.get("moved_from")}

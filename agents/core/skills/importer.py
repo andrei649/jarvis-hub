@@ -342,17 +342,19 @@ async def _off_loop(write, *args, **kwargs):
 
 
 class SkillImporter:
-    def __init__(self, skills_dir: str | None = None, *, resolver=None, transport_factory=None):
+    def __init__(self, skills_dir: str | None = None, *, resolver=None, transport_factory=None,
+                 read_only: bool = False):
         if skills_dir is None:
             from .loader import _writable_skills_dir
 
             skills_dir = str(_writable_skills_dir())
         self.skills_dir = Path(skills_dir)
-        self.skills_dir.mkdir(parents=True, exist_ok=True)
-        # H024 — before the first discovery: a skill whose update was cut short comes back.
-        from .pinned_update import recover_interrupted
+        if not read_only:                 # a dry run neither makes the folder nor finishes an update
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            # H024 — before the first discovery: a skill whose update was cut short comes back.
+            from .pinned_update import recover_interrupted
 
-        recover_interrupted(self.skills_dir)
+            recover_interrupted(self.skills_dir)
         self._remote_resolver = resolver
         self._remote_transport_factory = transport_factory
         # H350 — why the last _save_skill refused its document (empty when it did not).
