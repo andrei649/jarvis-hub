@@ -464,7 +464,7 @@ RECORDS: dict[str, tuple[str, ...]] = {
         "logs", "lifecycle", "evidence", "reality", "eval", "benchmarks", "analytics.db", "cost_usage.json", "feedback.db",
         "review_queue.json", "idempotency.db", "provider_quota.db", "permissions.db", "egress_ledger.db", "marketplace.db",
         "operator_benchmark.json", "environments", "identity", "soul_versions.json", "skill_ledger", "verify/evidence.db",
-        "skills_prompt_index.json", "learning/skill_usage.json*", "learning/skill_consolidations.json",
+        "skills_prompt_index.json", "skill_scans.db", "learning/skill_usage.json*", "learning/skill_consolidations.json",
         "learning/review_notices.json", "learning/curator", "learning/curator_runs.json", "mcp_children.json",
         "activation.json", "boot-refusal.json", "e2e_sync_state.json"),
     "copies, caches and programs": (
