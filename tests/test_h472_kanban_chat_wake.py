@@ -241,6 +241,36 @@ async def test_a_wake_that_may_not_run_now_is_kept_and_runs_later_once(world, wh
     assert [turn.session for turn in await world.look()] == [session]
 
 
+async def test_a_wake_that_lost_the_last_interrupt_to_another_message_still_runs_later(world):
+    orch, tid = world.orch, await world.card()
+    await say(orch, f"/kanban notify-subscribe {tid} {WAKE}")
+    await world.board("complete", tid, "--summary", "ready")
+    budget = orch.autonomy.budget
+    budget.per_day, budget.remaining = 0, lambda: 1             # it was there when the turn was being prepared
+    assert await world.look() == []
+    assert "interrupt budget" in await world.board("notify-list", tid)
+    budget.per_day = 4
+    world.rows("UPDATE nerva_board_updates SET next_at = 0")
+    assert len(await world.look()) == 1 and len(world.lines()) == 1
+
+
+async def test_a_card_that_cannot_be_read_does_not_keep_the_other_chats_waiting(world, monkeypatch):
+    bad, good = await world.card("Bad"), await world.card("Good")
+    for tid in (bad, good):
+        await say(world.orch, f"/kanban notify-subscribe {tid} {WAKE}")
+        await world.board("complete", tid, "--summary", "ready")
+    look = chats.ChatUpdates._look
+
+    def fails_on_one(self, conn, board, task_id, chat_id):
+        if task_id == bad:
+            raise ValueError("an odd row")
+        return look(self, conn, board, task_id, chat_id)
+
+    monkeypatch.setattr(chats.ChatUpdates, "_look", fails_on_one)
+    turn, = await world.look()
+    assert good in turn.text
+
+
 async def test_a_line_that_did_not_arrive_is_sent_again_and_the_wake_waits_for_it(world):
     orch, tid = world.orch, await world.card()
     await say(orch, f"/kanban notify-subscribe {tid} {WAKE}")
@@ -300,6 +330,42 @@ async def test_a_subscription_goes_along_when_the_conversation_does(world, comma
     assert new != old
     await world.board("complete", tid, "--summary", "ready")
     assert [turn.session for turn in await world.look()] == [new]
+
+
+@pytest.mark.parametrize("asked_again", [False, True])
+async def test_a_chat_ends_its_subscription_right_after_new_also_at_night(world, asked_again):
+    orch, tid = world.orch, await world.card()
+    await say(orch, "first words")
+    await say(orch, f"/kanban notify-subscribe {tid} {WAKE}")
+    world.night = True
+    await say(orch, "/new")
+    assert await world.look() == []
+    if asked_again:
+        await say(orch, f"/kanban notify-subscribe {tid}")
+        row, = world.rows("SELECT * FROM kanban_notify_subs")
+        assert row["delivery_mode"] == "notify+wake", "the mode it had stays"
+    assert f"Unsubscribed from {tid}" in await say(orch, f"/kanban notify-unsubscribe {tid}")
+    world.night = False
+    await world.board("complete", tid, "--summary", "ready")
+    assert await world.look() == [] and world.lines() == []
+
+
+async def test_a_subscription_still_goes_along_when_the_board_was_locked_at_first(world, monkeypatch):
+    orch, tid = world.orch, await world.card()
+    await say(orch, "first words")
+    await say(orch, f"/kanban notify-subscribe {tid} {WAKE}")
+    await say(orch, "/new")
+    await say(orch, "and now?")
+
+    def locked(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chats, "_move", locked)
+        assert await world.look() == []
+    await world.board("complete", tid, "--summary", "ready")
+    assert [turn.session for turn in await world.look()] == [orch.turns[-1].session]
+    assert chats._read_moves(chats._store()) == []
 
 
 async def test_a_chat_that_shows_another_conversation_gets_the_line_and_no_other_session_is_woken(world):

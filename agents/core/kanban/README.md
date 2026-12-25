@@ -140,8 +140,8 @@ scheduler job `board-chats` makes the pass under its own lock (`nerva-host-chats
 time. `last_ping_event_id` moves before a line leaves, `last_event_id` before a turn starts (`session.board_wake` in the
 kernel, one delivery of the interrupt budget, `session_heartbeat.run_turn` with the card as attached content). A held turn
 moves nothing and is written down as `held` with its reason. `metadata.card` names the card the owner subscribed, so an
-inherited row starts no turn. `chats.follow` notes a conversation that goes on under another id; the next pass
-rewrites the rows, because it is called on the hub's loop and a board can be locked by another process.
+inherited row starts no turn. `chats.follow` notes a conversation that goes on under another id; the next pass,
+or a `notify-` command before it, rewrites the rows, because it is called on the hub's loop and a board can be locked by another process.
 
 A dispatch pass has four phases: reclaim, wake, promote, propose. The first three are
 `KanbanDispatcher.watch()`: every board, off the event loop, whenever `llm.kanban` is on, whatever

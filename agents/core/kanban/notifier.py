@@ -210,6 +210,7 @@ def command(orch, args, principal=None, session_id=None) -> int:
 
     action, tid = args.kanban_action, args.task_id
     with kb.connect_closing() as conn:
+        chats.settle(conn)
         if action == "notify-list":
             rows = [(sub["task_id"], sub["chat_id"], sub["delivery_mode"], _last(conn, sub["task_id"], sub["chat_id"]))
                     for sub in _subs(conn, tid, PLATFORM, CONVERSATION)]

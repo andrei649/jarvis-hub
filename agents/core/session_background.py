@@ -15,7 +15,7 @@ from . import session_heartbeat as turns
 from .commands import BACKGROUND_CONTROLS, MESSAGE_ARRIVED
 from .session_continuation import current_instance, prepare_session
 from .session_heartbeat_route import HeartbeatRefused, live_owner, owner_route
-from .session_loops import _deliver, _route_base, _tick_principal
+from .session_loops import TICK_KIND, _deliver, _route_base, _tick_principal
 
 logger = logging.getLogger(__name__)
 JOB = "chat-background"
@@ -159,6 +159,7 @@ async def _run(orch, sid, instance, task):
 
     principal, _ = await turns.prepare_turn(
         orch, sid, route, task["agent"], limit=1, runs=0, since=turns.now(), wall_seconds=86400,
+        kind=TICK_KIND,
     )
     if await wanted():
         await turns.run_turn(orch, sid, {**task, "route": route, "channel": route["channel"]}, principal,

@@ -146,16 +146,31 @@ def _pending_to(session: str) -> bool:
 
 def _move(conn, old: str, new: str, channel: str | None) -> None:
     was, now = f"{PLATFORM}:{old}", f"{PLATFORM}:{new}"
+    keys = [(sub["task_id"], was) for sub in kbn.list_notify_subs(conn)
+            if sub["chat_id"] == was and (not channel or sub["delivery_metadata"].get("channel") == channel)]
+    if not keys:
+        return                                  # a move that is looked at again writes nothing
     with kb.write_txn(conn):
-        for sub in kbn.list_notify_subs(conn):
-            if sub["chat_id"] != was or (channel and sub["delivery_metadata"].get("channel") != channel):
-                continue
-            key = (sub["task_id"], was)
+        for key in keys:
             # The new conversation may have asked for the same card already: then its own row stays.
             for table, column in (("kanban_notify_subs", "chat_id"), (notifier._TABLE, "chat")):
                 conn.execute(f"UPDATE OR IGNORE {table} SET {column} = ? WHERE task_id = ? AND {column} = ?",  # nosec B608
                              (now, *key))
                 conn.execute(f"DELETE FROM {table} WHERE task_id = ? AND {column} = ?", key)  # nosec B608 - fixed names
+
+
+def settle(conn) -> None:
+    """Write the noted moves on this board now: a command finds the subscriptions its conversation had under
+    its earlier id also before the next pass, which at night comes in the morning."""
+    try:
+        with _MOVES_LOCK:
+            moves = _read_moves(_store())
+        if moves:
+            notifier._initialize(conn)
+            for move in moves:
+                _move(conn, *move)
+    except Exception:  # noqa: BLE001 -- the pass tries again
+        logger.warning("board subscriptions could not follow their conversations yet", exc_info=True)
 
 
 # ── delivery ────────────────────────────────────────────────────────────────
@@ -209,17 +224,25 @@ class ChatUpdates:
             for board, task_id, chat in due:
                 if estop.check_paused("kanban", logger):
                     return done
-                news = await asyncio.to_thread(self._on, board, lambda conn, at=(board, task_id, chat): self._look(conn, *at))
-                if news is not None and await self._line(news):
-                    if news.prompt:
-                        turns.append(news)
-                    else:
+                try:
+                    news = await asyncio.to_thread(self._on, board, lambda conn, at=(board, task_id, chat): self._look(conn, *at))
+                    if news is None or not await self._line(news):
+                        continue
+                    if not news.prompt:
                         await self._mark(news, None, move=("last_event_id", news.newest))
                         done += 1
+                        continue
+                except Exception:  # noqa: BLE001 -- one card does not keep the other chats waiting
+                    logger.warning("The chat that asked about card %s could not be told now", task_id, exc_info=True)
+                    continue
+                turns.append(news)
             for news in turns:
                 if notifier.quiet(self.orch) or estop.check_paused("kanban", logger):
                     return done
-                done += await self._wake(news)
+                try:
+                    done += await self._wake(news)
+                except Exception:  # noqa: BLE001
+                    logger.warning("The chat that asked about card %s could not be woken now", news.sub["task_id"], exc_info=True)
         return done
 
     def _on(self, board, work):
@@ -232,11 +255,15 @@ class ChatUpdates:
             moves = _read_moves(_store())
         if not moves:
             return
+        locked = False
         for board in boards:
             try:
                 self._on(board, lambda conn: (notifier._initialize(conn), [_move(conn, *move) for move in moves]))
-            except Exception:
+            except Exception as exc:
+                locked = locked or isinstance(exc, sqlite3.OperationalError)
                 self.dispatcher._say_unwell(board)
+        if locked:
+            return                              # another process is writing to it: the moves stay noted
         with _MOVES_LOCK:
             store = _store()
             _write_moves(store, _read_moves(store)[len(moves):])
@@ -464,7 +491,10 @@ class ChatUpdates:
                 context_refs.reset_attached(read)
             return False
 
-        name = hashlib.sha256("\0".join((news.board, news.sub["task_id"], news.session, str(news.newest))).encode()).hexdigest()
+        # An attempt of its own: the ledger refuses for good an id that it refused once, and the row's mark
+        # already keeps the turn to once.
+        name = hashlib.sha256("\0".join((news.board, news.sub["task_id"], news.session, str(news.newest),
+                                         str(turns.now()))).encode()).hexdigest()
         result = await budget.delivery_broker.dispatch(f"board-wake-{name[:32]}", "board_wake", turn)
         if not started:
             await self._mark(news, "held", "the interrupt budget did not admit it",
