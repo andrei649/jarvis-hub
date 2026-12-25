@@ -95,7 +95,7 @@ What a draft follows, and what a good skill does:
 2. It is about a kind of task that comes back: no dates, order numbers or names of one case.
 3. It says only what you or the conversation said, and names what has to be asked or looked up.
 4. Steps are in order, one action in each, with the file, place or value they need, and the last one checks the result. Facts are one in a line, and say where to look again when they can change.
-5. It holds no passwords, keys, addresses or phone numbers. Known ones are taken out of the conversation before the model reads it.
+5. It holds no passwords, keys, addresses or phone numbers. Those the hub recognises are taken out of your request and of the conversation before the model reads them.
 
 What to know:
 

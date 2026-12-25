@@ -193,12 +193,13 @@ async def draft(orch, *, agent: str, topic: str = "", session_id: str | None = N
     messages, or was not watched from its start: the owner is told, and reads the draft with
     that in mind. ``left_out`` counts the messages not read because *agent* may use a cloud model
     and a strictly local agent took part in them, or nobody knows who did."""
+    from agents.core.day_report import default_redactor
     from agents.core.llm.auxiliary_text import AuxiliaryBackendFailure, run_oneshot
     from agents.core.llm.data_handling import DataHandlingRefused
     from agents.core.llm.job_selection import SelectionError
     from agents.core.security.quarantine import detect_injection_normalized
 
-    topic = topic.strip()
+    topic = default_redactor()(topic, limit=max(1, len(topic)))     # a key can be typed too
     conversation, own_words, left_out = await _conversation(orch, session_id, agent) if session_id else ("", True, 0)
     if not topic and not conversation:
         raise DraftRefused("nothing_to_learn_from", "There is nothing to learn from yet. Say what the skill should do.", 422)

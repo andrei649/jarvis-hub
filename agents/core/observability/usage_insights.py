@@ -160,7 +160,8 @@ def _chats(orch, since: datetime, now: datetime) -> dict:
     if getattr(store, "_conn", None) is None:
         raise RuntimeError("the list of chats is not open")
     tz = zone()
-    found = read_chats([row["id"] for row in store.get_sessions(limit=20_000)], memory_dir(), since, now, tz)
+    # ``session_ids`` raises when the list cannot be read; ``get_sessions`` answers with none.
+    found = read_chats(store.session_ids(), memory_dir(), since, now, tz)
     found["activity"]["timezone"] = str(tz)
     return found
 
@@ -228,8 +229,10 @@ async def insights(orch, days: int = DEFAULT_DAYS) -> dict:
     skills = await part("skills", _skills, orch, since)
     learned = None
     try:
-        entries, _drift, unread = await read_journey(orch)
-        if unread:
+        entries, drift, unread = await read_journey(orch)
+        if unread or drift:
+            if drift:
+                logger.warning("insights: %s", drift)
             missing.append("learned")
         else:
             learned = _learned(entries, since)

@@ -53,9 +53,11 @@ async def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(loader_mod, "SKILLS_DIR", tmp_path / "bundled")
     monkeypatch.setattr(loader_mod, "_user_skills_dir", lambda: tmp_path / "skills")
     from agents.core.memory import conversation as conversation_mod
+    from agents.core.memory import store as store_mod
     from agents.core.routers import skills as skills_routes
 
     monkeypatch.setattr(conversation_mod, "MEMORY_DIR", tmp_path / "memory")
+    monkeypatch.setattr(store_mod, "DEFAULT_DB_PATH", tmp_path / "facts.db")    # not the checkout's own facts
     monkeypatch.setattr(skills_routes, "_writable_skills_dir", lambda: tmp_path / "skills")
     cost_tracker.reset()
     orch, _seen = _hub(tmp_path, monkeypatch)
@@ -167,6 +169,22 @@ async def test_a_store_that_cannot_be_read_is_named_and_never_shown_as_zero(hub)
     assert found["usage"] is None and found["by_day"] is None and found["agents"] is None
     assert found["chats"]["unread"] == 1 and found["chats"]["complete"] is False and found["tools"]["complete"] is False
     assert found["tools"]["calls"] == 1, "what can be read is still shown"
+
+    # The list of the chats itself, and a memory file edited by hand into something unreadable.
+    from agents.core.cognition.memory import CoreMemory
+    from agents.core.routers import dashboard
+
+    ring = CoreMemory(path=hub.tmp / "core.json")
+    ring.put("the bins go out on Monday")
+    (hub.tmp / "core.json").write_text("[torn", encoding="utf-8")
+    living = SimpleNamespace(core=ring, user_core=CoreMemory(path=hub.tmp / "user.json"))
+    hub.monkeypatch.setattr(dashboard, "_rings_module", lambda orch: living)
+    hub.orch.checkpoints._conn.execute("ALTER TABLE sessions RENAME TO away")
+    found = hub.http.get("/api/analytics/insights", headers=ADMIN).json()
+    assert set(found["missing"]) == {"usage", "agents", "chats", "learned"}
+    assert [found[name] for name in ("chats", "tools", "activity", "learned")] == [None] * 4
+    hub.monkeypatch.setitem(cost_tracker._state, "failed", False)
+    assert "The saved chats could not be read" in (await command(hub, "/insights 7")).reply
 
 
 async def test_a_guest_reads_no_insights_and_a_period_out_of_range_is_refused(hub):
@@ -353,6 +371,8 @@ async def test_the_owner_is_told_when_the_conversation_holds_words_of_others_and
     got = draft(hub, session_id="s").json()
     assert got["own_words"] is False, "nobody watched this conversation from its start"
     assert key not in hub.said[-1]["prompt"]
+    draft(hub, topic=f"how we log in with {key}")
+    assert "how we log in with" in hub.said[-1]["prompt"] and key not in hub.said[-1]["prompt"], "nor from the request"
     hub.orch.local_answer = f"WHEN: Use when logging in\n1. Use {key}\n2. Open it on 2026-12-24"
     advice = " ".join(draft(hub, topic="log in").json()["advice"])
     assert "looks like a key" in advice and "names a date" in advice and "No step checks the result." in advice
