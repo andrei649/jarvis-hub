@@ -142,6 +142,14 @@ export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, s
             : gw.state === 'none' ? <span>{s.channelsNone}</span>
               : <Mark kind="unknown" size="sm" lang={lang} word />}
         </span>
+        {/* H100: a channel that lost its connection is named here, so a silent bot is not a quiet one. */}
+        {(gw.trouble || []).map((row) => (
+          <span key={row.id} className="n-runfoot__item" data-chrome="channel-trouble" title={row.error || undefined}>
+            <Mark kind={row.stopped ? 'problem' : 'attn'} size="sm" lang={lang} />
+            {row.stopped ? fmt(s.channelFailed, { channel: row.id })
+              : row.retryIn ? fmt(s.channelRetriesIn, { channel: row.id, seconds: row.retryIn }) : fmt(s.channelRetries, { channel: row.id })}
+          </span>
+        ))}
         {sessions.active === null ? <span className="n-runfoot__item" data-chrome="sessions">{s.sessionsUnknown}</span> : (() => {
           const full = minutes === null ? plural(lang, s.sessionsRecent, sessions.active) : plural(lang, s.sessions, sessions.active, { min: minutes });
           return (

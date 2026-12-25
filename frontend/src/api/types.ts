@@ -39,7 +39,9 @@ export interface StatusResp {
   resident_models?: LocalModelRef[];
   residency_state?: 'known' | 'unknown' | 'offline';
   /** H133: which channels the gateway runs (the chrome's gateway badge and rail dot). */
-  gateway?: { state?: 'running' | 'stopped' | 'none'; running?: string[]; running_count?: number; total?: number };
+  gateway?: { state?: 'running' | 'stopped' | 'none'; running?: string[]; running_count?: number; total?: number;
+    /** H100: each channel that lost its connection, with why and when it tries again; absent when there is none. */
+    trouble?: { id?: string; state?: string; error?: string | null; retry_in_s?: number | null }[] };
   /** H133: unarchived sessions active in the last `window_s`; `active: null` when unknown. */
   sessions?: { active?: number | null; window_s?: number; state?: 'known' | 'unknown' };
 }

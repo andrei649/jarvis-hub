@@ -6,8 +6,11 @@ import type { StatusResp } from './types';
 
 export type GatewayState = 'running' | 'stopped' | 'none' | 'unknown';
 
+/** H100: a channel that lost its connection: it tries again, or it stopped. */
+export type ChannelTrouble = { id: string; stopped: boolean; error: string | null; retryIn: number | null };
+
 export interface StatusChrome {
-  gateway: { state: GatewayState; running: string[]; total: number | null };
+  gateway: { state: GatewayState; running: string[]; total: number | null; trouble?: ChannelTrouble[] };
   sessions: { active: number | null; windowS: number | null };
   version: string | null;
 }
@@ -28,8 +31,12 @@ export function readStatusChrome(d: unknown): StatusChrome {
   const state: GatewayState = gw.state === 'running' || gw.state === 'stopped' || gw.state === 'none' ? gw.state : 'unknown';
   const running = state === 'unknown' || !Array.isArray(gw.running) ? []
     : gw.running.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const trouble = state === 'unknown' || !Array.isArray(gw.trouble) ? []
+    : gw.trouble.flatMap((row) => (typeof row?.id === 'string' && (row.state === 'retrying' || row.state === 'fatal')
+      ? [{ id: row.id, stopped: row.state === 'fatal', error: typeof row.error === 'string' ? row.error : null, retryIn: count(row.retry_in_s) }]
+      : []));
   return {
-    gateway: { state, running, total: state === 'unknown' ? null : count(gw.total) },
+    gateway: { state, running, total: state === 'unknown' ? null : count(gw.total), ...(trouble.length ? { trouble } : {}) },
     sessions: { active: count(ss.active), windowS: count(ss.window_s) },
     version: typeof s.version === 'string' && s.version.trim() ? s.version.trim() : null,
   };

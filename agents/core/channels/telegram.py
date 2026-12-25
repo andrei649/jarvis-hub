@@ -16,7 +16,7 @@ import math
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, NamedTuple, Optional
 
 import httpx
@@ -40,6 +40,7 @@ from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
 from . import inbound_place
+from .line import Line, over_tls
 from .inbound_media import (
     KIND_ANIMATION,
     KIND_AUDIO,
@@ -167,7 +168,8 @@ _TOPIC_REPLY: contextvars.ContextVar = contextvars.ContextVar("telegram_reply_to
 @dataclass
 class WireCall:
     """One Bot API request as it went out, and what Telegram answered. No text and no path: a
-    delivery check (:mod:`.live_trial`) counts and compares, it does not read."""
+    delivery check (:mod:`.live_trial`) counts and compares, it does not read. Only for a message
+    the check wrote itself is the answer kept (``wire_log(answers=True)``)."""
 
     method: str
     chat: str
@@ -182,24 +184,39 @@ class WireCall:
     over_tls: bool = False
     #: No connection was made, so nothing of it can have arrived (the resend rule tries it again).
     never_left: bool = False
+    #: The topic it was addressed to, and the one Telegram's answer names.
+    topic: int | None = None
+    answered_topic: int | None = None
+    #: The message as Telegram stored it, when the check asked to keep it.
+    stored: dict | None = field(default=None, repr=False)
 
-    def answered(self, resp) -> None:
+    def answered(self, resp, *, keep: bool = False) -> None:
         self.status, self.message_id = resp.status_code, _message_id_of(resp)
-        stream = resp.extensions.get("network_stream")
-        self.over_tls = stream is not None and stream.get_extra_info("ssl_object") is not None
+        self.over_tls = over_tls(resp)
         if self.message_id:
-            chat = resp.json()["result"].get("chat")
+            message = resp.json()["result"]
+            chat = message.get("chat")
             self.answered_chat = str(chat["id"]) if isinstance(chat, dict) and "id" in chat else None
+            self.answered_topic = message.get("message_thread_id")
+            self.stored = message if keep else None
+
+
+class WireLog(list):
+    """The requests of one context, in order; *answers* keeps the messages Telegram stored too."""
+
+    def __init__(self, *, answers: bool = False) -> None:
+        super().__init__()
+        self.answers = answers
 
 
 #: The list the requests made in this context are written down in, while somebody looks.
-_WIRE: contextvars.ContextVar[list[WireCall] | None] = contextvars.ContextVar("telegram_wire", default=None)
+_WIRE: contextvars.ContextVar[WireLog | None] = contextvars.ContextVar("telegram_wire", default=None)
 
 
 @contextlib.contextmanager
-def wire_log():
+def wire_log(*, answers: bool = False):
     """Every message, file and edit this context sends to Telegram, in order."""
-    calls: list[WireCall] = []
+    calls = WireLog(answers=answers)
     token = _WIRE.set(calls)
     try:
         yield calls
@@ -610,6 +627,10 @@ async def _bot_api_only(request: httpx.Request) -> None:
 
 #: H100 — pause after an error while handling a page (not a transport failure).
 HANDLING_ERROR_PAUSE = 1.0
+#: H100 — how long a poll may stay open past the wait it asked Telegram for, the connection apart.
+POLL_GRACE_S = 45.0
+#: H100 — how long after a failed getMe the poll loop asks again.
+IDENTITY_AGAIN_S = 30.0
 #: H100 — how the poll loop waits out a rung of the reconnect ladder (a test seam).
 _backoff_sleep = asyncio.sleep
 _MESSAGE_KEYS = ("message", "edited_message", "channel_post", "edited_channel_post")
@@ -639,6 +660,8 @@ class TelegramChannel(ChannelAdapter):
     _cutoff: Optional[float] = None
     _held: tuple = ()
     descriptor = SHIPPED["telegram"]
+    #: When the bot was last asked who it is (:meth:`_identify`), on the line's clock.
+    _asked_identity_at: Optional[float] = None
 
     def __init__(self, token: str, handler: Optional[Callable] = None,
                  allowed_user_ids: Optional[list[int]] = None,
@@ -790,7 +813,15 @@ class TelegramChannel(ChannelAdapter):
         self._via = transport.route("telegram")
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds),
-            event_hooks={"request": [_bot_api_only]}, **transport.client_options("telegram"))
+            event_hooks={"request": [_bot_api_only, self.line.gate]}, **transport.client_options("telegram"))
+
+    @property
+    def line(self) -> Line:
+        """This channel's line to the Bot API (made on first use, like the ladder)."""
+        found = self.__dict__.get("_line")
+        if found is None:
+            found = self.__dict__["_line"] = Line()
+        return found
 
     def _poll_lifecycle_lock(self) -> asyncio.Lock:
         # Some lifecycle harnesses build a minimal adapter with __new__; its stop
@@ -867,6 +898,8 @@ class TelegramChannel(ChannelAdapter):
         self._bot_id = None
         self._bot_username = None
         self._verified_bot_generation = None
+        self._asked_identity_at = self.line.clock()
+        self.line.heal()                    # a cut never outlives the run of the channel it was made in
         self.health.starting()
         self._ladder().reset()
         self._poll_circuit.reset()
@@ -886,19 +919,59 @@ class TelegramChannel(ChannelAdapter):
         self._identity_task = None
         if not self._running or self._owner_once_generation != generation:
             return
-        if me and type(me.get("id")) is int and me["id"] > 0:
-            self._bot_id = me["id"]
-            self._bot_username = me.get("username")
-            self._verified_bot_generation = generation
-            logger.info(f"Telegram bot connected: {me.get('username', '?')}")
-        else:
+        if not self._adopt_identity(me, generation):
             logger.warning(
                 "Telegram getMe failed — the bot cannot recognise its own mentions, so "
                 "group messages will be dropped until it can"
             )
         await self.publish_command_menu()
-        self._poll_task = __import__("asyncio").create_task(self._poll_loop())
+        self._keep_polling(self._poll_loop())
         logger.info("Telegram channel started")
+
+    def _adopt_identity(self, me, generation) -> bool:
+        if not (me and type(me.get("id")) is int and me["id"] > 0):
+            return False
+        self._bot_id = me["id"]
+        self._bot_username = me.get("username")
+        self._verified_bot_generation = generation
+        logger.info(f"Telegram bot connected: {me.get('username', '?')}")
+        return True
+
+    async def _identify(self) -> None:
+        """H100: a hub that started without a network learns who its bot is once Telegram answers,
+        and publishes the command menu then; until it does, it asks every half minute."""
+        generation, now = self._owner_once_generation, self.line.clock()
+        if (self._bot_id is not None or generation is None or self._asked_identity_at is None
+                or now - self._asked_identity_at < IDENTITY_AGAIN_S):
+            return
+        self._asked_identity_at = now
+        if self._adopt_identity(await self._get_me(), generation):
+            await self.publish_command_menu()
+
+    def _keep_polling(self, polling) -> None:
+        """Run *polling* as the poll task. H100: a poll loop that ends while the channel runs is a
+        lost connection: it is shown, and begins again after the next wait of the ladder."""
+        task = asyncio.create_task(polling, name="telegram-poll")
+        self._poll_task = task
+        task.add_done_callback(self._poll_ended)
+
+    def _poll_ended(self, task: asyncio.Task) -> None:
+        failure = None if task.cancelled() else task.exception()
+        if not self._running or self._poll_task is not task:
+            return
+        if task.cancelled():        # somebody ended it on purpose (the hub's loop closes): say so, no more
+            self.health.stopped("poller_cancelled")
+            return
+        wait = self._ladder().failure()
+        self.health.retrying("poller_exited", wait)
+        logger.error("Telegram poll loop ended by itself (%s); it starts again in %.0f s",
+                     type(failure).__name__ if failure is not None else "no error", wait)
+        self._keep_polling(self._poll_again(wait))
+
+    async def _poll_again(self, wait: float) -> None:
+        self._enter_catch_up()
+        await _backoff_sleep(wait)
+        await self._poll_loop()
 
     def _menu_publication_lock(self) -> asyncio.Lock:
         # A few direct adapter fixtures use __new__; publication still serializes.
@@ -973,7 +1046,7 @@ class TelegramChannel(ChannelAdapter):
                     return False
                 response = await self._post(f"{self.api_base}/setMyCommands",
                                             json={"commands": list(everyone or [])})
-                ok = bool(getattr(response, "is_success", False))
+                ok = self._method_accepted(response)
                 # An owner may have moved while the default POST was in flight.
                 # Reproject the recipient immediately before the scoped POST.
                 if guard is not None and guard() is not True:
@@ -988,13 +1061,47 @@ class TelegramChannel(ChannelAdapter):
                             f"{self.api_base}/setMyCommands",
                             json={"commands": list(owner_menu),
                                   "scope": {"type": "chat", "chat_id": chat_id}})
-                        ok = bool(getattr(response, "is_success", False)) and ok
+                        ok = self._method_accepted(response) and ok
                 if not ok:
                     logger.warning("Telegram did not accept the command menu")
                 return ok
             except Exception as exc:
                 logger.warning("Telegram command menu not published: %s", type(exc).__name__)
                 return False
+
+    @staticmethod
+    def _method_accepted(response) -> bool:
+        """The Bot API said yes: an HTTP success whose body does not say ``ok: false``."""
+        if not getattr(response, "is_success", False):
+            return False
+        try:
+            body = response.json()
+        except Exception:
+            return True
+        return not isinstance(body, dict) or body.get("ok") is not False
+
+    async def stored_command_menu(self, chat_id: int | None = None) -> Optional[list[dict]]:
+        """The menu Telegram holds: the default one, or the one of a single chat. None without an answer."""
+        scope = {"type": "chat", "chat_id": chat_id} if chat_id is not None else {"type": "default"}
+        try:
+            response = await self._post(f"{self.api_base}/getMyCommands", json={"scope": scope})
+            body = response.json() if response.is_success else None
+        except Exception as exc:
+            logger.warning("Telegram command menu not read back: %s", type(exc).__name__)
+            return None
+        rows = body.get("result") if isinstance(body, dict) and body.get("ok") is True else None
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+
+    async def open_topic(self, chat_id: int, name: str) -> tuple[int | None, str]:
+        """Open a topic in a group: its number, or None and why Telegram opened none."""
+        try:
+            resp = await self._post(f"{self.api_base}/createForumTopic", json={"chat_id": chat_id, "name": name})
+            body = resp.json()
+        except Exception as exc:            # its text can name the request's address
+            return None, type(exc).__name__
+        result = body.get("result") if isinstance(body, dict) and body.get("ok") is True else None
+        topic = result.get("message_thread_id") if isinstance(result, dict) else None
+        return (topic, "") if type(topic) is int and topic > 0 else (None, f"HTTP {resp.status_code}")
 
     def _resume_offset(self) -> None:
         """H116 — read the saved offset (if any) and arm the bounded catch-up."""
@@ -1640,20 +1747,23 @@ class TelegramChannel(ChannelAdapter):
             kwargs["files"] = {field: (sanitize_text(part[0]) or "file", *part[1:])
                                if isinstance(part, tuple) and part and isinstance(part[0], str) else part
                                for field, part in files.items()}
-        calls = _WIRE.get()
-        if calls is None:
+        watch, mine = self.line.watch, _WIRE.get()
+        logs = [log for log in (mine, watch.calls if watch is not None else None) if log is not None]
+        if not logs:
             return await self.client.post(url, **kwargs)
         body = kwargs.get("json") or kwargs.get("data") or {}
         carried = next(iter((kwargs.get("files") or {}).values()), None)
         call = WireCall(url.rsplit("/", 1)[-1], str(body.get("chat_id", "")),
-                        hashlib.sha256(carried[1]).hexdigest() if carried else None)
-        calls.append(call)
+                        hashlib.sha256(carried[1]).hexdigest() if carried else None,
+                        topic=body.get("message_thread_id"))
+        for log in logs:
+            log.append(call)
         try:
             resp = await self.client.post(url, **kwargs)
         except Exception as exc:
             call.never_left = delivery_ledger.classify_send_failure(exc=exc).kind == "not_connected"
             raise
-        call.answered(resp)
+        call.answered(resp, keep=mine is not None and mine.answers)
         return resp
 
     async def _send_chunk(self, cid, piece: str) -> SendResult:
@@ -1784,7 +1894,8 @@ class TelegramChannel(ChannelAdapter):
 
         async def post() -> bool:
             try:
-                resp = await self._post(f"{self.api_base}/sendMessage", json={"chat_id": chat_id, **card})
+                resp = await self._post(f"{self.api_base}/sendMessage", json={
+                    "chat_id": chat_id, **self._topic_args(chat_id), **card})
                 resp.raise_for_status()
                 return self._scheduled_ack(resp)
             except Exception as e:
@@ -2034,7 +2145,9 @@ class TelegramChannel(ChannelAdapter):
     async def _poll_loop(self):
         # H677: while the poll loop runs, each chat's turns go to that chat's lane, so
         # one slow answer never holds another chat's messages.
-        self._lanes = ChatLanes(name="telegram")
+        # A loop that began again after it had ended goes on with the lanes it left behind.
+        if self._lanes is None:
+            self._lanes = ChatLanes(name="telegram")
         while self._running:
             cut_short: Optional[_Page] = None
             polled = False
@@ -2066,6 +2179,7 @@ class TelegramChannel(ChannelAdapter):
                 # H117: when this page came back, read once, before any update in it is
                 # handled; a claimed reply in it is stamped from this reading.
                 page = cut_short = self._page_received()
+                await self._identify()
                 if self._catching_up:
                     # H116: read the whole backlog first (each update is taken and its
                     # offset saved), then hand over what the bounds admit, newest kept.
@@ -2175,6 +2289,7 @@ class TelegramChannel(ChannelAdapter):
             if lease is not None:
                 self._poll_circuit.release(lease)
             self.health.failed_fatally(failure.kind, reprobe_in=FATAL_REPROBE_S)
+            self.line.lost(failure.kind, FATAL_REPROBE_S)
             # FP: logs the failure kind and the env-var name only; the token itself is never logged.
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.error("Telegram channel stopped: the Bot API refused the bot token (%s). "
@@ -2189,6 +2304,7 @@ class TelegramChannel(ChannelAdapter):
             delay = max(delay, self._poll_circuit.failure(
                 lease, retry_after=failure.retry_after or 0))
         self.health.retrying(failure.kind, delay)
+        self.line.lost(failure.kind, delay)
         logger.warning("Telegram poll failed (%s); retrying in %.0f s", failure.kind, delay)
         await _backoff_sleep(delay)
 
@@ -2360,6 +2476,7 @@ class TelegramChannel(ChannelAdapter):
         """One update: a button tap, an ignored message, a rejection's reason (H487), or a
         turn piece to batch (H117). *page* is when the update's getUpdates page came back
         (see ``_reason_arrival``); None for an update handled outside the poll loop."""
+        self.line.took(up)
         self._heal_dead_target(up)
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
@@ -3543,10 +3660,13 @@ class TelegramChannel(ChannelAdapter):
         # idle cycle at the client's 15s default and churns the connection. Let
         # failures propagate — _poll_loop logs and backs off 3s; swallowing them
         # here turned an outage into an unthrottled tight reconnect loop.
-        resp = await self.client.get(
-            f"{self.api_base}/getUpdates",
-            params={"offset": self._offset, "timeout": timeout},
-            timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds, read=30.0),
-        )
+        # H100: httpx bounds each read, not the whole answer; the line's deadline bounds that.
+        async with self.line.poll(timeout + POLL_GRACE_S + self._connect_timeout_seconds):
+            resp = await self.client.get(
+                f"{self.api_base}/getUpdates",
+                params={"offset": self._offset, "timeout": timeout},
+                timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds, read=30.0),
+            )
         resp.raise_for_status()
+        self.line.answered(resp)
         return resp.json().get("result", [])

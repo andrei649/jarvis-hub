@@ -119,6 +119,8 @@ def _channel_rows(orch):
 
 
 _HEALTH_KEYS = ("state", "error", "fatal", "failures", "retry_in_s", "since", "last_ok")
+#: The states in which a channel that should be connected is not (H100).
+_TROUBLE = frozenset({"retrying", "fatal"})
 _HEALTH_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
 
 
@@ -144,6 +146,8 @@ def _channel_health(channel) -> dict | None:
             out[key] = value
         else:
             out[key] = None
+    if _count(raw.get("windows")) is not None:
+        out["windows"] = raw["windows"]        # the browser channel only
     backfill = raw.get("backfill")
     if isinstance(backfill, dict):
         out["backfill"] = {k: v for k, v in backfill.items()
@@ -154,10 +158,15 @@ def _channel_health(channel) -> dict | None:
 
 def _gateway_state(rows: list[dict]) -> dict:
     """H133 — the gateway summary the chrome shows: ``running`` when any channel runs,
-    ``stopped`` when channels are registered but none runs, ``none`` when there are none."""
+    ``stopped`` when channels are registered but none runs, ``none`` when there are none.
+    H100: ``trouble`` names each channel that lost its connection, with why and when it tries
+    again; it is left out when there is none."""
     running = sorted(row["id"] for row in rows if row["running"])
     state = "running" if running else ("stopped" if rows else "none")
-    return {"state": state, "running": running, "running_count": len(running), "total": len(rows)}
+    summary = {"state": state, "running": running, "running_count": len(running), "total": len(rows)}
+    trouble = [{"id": row["id"], **{key: row["health"].get(key) for key in ("state", "error", "retry_in_s")}}
+               for row in rows if (row.get("health") or {}).get("state") in _TROUBLE]
+    return {**summary, "trouble": trouble} if trouble else summary
 
 
 def _session_counts(orch) -> dict:

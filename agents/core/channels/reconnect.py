@@ -103,6 +103,12 @@ class Backoff:
             return base
         return max(0.0, base * self._uniform(1.0 - self.jitter, 1.0 + self.jitter))
 
+    @property
+    def settled(self) -> bool:
+        """The next failure begins at the bottom: there was none, or none for ``healthy_after`` seconds."""
+        return self.rung == 0 or (self._healthy_since is not None
+                                  and self._clock() - self._healthy_since >= self.healthy_after)
+
     def reset(self) -> None:
         self.rung = 0
         self._healthy_since = None
@@ -334,9 +340,19 @@ class ChannelHealth:
         self.next_retry_at = None
         self._move(STATE_IDLE)
 
-    def stopped(self) -> None:
+    def waiting(self, reason: str | None = None) -> None:
+        """Nobody is connected, and it is for the other side to connect: *reason* says what ended."""
+        self._move(STATE_IDLE)
+        self.error = None if reason is None else str(reason)[:40]
+        self.failures = 0
+        self.next_retry_at = None
+
+    def stopped(self, reason: str | None = None) -> None:
+        """Not connected, and not trying: *reason* says why when nobody stopped the channel."""
         if self.state != STATE_FATAL:
             self._move(STATE_STOPPED)
+            if reason is not None:
+                self.error = str(reason)[:40]
         self.next_retry_at = None
 
     def snapshot(self) -> dict:

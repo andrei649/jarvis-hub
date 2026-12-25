@@ -2575,6 +2575,10 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
         str(c.get("id") or c.get("channel") or c) if isinstance(c, dict) else str(c) for c in channels
     )
     ctx.say(f"  channels:    {names or '—'}")
+    gateway = status.get("gateway") if isinstance(status.get("gateway"), dict) else {}
+    for lost in gateway.get("trouble") or []:             # H100: a silent channel is not a quiet one
+        again = f", tries again in {lost['retry_in_s']} s" if lost.get("retry_in_s") else ""
+        ctx.say(f"  connection:  {lost.get('id')} lost it ({lost.get('error') or lost.get('state')}){again}")
     ctx.say(f"  service:     {_service_line(status.get('service'))}")
     second = _second_service_line(status.get("service"))
     if second:
