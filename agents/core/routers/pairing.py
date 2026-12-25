@@ -77,27 +77,35 @@ async def pairing_list(status: Optional[str] = None, channel: Optional[str] = Qu
 
     ``heard`` says whether a message of theirs is answered now. That is not always the status: the
     channel's list of the owner's own ids is asked first."""
-    from agents.core.channels.pairing import allowlisted_sender_ids
-
     reg = _get_sender_pairing()
     senders = [{**row, **_heard(reg, row.get("channel"), row.get("sender_id"))}
                for row in reg.list_senders(status) if channel is None or row.get("channel") == channel]
     body = {"senders": senders, "summary": reg.summary()}
     if channel is not None:
-        body["owner_ids"] = len(allowlisted_sender_ids(channel))
+        body["owner_ids"] = len(_owner_ids(channel))
     return nocache_json(body)
 
 
+def _owner_ids(channel: str) -> set[str]:
+    """The owner id list the channel asks. A running one keeps the list it was started with
+    until it is connected again; else the one in effect, which the next start takes."""
+    from agents.core.channels.pairing import allowlisted_sender_ids
+
+    orch = get_orch()
+    running = getattr((getattr(orch, "channels", None) or {}).get(channel), "allowed_users", None)
+    return {str(i) for i in (running if isinstance(running, list) else allowlisted_sender_ids(channel))}
+
+
 def _heard(reg, channel, sender_id) -> dict:
-    """Whether the channel answers the sender now, and whether the owner's id list names them.
+    """Whether the channel answers the sender now, and whether it is the owner's id list that lets them in.
 
     A list that is set shuts out everyone it does not name, approved or not, before the pairing
     gate is asked (``TelegramChannel._handle_update``)."""
-    from agents.core.channels.pairing import allowlisted_sender_ids
+    from agents.core.channels.pairing import sender_allowlisted
 
-    listed = allowlisted_sender_ids(str(channel))
-    named = str(sender_id) in listed
-    return {"allowlisted": named, "heard": (named or not listed) and reg.is_allowed(str(channel), str(sender_id))}
+    listed = _owner_ids(str(channel))
+    heard = (not listed or str(sender_id) in listed) and reg.is_allowed(str(channel), str(sender_id))
+    return {"allowlisted": heard and sender_allowlisted(str(channel), str(sender_id)), "heard": heard}
 
 
 @router.post("/api/channels/pairing/decide", dependencies=[Depends(admin_guard)])

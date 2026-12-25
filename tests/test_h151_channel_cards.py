@@ -147,7 +147,7 @@ def test_only_the_admin_turns_a_channel_off_only_from_this_origin_and_not_past_a
     assert cards.client.post(path, json={}).status_code in (401, 403)
     assert cards.client.post(path, json={}, headers={**ADMIN, "Sec-Fetch-Site": "cross-site"}).status_code == 403
     cards.ask("POST", f"{CARDS}/discord/deactivate", status=404)
-    (tmp_path / "config.yaml").write_text("channels:\n  telegram_enabled: true\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("channels:\n  telegram_enabled: true\n  web_detached_seconds: 5\n", encoding="utf-8")
     monkeypatch.setenv("NERVA_MANAGED_DIR", str(tmp_path))
     monkeypatch.setattr(managed_scope, "_TRUST_ANY_OWNER_FOR_TESTS", True)
     monkeypatch.setattr("agents.core.settings_db._LAST_VALID_PIN", {})
@@ -155,6 +155,8 @@ def test_only_the_admin_turns_a_channel_off_only_from_this_origin_and_not_past_a
     try:
         assert cards.ask("POST", path, status=409)["error"] == "managed"
         assert bot(cards)._running
+        field = cards.row("web")["fields"][0]
+        assert (field["value"], field["source"], field["editable"]) == ("5", "managed", False)
     finally:
         monkeypatch.undo()
         managed_scope.invalidate()
@@ -207,6 +209,7 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
     from agents.core.channels import local_check
     from agents.core.channels import voice as voice_channel
     from agents.core.routers import voice as voice_routes
+    from agents.core.voice.wake_word import WakeWordDetector
     from agents.core.web_helpers import nocache_json
 
     engines = {"stt": None, "tts": False, "providers": {}}
@@ -221,8 +224,8 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
     found = cards.ask("POST", f"{CARDS}/voice/test")["test"]
     assert found["ok"] and "faster-whisper" in found["detail"] and "stays closed" in found["detail"]
 
-    class Detector:
-        WAKE_WORDS, running = ["jarvis", "hub"], False
+    class Detector(WakeWordDetector):
+        running = False
 
     class Pipeline:
         """A pipeline that listens until it is stopped, as the real one does."""
@@ -253,6 +256,13 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
     channel = cards.web.orch.channels["voice"]
     assert channel.pipeline.detector.WAKE_WORDS == ["computer", "nerva"]
     assert "listens for: computer, nerva" in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
+    # Only a word of an installed model is ever heard, whatever the settings say.
+    channel.pipeline.detector._owl = type("Models", (), {"models": {"hey_nerva_v0.1": None, "alexa": None}})()
+    found = cards.ask("POST", f"{CARDS}/voice/test")["test"]
+    assert found["ok"] and "listens for: nerva." in found["detail"] and "No model here knows: computer." in found["detail"]
+    channel.pipeline.detector._owl.models.pop("hey_nerva_v0.1")
+    found = cards.ask("POST", f"{CARDS}/voice/test")["test"]
+    assert found["ok"] is False and "knows none of the wake words" in found["detail"] and "alexa" in found["detail"]
     pipeline = channel.pipeline
     assert cards.ask("POST", f"{CARDS}/voice/deactivate")["ok"] and pipeline.detector.running is False
 
@@ -314,32 +324,39 @@ def decide(cards, person, action):
                      {"channel": "telegram", "sender_id": str(person), "action": action})
 
 
-def answered(cards, person, chat, text="/whoami"):
-    """Whether the bot answers a command of *person*; a held one gets no answer, or the hold notice."""
+def answered(cards, person, chat, expected, text="/whoami"):
+    """Whether the bot answers a command of *person*; a held one gets no answer, or the hold notice.
+    An answer that is *expected* is waited for: each chat has its own lane, and this one may be the slower."""
     before = len(chat.lines())
+
+    def answer():
+        return any("awaiting approval" not in line for line in chat.lines()[before:])
+
     cards.api.say(person, text)
     marker = cards.api.chat(OTHER_VISITOR)
     seen = len(marker.lines())
     cards.api.say(OTHER_VISITOR, "/whoami")        # read after it, by someone who is always answered
     until(lambda: len(marker.lines()) > seen)
+    if expected:
+        return until(answer)
     time.sleep(0.2)
-    return any("awaiting approval" not in line for line in chat.lines()[before:])
+    return answer()
 
 
 def test_a_sender_approved_on_the_card_is_answered_and_a_revoked_one_is_held_again(cards):
     connect(cards)
     decide(cards, OTHER_VISITOR, "approve")
     chat = cards.api.chat(VISITOR)
-    assert answered(cards, VISITOR, chat) is False
+    assert answered(cards, VISITOR, chat, False) is False
     held = next(s for s in people(cards, channel="telegram")["senders"] if s["sender_id"] == str(VISITOR))
     assert (held["status"], held["heard"]) == ("pending", False)
     assert decide(cards, VISITOR, "approve")["heard"] is True
-    assert answered(cards, VISITOR, chat) is True
+    assert answered(cards, VISITOR, chat, True) is True
     gone = decide(cards, VISITOR, "unpair")
     assert (gone["unpaired"], gone["heard"], gone["audited"]) == (True, False, True)
-    assert answered(cards, VISITOR, chat) is False
+    assert answered(cards, VISITOR, chat, False) is False
     decide(cards, VISITOR, "block")
-    assert answered(cards, VISITOR, chat) is False
+    assert answered(cards, VISITOR, chat, False) is False
     entries = json.dumps(audit(cards))
     for action in ("approve", "unpair", "block"):
         assert f"pairing {action}: one sender of telegram" in entries
@@ -393,3 +410,25 @@ def test_the_card_does_not_say_revoked_or_approved_when_the_owner_id_list_decide
     assert len(other.lines()) == before[1]
     listed = people(cards, channel="telegram")
     assert listed["owner_ids"] == 1 and listed["senders"][0]["heard"] is False
+
+    # The bot keeps the list it was started with: until connect now, a list emptied on the card changes nothing.
+    cards.ask("PUT", f"{CARDS}/telegram/config", {"values": {"TELEGRAM_ALLOWED_USER_IDS": None}})
+    assert decide(cards, OTHER_VISITOR, "approve")["heard"] is False
+    assert people(cards, channel="telegram")["owner_ids"] == 1
+    cards.ask("POST", f"{CARDS}/telegram/activate")
+    assert decide(cards, OTHER_VISITOR, "approve")["heard"] is True and people(cards, channel="telegram")["owner_ids"] == 0
+
+
+def test_a_command_sent_while_the_bot_was_off_is_answered_only_to_someone_the_owner_id_list_names(cards):
+    cards.ask("PUT", f"{CARDS}/telegram/config", {"values": {"TELEGRAM_ALLOWED_USER_IDS": str(VISITOR)}})
+    connect(cards)
+    assert decide(cards, OTHER_VISITOR, "approve")["heard"] is False
+    cards.ask("POST", f"{CARDS}/telegram/deactivate")
+    chat, other = cards.api.chat(VISITOR), cards.api.chat(OTHER_VISITOR)
+    before = len(chat.lines()), len(other.lines())
+    cards.api.say(OTHER_VISITOR, "/whoami")
+    cards.api.say(VISITOR, "/whoami")
+    time.sleep(1.1)         # Telegram dates a message in whole seconds; these are older than the start
+    cards.ask("POST", f"{CARDS}/telegram/activate")
+    until(lambda: len(chat.lines()) > before[0])
+    assert "while Nerva was offline" in chat.lines()[-1] and len(other.lines()) == before[1]

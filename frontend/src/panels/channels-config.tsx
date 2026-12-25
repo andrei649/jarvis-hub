@@ -114,21 +114,26 @@ function State({ row }: { row: ChannelRow }) {
   return <Tag c={colour}>{HEALTH[state] || state}{row.health?.error ? ` · ${row.health.error}` : ''}</Tag>;
 }
 
-/** On and off, now and for the next start. It shows the owner's choice; State shows how it went. */
+/** Chosen off, in Settings or by a stop that was not confirmed, and still there. */
+const lingers = (row: ChannelRow) => row.running && row.switch === false;
+
+/** On and off, now and for the next start. It shows the owner's choice, and on while a channel that
+    is chosen off still runs, so that pressing it stops it; State shows how it went. */
 function Switch({ row, onDone }: { row: ChannelRow; onDone: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const on = !!row.enabled || lingers(row);
   const flip = () => {
     setBusy(true);
-    const ask = row.enabled ? apiPost(`/api/admin/channels/${row.id}/deactivate`, {}, { admin: true, timeoutMs: 120_000 })
+    const ask = on ? apiPost(`/api/admin/channels/${row.id}/deactivate`, {}, { admin: true, timeoutMs: 120_000 })
       : apiPost(`/api/admin/channels/${row.id}/activate`, {}, { admin: true, timeoutMs: 120_000 });
     ask.then((reply: any) => onDone(typeof reply?.detail === 'string' ? reply.detail : 'The hub gave no result.'))
-      .catch((e: any) => onDone(`${row.label} not turned ${row.enabled ? 'off' : 'on'} · ${why(e)}`))
+      .catch((e: any) => onDone(`${row.label} not turned ${on ? 'off' : 'on'} · ${why(e)}`))
       .finally(() => setBusy(false));
   };
   return (
     <label style={{ display: 'flex', gap: 5, alignItems: 'center', fontSize: 'var(--n-fs-meta)' }}>
-      <input type="checkbox" role="switch" aria-label={`${row.label} is on`} checked={!!row.enabled} disabled={busy} onChange={flip} />
-      {busy ? 'one moment…' : row.enabled ? 'on' : 'off'}
+      <input type="checkbox" role="switch" aria-label={`${row.label} is on`} checked={on} disabled={busy} onChange={flip} />
+      {busy ? 'one moment…' : on ? 'on' : 'off'}
     </label>
   );
 }
@@ -184,7 +189,7 @@ export function ChannelsConfigPanel() {
   const [note, setNote] = useState<string | null>(null);
   const [bot, setBot] = useState('');     // the @name the last test found, for a pairing link
   const rows: ChannelRow[] = Array.isArray((d as any)?.channels) ? (d as any).channels : [];
-  const waiting = rows.filter((r) => r.restart_required).map((r) => r.label);
+  const waiting = rows.filter((r) => r.restart_required && !lingers(r)).map((r) => r.label);
   const changed = (msg: string) => { setNote(msg); reload(); };
   return (
     <Card title="CHANNELS" live={d ? 'live' : undefined} onReload={reload}
@@ -198,6 +203,11 @@ export function ChannelsConfigPanel() {
           Restart Nerva to apply the changes to {waiting.join(', ')} (Console → Admin → Restart / Update), or open it below and press connect now.
         </div>
       )}
+      {rows.filter(lingers).map((r) => (
+        <div key={r.id} role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>
+          {r.label} is turned off but still runs. Press its switch to stop it now; the next start leaves it out.
+        </div>
+      ))}
       {note && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>{note}</div>}
       <ul aria-label="channels" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {rows.map((r) => (

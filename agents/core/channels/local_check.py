@@ -39,6 +39,16 @@ async def check_web(adapter: Any) -> dict[str, Any]:
     return _found("ok", f"A test message went through the channel and back. {listening}")
 
 
+def _listens(words: list[str], models: list[str]) -> tuple[bool, str]:
+    """A wake word is heard only when an installed model carries its name (``WakeWordDetector._matched``)."""
+    deaf = [word for word in words if models and not any(word in name for name in models)]
+    if len(deaf) == len(words):
+        return False, (f"This computer listens, but it knows none of the wake words ({', '.join(words)}). It knows: "
+                       f"{', '.join(models)}. Save a word of one of these as a wake word and press connect now.")
+    unknown = f" No model here knows: {', '.join(deaf)}." if deaf else ""
+    return True, f"This computer listens for: {', '.join(word for word in words if word not in deaf)}.{unknown}"
+
+
 def _microphone(adapter: Any) -> tuple[bool, str]:
     """Whether the hub's own microphone is as the owner wants it, and a sentence on it."""
     if "host" not in mic.allowed_kinds():
@@ -48,9 +58,9 @@ def _microphone(adapter: Any) -> tuple[bool, str]:
     if missing:
         return False, ("This computer may listen for the wake word, but it cannot: install "
                        f"{' and '.join(missing)} (pip install {' '.join(missing)}), then restart Nerva.")
-    pipeline = getattr(adapter, "pipeline", None)
-    if getattr(getattr(pipeline, "detector", None), "running", False):
-        return True, f"This computer listens for: {', '.join(adapter.wake_words)}."
+    detector = getattr(getattr(adapter, "pipeline", None), "detector", None)
+    if getattr(detector, "running", False):
+        return _listens(adapter.wake_words, detector.models())
     holder = mic.ARBITER.holder(mic.HOST_DEVICE)
     if holder and holder["surface"] != adapter.SURFACE:
         return False, f"The microphone of this computer is held by {holder['surface']}. Stop it there first."

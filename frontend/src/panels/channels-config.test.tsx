@@ -174,6 +174,22 @@ describe('Channels panel', () => {
     expect(posts().map(([path]) => path)).toEqual(['/api/admin/channels/telegram/deactivate', '/api/admin/channels/telegram/activate']);
   });
 
+  it('turns off, and not on again, a channel that is chosen off and still runs (H151)', async () => {
+    // Turned off in Settings, or a stop that was not confirmed: "press the switch again" has to stop it.
+    const row = { ...LISTING.channels[0], running: true, switch: false, enabled: false, restart_required: true, changed: ['channels.telegram_enabled'] };
+    const calls = hub((url, method) => {
+      if (method === 'POST') { row.running = false; row.restart_required = false; return { status: 200, body: { ok: true, detail: 'It is off.' } }; }
+      return { status: 200, body: { ...LISTING, channels: [row] } };
+    });
+    render(<ChannelsConfigPanel />);
+    expect(await screen.findByText(/Telegram is turned off but still runs/)).toBeTruthy();
+    expect(screen.queryByText(/press connect now\.$/)).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'Telegram is on' }));
+    expect(await screen.findByText('It is off.')).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.url.replace(/^.*\/channels\//, ''))).toEqual(['telegram/deactivate']);
+    await waitFor(() => expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false));
+  });
+
   it('shows the steps, and sends nothing that is not a bot token (H118)', async () => {
     const { calls } = cardHub();
     const { container } = render(<ChannelsConfigPanel />);

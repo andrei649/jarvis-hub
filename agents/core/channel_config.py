@@ -164,14 +164,23 @@ class Setting:
 
         return env_str(self.env).strip() if self.env else ""
 
+    def pinned(self) -> bool:
+        try:
+            from agents.core.managed_scope import setting_pin
+
+            return setting_pin(self.category, self.key) is not None
+        except Exception:  # noqa: BLE001 — a view never fails on the managed layer
+            return False
+
     def view(self) -> dict:
         value = self.supplied() or self.value()
+        fixed = "env" if self.supplied() else "managed" if self.pinned() else None
         text = (", ".join(str(item) for item in value) if isinstance(value, list)
                 else ("1" if value else "0") if self.kind == "bool" else str(value))
         return {"name": self.name, "label": self.label, "kind": self.kind, "secret": False,  # nosec B105 - a flag
                 "applies": "now" if self.now else "restart", "set": bool(text),
-                "source": "env" if self.supplied() else None if value == self.shipped() else "hub", "value": text,
-                "editable": not self.supplied(), "choices": list(self.choices)}
+                "source": fixed or (None if value == self.shipped() else "hub"), "value": text,
+                "editable": fixed is None, "choices": list(self.choices)}
 
 
 @dataclass(frozen=True)
@@ -205,8 +214,8 @@ CHANNELS: tuple[Channel, ...] = (
         "Paste the token under Bot token and save it. Press test: Nerva asks Telegram who the bot is.",
         "Press connect now. The bot starts without a restart of Nerva.",
         "Press pair a phone and open the link in Telegram, or write to the bot and approve yourself below.",
-        "Your number is now in the list below. Save it as your own chat id, and press delivery check to receive "
-        "test messages.",
+        "Your number is now in the list below. Save it as your own chat id and press connect now again: approvals "
+        "then go there. Press delivery check to receive test messages.",
     )),
     Channel("web", "Browser", note="Messages that Nerva sends on its own to open browser windows. "
             "The chat in this page works without it.", settings=(

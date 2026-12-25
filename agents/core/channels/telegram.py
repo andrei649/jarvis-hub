@@ -2194,9 +2194,10 @@ class TelegramChannel(ChannelAdapter):
 
     def _answers_sender(self, uid) -> bool:
         """Whether Nerva already answers this sender (paired or allowlisted): only they are
-        told a backfilled command was not run; anyone else hears nothing."""
-        if self.allowed_users and uid in self.allowed_users:
-            return True
+        told a backfilled command was not run; anyone else hears nothing. An owner id list
+        that is set shuts out everyone it does not name, paired or not."""
+        if self.allowed_users:
+            return uid in self.allowed_users
         pairing = getattr(self, "_pairing", None)
         try:
             return bool(pairing is not None and pairing.is_allowed("telegram", str(uid)))
@@ -2284,8 +2285,8 @@ class TelegramChannel(ChannelAdapter):
     def _explicitly_known(self, uid) -> bool:
         """A sender the owner allowlisted or paired, not merely one the gate lets through
         because pairing is switched off: only they are told a late command was refused."""
-        if self.allowed_users and uid in self.allowed_users:
-            return True
+        if self.allowed_users:
+            return uid in self.allowed_users
         pairing = getattr(self, "_pairing", None)
         try:
             from .pairing import ALLOWED, sender_allowlisted
