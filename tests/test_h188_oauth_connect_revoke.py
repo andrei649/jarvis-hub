@@ -7,6 +7,7 @@ with its own cookies; the terminal is ``nerva`` itself. Only Google is a fake
 verifier fits the challenge."""
 import contextlib
 import io
+import logging
 import os
 import re
 import threading
@@ -117,7 +118,10 @@ async def test_connect_in_a_browser_then_revoke_ends_the_session(owner):
     assert owner.row()["connected"] and await calendar.list_events() == []
 
 
-def test_the_code_and_the_ticket_do_not_reach_the_log_of_the_hub(owner, caplog):
+def test_the_code_and_the_ticket_do_not_reach_the_log_of_the_hub(owner, caplog, monkeypatch):
+    # A server another test started in this process may have taken this log off the root, or down to errors.
+    monkeypatch.setattr(logging.getLogger("uvicorn.access"), "propagate", True)
+    caplog.set_level("INFO", logger="uvicorn.access")
     with caplog.at_level("INFO"):
         started = owner.begin()
         back = owner.google.approve(owner.browser.to_the_provider(started["url"]))

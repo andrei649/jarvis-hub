@@ -260,6 +260,10 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
 # exact enclosing qualnames that may do it). A new bare client anywhere else in a
 # classified module fails until it is classified here too.
 NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
+    "agents/cli/accounts_cmd.py": (
+        "the loopback listener of `nerva accounts connect`: a stdlib HTTP server on 127.0.0.1 that "
+        "receives the browser's sign-in redirect and serves one tiny page; it dials nothing and carries no prompt",
+        frozenset({"_serve"})),
     "agents/cli/mcp_catalog.py": (
         "the one-shot loopback listener of `nerva mcp login`: a stdlib HTTP server on 127.0.0.1 that "
         "receives the sign-in redirect and serves one tiny page; it dials nothing and carries no prompt",
