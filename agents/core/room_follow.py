@@ -10,6 +10,8 @@ receives what was said since. The way back is the same step on the other hub.
   an older epoch is refused wherever it arrives, also when it arrives twice.
 * **Nothing said is lost.** A hub that was gone may have entries nobody copied. They are moved into a room
   of their own there (``RoomStore.set_aside``) before the new holder's log is taken.
+* **A room keeps its newest entries**, about 800 messages. A copy that was away for longer goes on where the
+  holder's log now begins; the holder does not have the ones between either.
 * **Two holders at the same epoch** (both hubs were promoted from the same copy) are not settled by
   themselves: :meth:`RoomFollow.sync` reports it, and one more promotion decides.
 * The approval floor of the room travels with every page and only ever gets stricter (H484).
@@ -42,20 +44,20 @@ MAX_PAGES = 25
 _PARTED = frozenset({"log_divergence", "sequence_gap"})
 
 
-async def take_page(orch: Any, store: Any, room_id: str, page: dict) -> dict:
+async def take_page(orch: Any, store: Any, room_id: str, page: dict, *, catch_up: bool = False) -> dict:
     """Take a page into this hub's copy. The room's approval floor travels with it (H484): it may raise this
     hub's, never lower it, and a page whose floor cannot be kept here is not taken. A page this hub refuses
     leaves the floor alone, so the page is checked first: only one overtaken between the two steps can still raise it."""
     meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
     if meta.get("approval_mode") is not None:
-        await asyncio.to_thread(store.check_page, room_id, page)
+        await asyncio.to_thread(store.check_page, room_id, page, catch_up=catch_up)
         floor = approval_mode.read_mode(meta["approval_mode"], where="a replicated room's approval_mode")
         try:
             await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, floor,
                                     actor="admin", surface="replicate", only_stricter=True)
         except (approval_mode.ModeNotSaved, ValueError) as exc:
             raise RoomAuthorityError("approval_mode_not_kept", 503, str(exc)) from None
-    return store.replicate(room_id, page)
+    return store.replicate(room_id, page, catch_up=catch_up)
 
 
 def page_of(orch: Any, store: Any, room_id: str, after_seq: int, *, limit: int = PAGE_ENTRIES,
@@ -162,7 +164,7 @@ class RoomFollow:
         if (store.replica_state(room_id) or {}).get("authority_role") == "owner":
             raise RoomPeerError("room_is_owner", 409)
         try:
-            taken = await take_page(self._orch(), store, room_id, page)
+            taken = await take_page(self._orch(), store, room_id, page, catch_up=True)
         except RoomAuthorityError as exc:
             raise _refused(exc) from None
         store.rejoin(room_id)
@@ -256,7 +258,7 @@ class RoomFollow:
                     self._renamed(store.get(room_id), page)):
                 return
             try:
-                taken = await take_page(self._orch(), store, room_id, page)
+                taken = await take_page(self._orch(), store, room_id, page, catch_up=True)
             except RoomAuthorityError as exc:
                 if exc.reason not in _PARTED or mine is None or mine["authority_role"] != "fenced":
                     raise

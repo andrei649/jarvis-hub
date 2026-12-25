@@ -38,6 +38,8 @@ One hub *holds* a room: only there can anybody write in it. The other keeps a co
 - **When the first hub comes back** it is told at the next round. It stops writing in the room and gets what was said
   meanwhile. Anything only it had is moved into a room of its own, named "… (only here)", so nothing said is lost.
 - **Give it back.** The same step on the first hub, after it has caught up.
+- **A long absence.** A room keeps its newest messages, about 800. A copy that missed more goes on from the oldest one the
+  holder still has.
 
 Every takeover has a number, one higher than the last, shown as *epoch*. A hub that asks with an older number is refused,
 so two hubs never both go on without noticing. If you did take the room over on both while they could not reach each

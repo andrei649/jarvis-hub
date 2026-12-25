@@ -266,6 +266,73 @@ async def test_a_long_room_is_copied_in_pages_and_an_entry_no_message_can_hold_i
     assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == "entry_too_large"
 
 
+async def test_a_room_older_than_its_log_is_copied_from_where_the_log_begins_and_goes_back(hubs):
+    """The log of a room keeps its newest entries. A hub that is invited later starts at the first one that is left."""
+    room, link = await join(hubs)
+    say_much(hubs.home, room)
+    left = hubs.home.store.export_log_page(room, limit=1)["entries"][0]["seq"]
+    assert left > 1
+    assert (await hubs.laptop.follow.follow(link, True))["copy"] | {"at": 0} == {
+        "role": "replica", "epoch": 1, "host": "home", "last_seq": 805, "problem": "", "at": 0}
+    assert said(hubs.laptop, room) == said(hubs.home, room) and said(hubs.laptop, room)[-1] == "804"
+    again = RoomStore(hubs.laptop.store.path, host_id="laptop", signing_secret="")   # after a restart too
+    assert again.export_log_page(room, limit=1)["entries"][0]["seq"] == left
+
+    hubs.laptop.store.promote(room, confirm=True)
+    hubs.laptop.store.add_message(room, "user", "from here")
+    hubs.home.store.add_message(room, "user", "only at home")
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == "" and role(hubs.home, room) == ("replica", 2)
+    assert said(hubs.home, room)[-1] == "from here" and len(hubs.home.store.list()) == 2
+
+    # A page from the middle is still a gap, and one that says where the log begins has to be right about it.
+    page = hubs.home.store.export_log_page(room)
+    for wrong, reason in (({**page, "entries": page["entries"][1:]}, "sequence_gap"), ({**page, "base_seq": 0}, "sequence_gap"),
+                          ({**page, "base_digest": "0" * 64}, "log_divergence"), ({**page, "base_seq": "5"}, "invalid_page"),
+                          ({**page, "base_seq": -1}, "invalid_page"), ({**page, "base_digest": None}, "invalid_page")):
+        with pytest.raises(RoomAuthorityError) as refused:
+            RoomStore(None, host_id="tablet", signing_secret="").replicate(room, wrong)
+        assert refused.value.reason == reason, reason
+
+
+def say_much(hub, room) -> None:
+    """More than the log of a room keeps, without writing the file 805 times."""
+    hub.store._save = lambda: None
+    for n in range(805):
+        hub.store.add_message(room, "user", str(n))
+    del hub.store._save
+
+
+async def test_a_copy_that_missed_more_than_the_log_keeps_goes_on_where_the_log_begins(hubs):
+    room, link = await join(hubs)
+    hubs.home.store.add_message(room, "user", "first")
+    await hubs.laptop.follow.follow(link, True)
+    say_much(hubs.home, room)
+    # A page somebody carries by hand is not taken over a gap.
+    with pytest.raises(RoomAuthorityError) as gap:
+        hubs.laptop.store.replicate(room, hubs.home.store.export_log_page(room))
+    assert gap.value.reason == "sequence_gap" and said(hubs.laptop, room) == ["first"]
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == ""
+    ends = [hub.store.export_log_page(room, limit=0) for hub in (hubs.home, hubs.laptop)]
+    assert [entry["digest"] for entry in ends[0]["entries"]] == [entry["digest"] for entry in ends[1]["entries"]]
+    assert said(hubs.laptop, room) == said(hubs.home, room)
+
+
+async def test_a_hub_that_was_away_for_more_than_the_log_keeps_becomes_a_copy_and_keeps_its_own_words(hubs):
+    room, link = await join(hubs)
+    hubs.home.store.add_message(room, "user", "first")
+    await hubs.laptop.follow.follow(link, True)
+    hubs.laptop.store.promote(room, confirm=True)
+    hubs.home.store.add_message(room, "user", "only at home")
+    say_much(hubs.laptop, room)
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == ""
+    assert role(hubs.home, room) == ("replica", 2) and said(hubs.home, room) == said(hubs.laptop, room)
+    (aside,) = [r["id"] for r in hubs.home.store.list() if r["id"] != room]
+    assert said(hubs.home, aside) == ["only at home"]
+    # And back: the claim at home goes on from the same end.
+    hubs.home.store.promote(room, confirm=True, expected_epoch=2)
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == "" and role(hubs.laptop, room) == ("replica", 3)
+
+
 async def test_a_new_name_and_a_stricter_floor_reach_the_copy(hubs):
     room, link = await join(hubs)
     hubs.home.store.add_message(room, "user", "one")

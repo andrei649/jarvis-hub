@@ -105,9 +105,12 @@ def _plain_json(value: Any) -> bool:
     return True
 
 
-def _read_page(room_id: str, page: Any) -> tuple[int, str, dict[str, Any], list[dict[str, Any]]]:
-    """``(epoch, holder, room_meta, entries)`` of a replication page. Which claim a page stands under is what
-    decides whether it may be taken, so a page that does not say it, or not as a number, is no page."""
+def _read_page(
+    room_id: str, page: Any
+) -> tuple[int, str, dict[str, Any], tuple[int, str], list[dict[str, Any]]]:
+    """``(epoch, holder, room_meta, (base_seq, base_digest), entries)`` of a replication page. Which claim a
+    page stands under is what decides whether it may be taken, so a page that does not say it, or not as a
+    number, is no page."""
 
     def wrong(detail: str) -> RoomAuthorityError:
         return RoomAuthorityError("invalid_page", status=400, detail=detail)
@@ -126,6 +129,9 @@ def _read_page(room_id: str, page: Any) -> tuple[int, str, dict[str, Any], list[
         raise wrong("the page must state its authority_epoch, a whole number from 1 on")
     if not isinstance(host, str) or not host.strip():
         raise wrong("the page must name its authority_host, the hub that held the room")
+    base = page.get("base_seq", 0)
+    if type(base) is not int or base < 0 or not isinstance(page.get("base_digest", _GENESIS_DIGEST), str):
+        raise wrong("base_seq and base_digest must say after which entry the log begins")
     entries = page.get("entries")
     if entries is None:
         entries = []
@@ -142,7 +148,7 @@ def _read_page(room_id: str, page: Any) -> tuple[int, str, dict[str, Any], list[
             raise wrong("created_at and ts must be points in time")
     if not _plain_json(page):
         raise wrong("the page holds a number or text that cannot be stored")
-    return epoch, host.strip(), meta, entries
+    return epoch, host.strip(), meta, (base, page.get("base_digest", _GENESIS_DIGEST)), entries
 
 
 def _tool_row(entry: dict[str, Any]) -> dict[str, Any]:
@@ -501,6 +507,8 @@ class RoomStore(JsonStore):
                 "authority_epoch": int(room["authority_epoch"]),
                 "authority_host": str(room["authority_host"]),
                 "authority_role": str(room["authority_role"]),
+                "base_seq": int(room["base_seq"]),            # the last entry the log no longer holds
+                "base_digest": str(room["base_digest"]),
                 "after_seq": bounded_after,
                 "entries": entries,
                 "last_seq": last_seq,
@@ -530,19 +538,22 @@ class RoomStore(JsonStore):
                 "lineage": [dict(item) for item in room.get("lineage", [])],
             }
 
-    def check_page(self, room_id: str, page: dict[str, Any]) -> None:
+    def check_page(self, room_id: str, page: dict[str, Any], *, catch_up: bool = False) -> None:
         """Raise what :meth:`replicate` would raise for *page* as things stand, and change nothing."""
         asked = _read_page(room_id, page)
         with self._lock:
-            self._plan_page(room_id, *asked)
+            self._plan_page(room_id, *asked, catch_up=catch_up)
 
     def _plan_page(
-        self, room_id: str, page_epoch: int, page_host: str, meta: dict[str, Any], raw_entries: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any], bool, list[dict[str, Any]], int]:
-        """``(room, whether it is new here, entries to add, entries already here)``, or a refusal.
+        self, room_id: str, page_epoch: int, page_host: str, meta: dict[str, Any], base: tuple[int, str],
+        raw_entries: list[dict[str, Any]], *, catch_up: bool,
+    ) -> tuple[dict[str, Any], bool, bool, list[dict[str, Any]], int]:
+        """``(room, whether it is new here, whether its log begins anew, entries to add, entries already here)``, or a refusal.
 
         A page is the word of whoever held the room at its epoch. It never moves the room off this hub
-        unless its epoch is newer, and at the copy's own epoch only the holder the copy knows is heard."""
+        unless its epoch is newer, and at the copy's own epoch only the holder the copy knows is heard. A new
+        copy begins where the holder's log does (*base*). One that is there goes on from there only with
+        *catch_up*, and only when the holder no longer has what it misses."""
         room = self._rooms.get(room_id)
         created_replica = False
         if room is None:
@@ -558,8 +569,8 @@ class RoomStore(JsonStore):
                 "authority_role": "replica",
                 "authority_host": page_host,
                 "fenced_by": None,
-                "base_seq": 0,
-                "base_digest": _GENESIS_DIGEST,
+                "base_seq": base[0],
+                "base_digest": base[1],
                 "event_log": [],
                 "lineage": [
                     {
@@ -608,6 +619,9 @@ class RoomStore(JsonStore):
         highest_seen_epoch = int(room["event_log"][-1]["epoch"]) if room["event_log"] else 0
         staged: list[dict[str, Any]] = []
         skipped = 0
+        anew = catch_up and base[0] > last_seq and self._holds_nothing_else(room)
+        if anew:
+            by_seq, (last_seq, last_digest) = {}, base
 
         for raw in raw_entries:
             try:
@@ -683,17 +697,31 @@ class RoomStore(JsonStore):
             last_seq = seq
             last_digest = provided_digest
             highest_seen_epoch = max(highest_seen_epoch, entry_epoch)
-        return room, created_replica, staged, skipped
+        return room, created_replica, anew, staged, skipped
 
-    def replicate(self, room_id: str, page: dict[str, Any]) -> dict[str, Any]:
-        """Ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe)."""
-        page_epoch, page_host, meta, raw_entries = _read_page(room_id, page)
+    @staticmethod
+    def _holds_nothing_else(room: dict[str, Any]) -> bool:
+        """A copy, or a fenced room whose own later entries were set aside: all of its log is the holder's too."""
+        if room["authority_role"] == "replica":
+            return True
+        fence, (seq, digest) = room.get("fenced_by") or {}, RoomStore._tail_cursor(room)
+        return room["authority_role"] == "fenced" and (seq + 1, digest) == (fence.get("seq"), fence.get("prev_digest"))
+
+    def replicate(self, room_id: str, page: dict[str, Any], *, catch_up: bool = False) -> dict[str, Any]:
+        """Ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe). With *catch_up*
+        a copy that missed more than the holder's log still has begins its own log anew where that one does,
+        as it would have trimmed it itself; without it that is a ``sequence_gap``."""
+        page_epoch, page_host, meta, base, raw_entries = _read_page(room_id, page)
         with self._lock:
-            room, created_replica, staged, skipped = self._plan_page(room_id, page_epoch, page_host, meta, raw_entries)
+            room, created_replica, anew, staged, skipped = self._plan_page(
+                room_id, page_epoch, page_host, meta, base, raw_entries, catch_up=catch_up)
             current_epoch = int(room["authority_epoch"])
             # Commit atomically now that the entire page validated cleanly.
             if created_replica:
                 self._rooms[room_id] = room
+            if anew and staged:
+                room["event_log"], (room["base_seq"], room["base_digest"]) = [], base
+                room["authority_role"], room["fenced_by"] = "replica", None
             for entry in staged:
                 room["event_log"].append(entry)
                 if entry["kind"] == "message":
