@@ -3999,10 +3999,11 @@ class Orchestrator:
             session_runtime.default_store().forget(session_id)
         except Exception:
             logger.debug("model choice not forgotten for %s", session_id, exc_info=True)
-        try:  # H385 — its requests to cloud models stay counted, without its id
+        try:  # H385 — its requests to cloud models stay counted, without its id (one put away keeps it)
             from .llm import cloud_ledger
 
-            cloud_ledger.forget_session(session_id)
+            if self.checkpoints.clock_snapshot(session_id) is None:
+                cloud_ledger.forget_session(session_id)
         except Exception:
             logger.warning("the cloud requests of a deleted conversation still name it", exc_info=True)
 

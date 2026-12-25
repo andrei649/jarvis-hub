@@ -80,7 +80,8 @@ account, your internet address and that text. Picture requests (below) carry no 
 
 On your side, each request is recorded with its conversation, agent and purpose (`chat`, `try`,
 `pictures`, `subagent`, `job`, …), its tokens, the part read from the portal's cache, and its cost:
-`nerva portal usage`, or **what used it** on the page. The record holds no text. It is kept for 400
+`nerva portal usage`, or **what used it** on the page. Both list the newest 100 requests of the last 30
+days; the command also adds up all requests of the period by purpose and agent (`--days N`). The record holds no text. It is kept for 400
 days; when you delete a conversation, its id is removed from the record. Requests from before this
 version are listed without a conversation.
 
@@ -94,7 +95,8 @@ the account tries again. If the portal refuses, Nerva does not ask again: the pa
 
 ### Withdraw
 
-**withdraw** on the page, or `nerva portal withdraw`:
+**withdraw** on the page, or `nerva portal withdraw`. It is there also when the text changed and you do not
+want to agree again, and when the stored sign-in can no longer be read (`nerva portal withdraw --yes`). It:
 
 - deletes the agreement and the sign-in from this hub, first. A turn that is already running cannot
   send another request; an answer that is being written at that moment still finishes.

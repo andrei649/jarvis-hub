@@ -241,6 +241,7 @@ async def test_its_words_appear_while_the_portal_still_writes_and_finish_when_he
     await portal.ready()
     session = await door.conversation("written-in-place")
     gate = portal.fake.hold = threading.Event()
+    long = portal.fake.says = "the answer of the portal comes in many words that take a while"
     words = []
     async with httpx.AsyncClient(base_url=address, headers=OWNER, timeout=20) as page, page.stream(
             "POST", "/chat/stream", json={"message": "tell me", "agent": "jarvis", "session_id": session,
@@ -253,7 +254,11 @@ async def test_its_words_appear_while_the_portal_still_writes_and_finish_when_he
                     await portal.post("/withdraw")
                     gate.set()
     assert portal.fake.answers[0].body["stream"] is True
-    assert words[0] == ("the", False) and "".join(word for word, _late in words) == ANSWER
+    assert portal.fake.held == [True]                # the portal waited for the withdrawal, and did not give up
+    assert words[0] == ("the", False) and "".join(word for word, _late in words) == long
+    row, = (await portal.get("/usage"))["requests"]  # what it cost stays known without the account
+    assert (row["state"], row["cost_usd"]) == ("settled", pytest.approx(COST))
+    assert cloud_ledger.standing()["unpriced"] == 0  # or a daily limit would hold every other cloud model
 
 
 @on_the_hub
@@ -385,6 +390,17 @@ async def test_a_message_renews_a_sign_in_that_ran_out_and_one_that_was_turned_d
 
 
 @on_the_hub
+async def test_two_messages_turned_down_with_the_same_sign_in_do_not_end_it(portal, door):  # noqa: F811
+    await portal.ready()
+    sessions = [await door.conversation("side-by-side-1"), await door.conversation("side-by-side-2")]
+    portal.fake.refuse_answers, portal.fake.together = 2, threading.Barrier(2)
+    await asyncio.gather(*(door.say("/chat", "hello", one, provider="nous-portal", model=MODEL) for one in sessions))
+    assert len(portal.fake.answers) == 2 and (await portal.get())["sign_in"] == "ok"
+    again = await door.say("/chat", "again", sessions[0], provider="nous-portal", model=MODEL)
+    assert ANSWER in again["reply"] and len(portal.fake.renewals) == 1
+
+
+@on_the_hub
 async def test_the_background_renews_only_an_allowed_account_that_is_in_use_and_gives_up(portal, door, monkeypatch):  # noqa: F811
     assert await portal_uses.keep_alive() == "not allowed"
     portal.fake.lifetime = 600
@@ -487,25 +503,43 @@ async def test_one_step_takes_it_out_of_every_place_and_says_who_answers_now(por
     assert "answer from ollama" in (await door.say("/chat", "hello", first))["reply"]
     assert (await door.post("/chat", "hello", first, provider="nous-portal", model=MODEL)).status_code == 409
     assert portal.fake.seen == [] and (await portal.get())["step"] == "allow"
-    # What it cost stays on record; a deleted conversation is not named in it any more.
-    await door.say("/chat", "/model default", first)
-    hub.orch.forget_channel_session(first)
-    assert all(row["session"] != first for row in (await portal.get("/usage"))["requests"])
 
 
 @on_the_hub
-async def test_withdrawing_stops_a_turn_that_had_already_begun(portal, door, hub, monkeypatch):  # noqa: F811
-    """The model asks for a tool; while it runs the owner withdraws. The turn's second request never leaves."""
+async def test_the_record_names_a_conversation_until_it_is_deleted(portal, door, hub):  # noqa: F811
+    await portal.ready()
+    session = await door.conversation("deleted-later")
+    await door.say("/chat", "hello", session, provider="nous-portal", model=MODEL)
+    hub.orch.forget_channel_session(session)                   # a visitor's idle chat is put away, not deleted
+    row, = (await portal.get("/usage"))["requests"]
+    assert row["session"] == session
+    await door.conversation("the-one-open-now")
+    gone = await door.http.delete(f"/sessions/{session}?confirm=DELETE", headers=OWNER)
+    assert gone.status_code == 200, gone.text
+    row, = (await portal.get("/usage"))["requests"]
+    assert (row["session"], row["cost_usd"]) == ("", pytest.approx(COST))
+
+
+@on_the_hub
+@pytest.mark.parametrize("again", [False, True])
+async def test_withdrawing_stops_a_turn_that_had_already_begun(portal, door, hub, again):  # noqa: F811
+    """The model asks for a tool; while it runs the owner withdraws. The turn's second request never leaves, also
+    when he has allowed the account *again* by then: that is another permission."""
     await portal.ready()
     hub.set("llm", tool_loop_enabled=True)
     session = await door.conversation("in-the-middle")
     portal.fake.call = ("get_time", {})
-    portal.fake.after_call = lambda: asyncio.run_coroutine_threadsafe(
-        portal_uses.withdraw(hub.orch), loop).result(20)
+
+    async def withdraws():
+        await portal_uses.withdraw(hub.orch)
+        if again:
+            await portal.ready()                                         # it empties the list of requests
+
+    portal.fake.after_call = lambda: asyncio.run_coroutine_threadsafe(withdraws(), loop).result(20)
     loop = asyncio.get_running_loop()
     reply = (await door.say("/chat", "what time is it", session, provider="nous-portal", model=MODEL))["reply"]
-    assert len(portal.fake.answers) == 1 and ANSWER not in reply
-    assert "have not allowed Nous Portal" in reply
+    assert len(portal.fake.answers) == (0 if again else 1) and ANSWER not in reply
+    assert ("changed during this turn" if again else "have not allowed Nous Portal") in reply
 
 
 @on_the_hub
@@ -518,25 +552,43 @@ async def test_a_portal_without_a_way_to_end_a_sign_in_or_out_of_reach_is_said_s
 
 
 @on_the_hub
-async def test_signing_out_by_the_older_command_withdraws_it_as_well(portal, door):  # noqa: F811
+async def test_a_portal_address_that_became_invalid_does_not_stop_a_withdrawal(portal, monkeypatch):
+    await portal.ready()
+    monkeypatch.setenv("JARVIS_NOUS_PORTAL_URL", "not an address")
+    ended = await portal.post("/withdraw")
+    assert ended["ended_at_portal"] is False and "address has changed" in ended["portal"] and portal.fake.seen == []
+
+
+@on_the_hub
+@pytest.mark.parametrize("since", ["", "the text changed", "the record is damaged"])
+async def test_signing_out_by_the_older_command_withdraws_it_as_well(portal, door, monkeypatch, since):  # noqa: F811
     await portal.ready()
     session = await door.conversation("older-command")
     await door.say("/chat", f"/model {CHOICE}", session)
+    if since == "the text changed":
+        monkeypatch.setattr(nous_portal, "terms", lambda auth=None: ["Something else is sent from now on."])
+    elif since:
+        damage()
     answer = await door.http.post("/api/oauth/nous/logout", headers=OWNER, json={"profile": "default"})
-    assert answer.status_code == 200 and answer.json()["withdrawn"]["ended_at_portal"] is True
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["withdrawn"]["ended_at_portal"] is ("damaged" not in since)
     assert runtime.default_store().get("session", session) == {}
     assert (await portal.get())["step"] == "allow"
 
 
-@on_the_hub
-async def test_a_damaged_record_allows_nothing_and_can_be_withdrawn(portal, door):  # noqa: F811
+def damage():
     import sqlite3
 
+    with contextlib.closing(sqlite3.connect(NousAuthService().store.path)) as db, db:
+        db.execute("UPDATE nous_profiles SET payload = 'not a record'")
+
+
+@on_the_hub
+async def test_a_damaged_record_allows_nothing_and_can_be_withdrawn(portal, door):  # noqa: F811
     await portal.ready()
     session = await door.conversation("damaged")
     await door.say("/chat", f"/model {CHOICE}", session)
-    with contextlib.closing(sqlite3.connect(NousAuthService().store.path)) as db, db:
-        db.execute("UPDATE nous_profiles SET payload = 'not a record'")
+    damage()
     assert "could not be read" in (await door.say("/chat", "hello", session))["reply"]
     await portal.get(status=503)
     assert (await portal.post("/withdraw"))["withdrawn"] is True

@@ -289,7 +289,8 @@ def refused(access: str) -> None:
     renewed one is turned down as well, only a new sign-in helps, and nothing more is asked for."""
     def change(state, portal):
         if portal and state.get("access_token") == access:
-            if portal.get("refused"):
+            # Two requests turned down with the same sign-in are one refusal: it was not renewed in between.
+            if portal.get("refused") not in (None, _digest(access)):
                 portal["refused_twice"] = True
             portal["refused"] = _digest(access)
 
@@ -420,15 +421,25 @@ async def models() -> list[dict[str, Any]]:
     return list(out.values())
 
 
+#: The price each model had when this process last asked for it, which is before every request. An
+#: answer that ends after a withdrawal, or after another model was chosen, is counted at it.
+_asked_at: dict[str, dict[str, Any]] = {}
+
+
 def price_record(model: str) -> dict[str, Any] | None:
     """``cost_estimator.price_record`` for the chosen model: the portal's own list price."""
     row = chosen()
-    if row is None or row["id"] != model or row["input"] is None:
+    if row is None or row["id"] != model:
+        return _asked_at.get(model)
+    if row["input"] is None:
+        _asked_at.pop(model, None)
         return None
     # A portal that names no price for repeated text bills it in full, as far as anybody can say.
     cached = row["input"] if row["cached"] is None else row["cached"]
-    return {"input": row["input"], "output": row["output"], "cached": cached, "checked": row["checked"],
-            "long_prices": (), "long_checked": row["checked"], "known_up_to": None}
+    found = _asked_at[model] = {
+        "input": row["input"], "output": row["output"], "cached": cached, "checked": row["checked"],
+        "long_prices": (), "long_checked": row["checked"], "known_up_to": None}
+    return found
 
 
 # ── the steps ─────────────────────────────────────────────────────────────────────
@@ -623,6 +634,15 @@ async def keep_alive(in_use: Callable[[], bool]) -> str:
 
 # ── withdrawal ────────────────────────────────────────────────────────────────────
 
+def was_allowed() -> bool:
+    """Whether the owner ever agreed with the sign-in that is stored, also when the text changed since. A
+    record that cannot be read may hold an agreement, so it counts as one: ending it is safe."""
+    try:
+        return bool(_portal(_read(service())).get("consent"))
+    except PortalError:
+        return True
+
+
 def forget() -> dict[str, Any]:
     """End the permission and delete the sign-in here. Returns what the portal is still to be told."""
     auth, give_up = service(), time.monotonic() + RENEW_WAIT
@@ -654,8 +674,11 @@ async def end_at_portal(told: dict[str, Any]) -> tuple[bool, str]:
     page = told["portal"] or "the portal"
     if held := hub_hold():
         return False, f"the portal was not contacted ({held}). End the sign-in on your account page at {page}."
-    auth = service()
-    if _url(told["portal"], portal=True, operator=True) != auth._portal():
+    try:
+        now = service()._portal()
+    except NousAuthError:                         # the address in the environment is not one any more
+        now = None
+    if now is None or _url(told["portal"], portal=True, operator=True) != now:
         return False, f"the portal's address has changed, so it was not contacted. End the sign-in at {page}."
     try:
         published = await _get(told["portal"] + "/.well-known/oauth-authorization-server", "", limit=65_536, auth=False)
@@ -701,4 +724,4 @@ def audit(text: str, action: str, *, required: bool = False) -> None:
 
 __all__ = ["ACCOUNT", "PROVIDER", "TAGS", "PortalError", "SignInEnded", "allow", "binding", "choose", "chosen",
            "end_at_portal", "find", "forget", "keep_alive", "models", "poll_login", "present", "price_record", "problem",
-           "renew", "start_login", "status", "terms"]
+           "renew", "start_login", "status", "terms", "was_allowed"]

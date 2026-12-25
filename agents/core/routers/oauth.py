@@ -361,11 +361,8 @@ async def nous_logout(body: NousProfileBody):
     from agents.core import portal_uses
     from agents.core.llm import nous_portal
 
-    try:
-        for_chat = body.profile == nous_portal.ACCOUNT and (await asyncio.to_thread(nous_portal.status))["allowed"]
-    except nous_portal.PortalError:
-        for_chat = False
-    if for_chat:                    # H385: the same sign-in answers chats, so signing out withdraws all of it
+    # H385: the same sign-in answers chats, so signing out withdraws all of it.
+    if body.profile == nous_portal.ACCOUNT and await asyncio.to_thread(nous_portal.was_allowed):
         try:
             ended = await portal_uses.withdraw(get_orch())
         except nous_portal.PortalError as exc:

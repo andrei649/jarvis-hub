@@ -65,6 +65,7 @@ function UsageTable({ usage }: { usage: Usage }) {
 
 export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
   const [state, setState] = useState<Status | null>(null);
+  const [damaged, setDamaged] = useState(false);
   const [login, setLogin] = useState<Login | null>(null);
   const [models, setModels] = useState<Model[] | null>(null);
   const [find, setFind] = useState('');
@@ -79,7 +80,9 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
   const stop = () => { waiting.current += 1; window.clearTimeout(timer.current); };
 
   const why = (err: any) => `Not done: ${err?.body?.error || refusalReason(err, 'the hub did not answer')}`;
-  const load = () => apiGet<Status>('/api/admin/nous-portal', { admin: true }).then(setState).catch((err) => setMsg(why(err)));
+  const load = () => apiGet<Status>('/api/admin/nous-portal', { admin: true })
+    .then((next) => { setDamaged(false); setState(next); })
+    .catch((err) => { setDamaged(err?.body?.reason === 'unreadable'); setMsg(why(err)); });
   useEffect(() => { void load(); return stop;
   // The first read belongs to this mount.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,7 +148,7 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
         {s?.model && <span style={mono}>{s.model.id}</span>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button className="tool-btn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'hide' : s?.allowed ? 'details' : 'set up'}</button>
-          {s?.allowed && <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="withdraw" armedLabel="yes, withdraw" busy={busy === 'withdraw'}
+          {(s?.allowed || s?.terms_changed || damaged) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="withdraw" armedLabel="yes, withdraw" busy={busy === 'withdraw'}
             prompt="Deletes the sign-in and takes the account out of every place." onConfirm={withdraw} />}
         </span>
       </div>

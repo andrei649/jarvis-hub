@@ -19,7 +19,7 @@ function hub(state: { now: any }, handler: (path: string, body: any) => unknown 
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, method: init.method || 'GET', body });
     if (path === '/api/admin/integrations') return reply({ integrations: [], search: {}, video: {} });
-    if (path === PORTAL) return reply(state.now);
+    if (path === PORTAL) return state.now ? reply(state.now) : reply({ error: 'It could not be read', reason: 'unreadable' }, 503);
     if (path.startsWith(PORTAL)) return handler(path.slice(PORTAL.length), body);
     return reply({});
   }) as unknown as typeof fetch;
@@ -98,6 +98,24 @@ describe('Nous Portal for chat in Integrations', () => {
     await within(card).findByText(/Boat plans: answered by Nerva's own routing from now on/);
     expect(within(card).getByText(/the portal ended the sign-in/)).toBeTruthy();
     expect(within(card).getByText('not allowed')).toBeTruthy();
+  });
+
+  it.each([['the text changed', { ...ready, step: 'allow', allowed: false, terms_changed: true, model: null }],
+    ['the saved sign-in cannot be read', null]])('can be withdrawn when %s', async (_why, found) => {
+    const state = { now: found as any };
+    const calls = hub(state, (path) => {
+      if (path !== '/withdraw') return reply({}, 404);
+      state.now = start;
+      return reply({ portal: 'there was no sign-in to end', conversations: [], channels: [], agents: [], fallback: false, still_named: [] });
+    });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    fireEvent.click(await within(card).findByRole('button', { name: 'withdraw' }));
+    press(card, 'yes, withdraw');
+    await within(card).findByText(/there was no sign-in to end/);
+    await within(card).findByText('not allowed');
+    expect(within(card).queryByRole('button', { name: 'withdraw' })).toBeNull();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([`${PORTAL}/withdraw`]);
   });
 
   it('says when the account may not be used although every step is done', async () => {

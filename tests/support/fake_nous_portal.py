@@ -2,8 +2,9 @@
 (whole or streamed, with cached tokens) and the end of a sign-in. It keeps every request it got.
 
 ``portal.busy`` answers 503 to renewals, ``portal.revoked`` refuses them, ``portal.names_revocation`` is
-whether its metadata names a way to end a sign-in, and ``portal.hold`` is waited for in the middle
-of the next streamed answer.
+whether its metadata names a way to end a sign-in, ``portal.hold`` is waited for in the middle of the
+next streamed answer (``portal.held`` keeps whether it came), and ``portal.together`` makes the requests that are
+turned down wait for each other.
 """
 from __future__ import annotations
 
@@ -64,7 +65,8 @@ class FakeNousPortal:
     call: tuple[str, dict] | None = None      #: the next answer asks for this tool instead
     after_call: Any = None                    #: run before that answer ends
     hold: threading.Event | None = None
-    holding: threading.Event = field(default_factory=threading.Event)
+    held: list[bool] = field(default_factory=list)
+    together: threading.Barrier | None = None
     ended: list[str] = field(default_factory=list)
     live: set[str] = field(default_factory=set)
     serial: int = 0
@@ -175,6 +177,8 @@ class _Handler(BaseHTTPRequestHandler):
         fake = self.fake
         if fake.refuse_answers or not self._known():
             fake.refuse_answers = max(0, fake.refuse_answers - 1)
+            if fake.together is not None:
+                fake.together.wait(10)
             self._send(401, {"error": {"message": "expired"}})
             return
         if fake.call is not None:
@@ -199,10 +203,10 @@ class _Handler(BaseHTTPRequestHandler):
         for number, word in enumerate(words):
             piece = word if number == 0 else " " + word
             self._event({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]})
-            if number == 0 and fake.hold is not None:
+            # Nerva keeps back the last few characters it got, so the wait comes some words later.
+            if number == len(words) // 2 and fake.hold is not None:
                 hold, fake.hold = fake.hold, None
-                fake.holding.set()
-                hold.wait(30)
+                fake.held.append(hold.wait(10))
         self._event({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         self._end()
 
