@@ -341,6 +341,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "repo.sync": (),
     # session.loop_tick — a /loop wakeup is a turn, never an autonomy-worker task.
     "session.loop_tick": (),
+    # session.board_wake — so is the turn a finished card starts in the chat that asked (H472).
+    "session.board_wake": (),
     "admin.kill_switch": (),
     "admin.capability_issue": (),
     # admin.agent_roster — H202's roster changes run only from admin routes and the CLI,

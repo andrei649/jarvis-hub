@@ -432,7 +432,8 @@ function TaskDetails({
     } catch { /* the message of the hand-in stays; the next poll reads the card */ }
   };
   const channelOff = homeChannels?.channels?.find(ch => ch.platform === channelPlatform && ch.configured === false);
-  const lateUpdate = homeChannels?.updates?.find(update => update.state === 'waiting' || update.state === 'unknown');
+  const lateUpdate = homeChannels?.updates?.find(update => ['waiting', 'unknown', 'held', 'failed'].includes(update.state || ''));
+  const updateText = { waiting: k.ui.updateWaiting, unknown: k.ui.updateUnknown, held: k.ui.updateHeld, failed: k.ui.updateFailed };
   const refreshModels = async () => {
     if (!('fetchModelOptions' in api)) return;
     setBusy(true); setError('');
@@ -603,7 +604,7 @@ function TaskDetails({
         <Section title={k.ui.notifications}>
           {channelsNote && <div className="kb-muted">{channelsNote}</div>}
           {channelOff && <div className="kb-muted">{k.ui.updatesOff}{channelOff.reason ? `: ${channelOff.reason}` : ''}</div>}
-          {lateUpdate && <div className="kb-muted">{lateUpdate.state === 'waiting' ? k.ui.updateWaiting : k.ui.updateUnknown}</div>}
+          {lateUpdate && <div className="kb-muted">{updateText[lateUpdate.state as keyof typeof updateText]}{(lateUpdate.state === 'held' || lateUpdate.state === 'failed') && lateUpdate.reason ? `: ${lateUpdate.reason}` : ''}</div>}
           {!!homeChannels?.subscribed?.length && <div className="kb-muted">Subscribed: {homeChannels.subscribed.join(', ')}</div>}
           <label>{k.ui.channelLabel}
             <select aria-label="Notification channel" value={channelPlatform} onChange={e => setChannelPlatform(e.target.value)}>

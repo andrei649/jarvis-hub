@@ -301,6 +301,19 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.session_loops:run_tick",
     ),
+    "session.board_wake": _action(
+        "session.board_wake",
+        "Start one local turn in the conversation that asked to be woken when a board card ends or stops.",
+        required=("session_id", "tick"),
+        risk="reversible",
+        supports=("kanban",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="End the subscription (/kanban notify-unsubscribe) or engage the emergency stop.",
+            limitations="A turn already running finishes; what its tools did has their own rollback.",
+        ),
+        implementation="agents.core.kanban.chats:scan",
+    ),
     "repo.sync": _action(
         "repo.sync",
         "Pull and validate an externally triggered repository update.",

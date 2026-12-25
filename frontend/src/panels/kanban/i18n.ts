@@ -304,6 +304,8 @@ type KanbanMessages = {
     goalAccept: string
     updateWaiting: string
     updateUnknown: string
+    updateHeld: string
+    updateFailed: string
     diagUnavailable: string
     diagChooseAgent: string
     diagCopyFailed: (command: string) => string
@@ -706,6 +708,8 @@ export const en: KanbanMessages = {
     goalAccept: 'Accept without the judge',
     updateWaiting: 'The last update did not arrive and is tried again',
     updateUnknown: 'The last update may not have arrived; it is not sent again',
+    updateHeld: 'A chat that asked about this card is not told yet',
+    updateFailed: "The chat's turn for the last update did not complete; it is not run again",
     diagUnavailable: 'not possible now',
     diagChooseAgent: 'Choose an agent',
     diagCopyFailed: command => `Could not copy. The command is: ${command}`,
@@ -1108,6 +1112,8 @@ export const ro: KanbanMessages = {
     goalAccept: 'Acceptă fără arbitru',
     updateWaiting: 'Ultima actualizare nu a ajuns și se încearcă din nou',
     updateUnknown: 'Ultima actualizare poate nu a ajuns; nu se trimite din nou',
+    updateHeld: 'O conversație care a întrebat de acest card nu a aflat încă',
+    updateFailed: 'Răspunsul conversației la ultima actualizare nu s-a încheiat; nu se reia',
     diagUnavailable: 'nu se poate acum',
     diagChooseAgent: 'Alege un agent',
     diagCopyFailed: command => `Nu s-a putut copia. Comanda este: ${command}`,
@@ -1509,6 +1515,8 @@ const ja: KanbanMessages = {
     goalAccept: 'ジャッジなしで承認',
     updateWaiting: '前回の通知は届かず、再送されます',
     updateUnknown: '前回の通知は届いていない可能性があります。再送されません',
+    updateHeld: 'このカードを購読した会話への通知は保留中です',
+    updateFailed: '前回の通知に対する会話の応答は完了しませんでした。再実行されません',
     diagUnavailable: '今はできません',
     diagChooseAgent: 'エージェントを選択',
     diagCopyFailed: command => `コピーできませんでした。コマンド: ${command}`,
@@ -1907,6 +1915,8 @@ const zh: KanbanMessages = {
     goalAccept: '不经评判直接接受',
     updateWaiting: '上次通知未送达，将再次尝试',
     updateUnknown: '上次通知可能未送达；不会再次发送',
+    updateHeld: '订阅此卡片的对话尚未收到通知',
+    updateFailed: '对话对上次通知的回应未完成；不会重新运行',
     diagUnavailable: '现在无法执行',
     diagChooseAgent: '选择代理',
     diagCopyFailed: command => `无法复制。命令：${command}`,
@@ -2305,6 +2315,8 @@ const zhHant: KanbanMessages = {
     goalAccept: '不經評判直接接受',
     updateWaiting: '上次通知未送達，將再次嘗試',
     updateUnknown: '上次通知可能未送達；不會再次傳送',
+    updateHeld: '訂閱此卡片的對話尚未收到通知',
+    updateFailed: '對話對上次通知的回應未完成；不會重新執行',
     diagUnavailable: '現在無法執行',
     diagChooseAgent: '選擇代理',
     diagCopyFailed: command => `無法複製。命令：${command}`,

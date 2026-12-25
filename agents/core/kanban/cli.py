@@ -11,7 +11,7 @@ from pathlib import Path
 
 from agents.core.paths import data_path
 
-from . import diagnostic_actions, dispatcher, judge, notifier, planner, swarm, triage
+from . import chats, diagnostic_actions, dispatcher, judge, notifier, planner, swarm, triage
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
@@ -21,6 +21,7 @@ from .context import KanbanContext, current_context, kanban_scope, require_conte
 from .runtime import _DELEGATED
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
+from .upstream import kanban_db_notify as kbn
 from .upstream.compat import require_scoped_path, resolve_board_workdir
 
 
@@ -357,6 +358,18 @@ def _show_swarm(task_id: str) -> None:
             _say_swarm(swarm.view(conn, task.id))
 
 
+def _tell_creator(orch, args, principal, session_id) -> None:
+    """With ``llm.kanban_auto_subscribe`` on, the chat in which a card was made is told how it goes on."""
+    row = chats.on_create(orch, principal, session_id)
+    if row is None:
+        return
+    with kb.connect_closing() as conn:
+        if not any(sub["chat_id"] == row["chat_id"] for sub in kbn.list_notify_subs(conn, args._nerva_created)):
+            kbn.add_notify_sub(conn, task_id=args._nerva_created, **row)
+    if not args.json:
+        emit("You are told here how it goes on.")
+
+
 async def execute_command(orch, argv, principal, session_id=None, profile="owner", *, owner_command=None):
     """Run one parsed command against a trusted, scoped Nerva board.
 
@@ -512,13 +525,15 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     elif action in {"complete", "request-review"}:
                         code = await _hand_in(orch, args, handler)
                     elif action.startswith("notify-"):
-                        code = notifier.command(orch, args)
+                        code = notifier.command(orch, args, principal, context.session_id)
                     elif action in {"specify", "decompose"}:
                         code = await _plan(orch, args, board)
                     elif action == "swarm":
                         code = _swarm(orch, args, board)
                     else:
                         code = int(handler(args) or 0)
+                    if action == "create" and code == 0:
+                        _tell_creator(orch, args, principal, context.session_id)
                     if action == "show" and code == 0 and not args.json:
                         _show_swarm(args.task_id)
                     await _withdraw(orch, action, args, board)

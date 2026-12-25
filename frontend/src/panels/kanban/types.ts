@@ -428,7 +428,10 @@ export interface HomeChannel {
 /** How the last message of one subscription ended. */
 export interface BoardUpdate {
   to: string
-  state?: null | 'sending' | 'sent' | 'waiting' | 'unknown'
+  /** 'notify' for a line; with 'wake' in it the conversation is woken. */
+  mode?: string
+  state?: null | 'sending' | 'sent' | 'waiting' | 'unknown' | 'held' | 'waking' | 'woken' | 'failed'
+  reason?: string | null
 }
 
 export interface HomeChannelsResponse {

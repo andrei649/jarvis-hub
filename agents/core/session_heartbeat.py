@@ -13,7 +13,14 @@ from types import SimpleNamespace
 from . import estop, safe_mode, session_background_store
 from .session_continuation import identity, prepare_session
 from .session_heartbeat_route import HeartbeatRefused, live_owner, owner_route
-from .session_loops import _deliver, _route_base, _session_busy, _touch_route, tick_decision
+from .session_loops import (
+    TICK_KIND,
+    _deliver,
+    _route_base,
+    _session_busy,
+    _touch_route,
+    tick_decision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +149,7 @@ def _due(cp):
     return [(sid, instance, json.loads(raw)) for sid, instance, raw in rows]
 
 
-async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seconds):
+async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seconds, kind=TICK_KIND):
     if estop.get_state() is not None:
         raise HeartbeatRefused("Emergency stop is active.")
     if agent not in orch.agents:
@@ -158,16 +165,16 @@ async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seco
     allowed, reason = tick_decision(
         orch, sid, SimpleNamespace(max_ticks=limit, ticks_fired=runs),
         now=when, agent=agent, budget_since=since,
-        wall_seconds=wall_seconds,
+        wall_seconds=wall_seconds, kind=kind,
     )
     if not allowed or estop.get_state() is not None:
         raise HeartbeatRefused(reason or "Emergency stop is active.")
     return principal, when
 
 
-async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
+async def run_turn(orch, sid, state, principal, *, may_send=None, heading="", door="heartbeat"):
     """One local turn. On Telegram its reply is sent to the chat, unless *may_send* says the
-    owner cancelled it in the meantime."""
+    owner cancelled it in the meantime. *door* is what started it (``kernel.unattended``)."""
     from . import chat_cloud_history
     from .after_turn import settled
     from .kernel.unattended import through_door
@@ -191,7 +198,7 @@ async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
     try:
         with (hub_started(), child_turn_scope(sid), physical_local_scope(), web,
               watch_saved_reply(sid) as saved, local_turn.scope(),
-              through_door("heartbeat")):      # H676
+              through_door(door)):      # H676
             reply = await orch.handle_input(prompt, channel=channel, session_id=sid, agent_override=agent)
             expected = local_turn.kept_reply(reply)
             await settled(orch, sid)            # H426: only a save that landed counts below

@@ -86,8 +86,9 @@ _TENANT = _arg("--tenant", help="Tenant namespace")
 _PRIORITY = _arg("--priority", type=int, default=0, help="Priority tiebreaker")
 _RECLAIM_REASON = _reason("Human-readable reason (recorded on the reclaimed event)")
 _NOTIFY_TARGET = (
-    _arg("--platform", default="telegram", help="telegram, the only channel that gets board updates (default)"),
-    _arg("--chat-id", help="'home' (default): your home channel, or your own chat with Nerva; or a name you gave a "
+    _arg("--platform", help="telegram, or session: the conversation you type this in. Default: session in your desktop "
+                           "chat or direct Telegram chat, telegram in a terminal"),
+    _arg("--chat-id", help="'home' (default in a terminal): your home channel, or your own chat with Nerva; or a name you gave a "
                            "chat, like '#dev'. The id of a chat works when it is one of these."),
     _arg("--thread-id", help="The topic, when --chat-id is an id"),
 )
@@ -423,13 +424,10 @@ _SPECS = [
              help="Profile gateway that owns/delivers this subscription (default: active profile)"),
         # choices: single source of truth shared with the DB/watcher enum.
         _arg("--delivery-mode", choices=kbn._NOTIFY_DELIVERY_MODES,
-             help="How the kanban-notifier reacts to terminal events for this "
-                  "subscription: 'notify' (passive message only; default), "
-                  "'notify+wake' (message AND wake the destination gateway agent so "
-                  "it reads the full board context and replies in its own voice), or "
-                  "'wake' (wake the agent only, no passive message). Omit to leave an "
-                  "existing subscription's mode unchanged (new subs default to 'notify')."),
-    ], help="Subscribe a gateway source to a task's terminal events (used by /kanban subscribe in the gateway adapter)"),
+             help="'notify': a line in the chat (default for a new subscription); 'wake': one local turn in this "
+                  "conversation, so that Nerva answers in its own words; 'notify+wake': both. A turn is only for "
+                  "the conversation you type this in. Omit to leave an existing subscription's mode unchanged."),
+    ], help="Hear in a chat how a card goes on, or wake the conversation when the card ends or stops"),
     _cmd("notify-list", [_arg("task_id", nargs="?"), _json_flag()],
          help="List notification subscriptions (optionally for a single task)"),
     _cmd("notify-unsubscribe", [_TASK_ID, *_NOTIFY_TARGET], help="Remove a gateway subscription from a task"),

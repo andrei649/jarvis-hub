@@ -537,6 +537,13 @@ class HeartbeatScheduler:
                 scan_heartbeats, "interval", seconds=5, args=[orchestrator],
                 id="session-heartbeats", replace_existing=True, max_instances=1, coalesce=True,
             )
+            from .kanban import chats as kanban_chats
+
+            # H472: conversations that asked to hear how a card ends are told, or woken.
+            self.scheduler.add_job(
+                kanban_chats.scan, "interval", seconds=kanban_chats.SCAN_SECONDS, args=[orchestrator],
+                id="board-chats", replace_existing=True, max_instances=1, coalesce=True,
+            )
             self.scheduler.add_job(
                 session_background.scan, "interval", seconds=3, args=[orchestrator],
                 id=session_background.JOB, replace_existing=True, max_instances=3, coalesce=True,

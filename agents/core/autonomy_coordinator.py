@@ -2042,6 +2042,7 @@ class AutonomyCoordinator:
 
             return current_principal()
 
+        from .kanban import chats as kanban_chats
         from .kanban.runtime import register_kanban_tools
         from .paths import data_path
         register_kanban_tools(
@@ -2053,6 +2054,7 @@ class AutonomyCoordinator:
             profiles=lambda: tuple(getattr(self._orch, "agents", {}) or {}),
             network=self.kanban_network,
             router=lambda: getattr(self._orch, "llm_router", None),
+            subscriber=lambda who, session: kanban_chats.on_create(self._orch, who, session),
         )
 
         def _agent_tool_patterns(agent_id):

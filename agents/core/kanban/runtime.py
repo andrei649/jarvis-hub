@@ -118,7 +118,8 @@ KANBAN_EFFECTS = {
 
 
 def register_kanban_tools(server, *, home, enabled, principal, session_id=lambda: None,
-                          profiles=lambda: ("jarvis",), network=lambda: None, router=lambda: None):
+                          profiles=lambda: ("jarvis",), network=lambda: None, router=lambda: None,
+                          subscriber=lambda _principal, _session: None):
     from . import tools  # noqa: F401 -- registers the pinned schemas/handlers locally
     from .tool_compat import profiles_scope, registry
 
@@ -148,7 +149,9 @@ def register_kanban_tools(server, *, home, enabled, principal, session_id=lambda
                         or classify_turn(principal()).key != "operator/owner"):
                     raise PermissionError("Kanban is available to the owner or an assigned worker only")
                 context = KanbanContext(home=Path(home()), profile=current_tool_actor(),
-                                        can_mutate=True, session_id=session_id())
+                                        can_mutate=True, session_id=session_id(),
+                                        notify=(subscriber(principal(), session_id())
+                                                if _name == "kanban_create" and record is None else None))
                 with kanban_scope(context):
                     _validate_scope(context, _name, args)
                     return run()

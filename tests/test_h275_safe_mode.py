@@ -718,6 +718,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         # Saved Chat work stays dormant. The owner can still inspect or clear it.
         "agents/core/session_background.py",
         "agents/core/session_heartbeat.py",
+        # H472: a conversation that asked about a card is neither told nor woken; it waits.
+        "agents/core/kanban/chats.py",
         # G17: no owner hook runs in safe mode (a guard does not block either).
         "agents/core/hooks/runner.py",
         # The managed Hermes service only refuses enablement while safe mode is on.

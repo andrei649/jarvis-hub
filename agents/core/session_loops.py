@@ -234,8 +234,10 @@ def _goal_probe(orch: Any):
 
 
 def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None = None, kernel=None,
-                  agent: str = "jarvis", budget_since=None, wall_seconds=DEFAULT_MAX_WALL_SECONDS):
-    """May this tick run? ``(allowed, reason)``.
+                  agent: str = "jarvis", budget_since=None, wall_seconds=DEFAULT_MAX_WALL_SECONDS,
+                  kind: str = TICK_KIND):
+    """May this tick run? ``(allowed, reason)``. *kind* names another turn that Nerva starts in a
+    conversation by itself (``session.board_wake``), judged by the same floors.
 
     With the Action Kernel on (``JARVIS_ACTION_KERNEL``), the tick is a
     ``session.loop_tick`` action through ``kernel.authorize`` (bound to the live kill
@@ -255,7 +257,7 @@ def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None =
         # The tick about to fire counts: ticks_fired + 1 may not exceed the backstop.
         ledger.register_dimension("loop_ticks", limit=max_ticks,
                                   used=int(getattr(state, "ticks_fired", 0) or 0) + 1, unit="ticks")
-    action = Action(kind=TICK_KIND, agent=agent, title="Loop wakeup",
+    action = Action(kind=kind, agent=agent, title="Loop wakeup" if kind == TICK_KIND else "Board wakeup",
                     payload={"session_id": session_id,
                              "tick": int(getattr(state, "ticks_fired", 0) or 0) + 1, "risk_tier": 0},
                     origin="generated")
@@ -283,7 +285,7 @@ def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None =
         return False, "the kill switch cannot be read"
     from .kernel.plan_mode import action_denial
 
-    planned = action_denial(TICK_KIND, action.payload, session_id=session_id)
+    planned = action_denial(kind, action.payload, session_id=session_id)
     if planned:
         return False, planned
     over = ledger.exceeded(now)
@@ -648,6 +650,12 @@ def migrate_session(old_session: str, new_session: str, *, channel: str | None =
     out = {"loop": False, "plan_mode": False}
     if not old_session or not new_session or old_session == new_session:
         return out
+    try:   # H472: the cards it asked to hear about go on in it too
+        from .kanban import chats
+
+        chats.follow(str(old_session), str(new_session), channel=channel)
+    except Exception:  # noqa: BLE001
+        logger.warning("board subscriptions could not follow %s -> %s", old_session, new_session, exc_info=True)
     try:
         from .kernel import plan_mode
 

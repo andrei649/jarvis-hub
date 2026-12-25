@@ -546,7 +546,7 @@ async def test_the_terminal_waits_for_a_slow_judge(monkeypatch):
 async def test_an_update_goes_only_to_a_chat_the_owner_declared(desk):
     tid = await desk.add("card")
     for argv, why in ((["--chat-id", "999"], "a chat you named"), (["--chat-id", "#nobody"], "no channel is named"),
-                      (["--platform", "discord"], "Telegram only"), (["--delivery-mode", "notify+wake"], "does not start a turn"),
+                      (["--platform", "discord"], "Telegram only"), (["--delivery-mode", "notify+wake"], "a turn belongs to a conversation"),
                       (["--user-id", "7"], "not used here")):
         said = await desk.terminal("notify-subscribe", tid, *argv)
         assert not said["ok"] and why in said["output"], said

@@ -276,6 +276,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             creator_task_id=require_context().task_id,
         )
         task = kb.get_task(conn, task_id)
+    args._nerva_created = task_id
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:

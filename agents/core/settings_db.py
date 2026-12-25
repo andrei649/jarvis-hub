@@ -334,6 +334,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="kanban", value=False, label="Owner Kanban board tools; worker dispatch has a separate opt-in setting", kind="toggle"),
     dict(category="llm", key="kanban_dispatch", value=False, label="Governed Kanban worker dispatch (also requires board tools and agent tool loop)", kind="toggle"),
     dict(category="llm", key="kanban_network_attachments", value=False, label="Kanban URL attachments (requires separate approval for each URL and redirect)", kind="toggle"),
+    dict(category="llm", key="kanban_auto_subscribe", value=False, label="Tell the chat in which a Kanban card is made how the card goes on (a line, never a turn)", kind="toggle"),
     dict(category="llm", key="kanban_max_workers", value=2, label="Maximum concurrent Kanban workers across all agents", kind="number"),
     dict(category="llm", key="kanban_max_workers_per_agent", value=1, label="Maximum concurrent Kanban workers per agent", kind="number"),
     # H467: a card may carry its own limit (max retries), which wins over this one.

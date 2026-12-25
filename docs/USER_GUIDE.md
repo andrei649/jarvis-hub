@@ -613,6 +613,34 @@ makes, are subscribed too.
 - The message has the card's title and the first words of the result or reason. For a card of an agent that
   never leaves this computer (Frigga, Ultron, Howard) it says only that something changed.
 
+### Let a card answer in the chat that asked for it
+
+Type `/kanban notify-subscribe <card>` in your desktop chat, or in your own direct chat with Nerva on Telegram.
+That conversation hears how the card goes on. `--delivery-mode` says how:
+
+- `notify` (the default): a line in the chat, with the same words as above.
+- `wake`: when the card is done, stops and waits for you, gives up or is ready for review, Nerva reads the card in
+  that conversation and answers in its own words.
+- `notify+wake`: both.
+
+A turn that a card starts is a turn nobody sat down for, so it has the limits of one:
+
+- It runs on this computer's model. The card's text counts as somebody else's words: an action that needs your
+  permission waits for it, also one that your settings would let through in an ordinary message of yours.
+- It counts as one interrupt of the day (`autonomy.interrupt_budget`). When they are used up, in your quiet hours,
+  under the emergency stop, in plan mode or while you are writing in that chat, it waits and runs later.
+  `nerva kanban notify-list` says what a turn waits for.
+- It runs once. A turn that failed, or that a restart cut off, is not run again; after a failure the chat gets the
+  line instead.
+- After `/new` or `/undo` the subscription goes along with the chat. If the Telegram chat shows another
+  conversation by then (`/open`), it gets the line, and nothing is woken.
+- Cards made under the card inherit the subscription and send lines only. So does a card of an agent that never leaves
+  this computer.
+
+In a group nothing can be woken. `/kanban notify-unsubscribe <card>` in the same chat ends it; from a terminal, add
+`--chat-id session:<id>` as `notify-list` prints it. To be told about every card that you or Nerva make in a chat,
+turn on **Tell the chat in which a Kanban card is made** (`llm.kanban_auto_subscribe`, off by default): lines, no turns.
+
 ### Move a board to another computer
 
 1. On the old computer: `nerva kanban boards export` (or **Export board** in the board's menu). It can

@@ -130,9 +130,18 @@ name in `chat_id` (`home` or `#name` of `channels.directory`), never a chat; the
 leaves. `_claim` moves the donor's cursor and writes `sending` to `nerva_board_updates` in one write; `_settle` puts
 the cursor back only after a refusal that proves non-delivery and waits longer each time (up to an hour). A pass
 holds `nerva-host-updates.dispatch.lock`, so a `sending` it finds belongs to a dead hub: it becomes `unknown` and is
-not sent again. The donor's wake modes (`notify+wake`, `wake`) are refused. Subscriptions of cards that were done or
+not sent again. Subscriptions of cards that were done or
 blocked for 30 days are removed once a day. The row of a card in `nerva_board_updates` goes with its subscription
 or with the card (`notifier.forget`).
+
+**Chats** (`chats.py`, H472). A row with platform `session` and `session:<id>` in `chat_id` is a conversation of this hub;
+its route is in `delivery_metadata`, and `_tick_principal` confirms the owner again before anything is said there. The
+scheduler job `board-chats` makes the pass under its own lock (`nerva-host-chats`): lines first, then the turns, one at a
+time. `last_ping_event_id` moves before a line leaves, `last_event_id` before a turn starts (`session.board_wake` in the
+kernel, one delivery of the interrupt budget, `session_heartbeat.run_turn` with the card as attached content). A held turn
+moves nothing and is written down as `held` with its reason. `metadata.card` names the card the owner subscribed, so an
+inherited row starts no turn. `chats.follow` notes a conversation that goes on under another id; the next pass
+rewrites the rows, because it is called on the hub's loop and a board can be locked by another process.
 
 A dispatch pass has four phases: reclaim, wake, promote, propose. The first three are
 `KanbanDispatcher.watch()`: every board, off the event loop, whenever `llm.kanban` is on, whatever

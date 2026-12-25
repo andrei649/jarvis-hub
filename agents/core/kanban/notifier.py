@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 HOME = "home"
 PLATFORM = "telegram"
+#: The platform of a row that names a conversation of this hub (``chats``), not a declared chat.
+CONVERSATION = "session"
 #: What a subscriber hears about. Verdicts are not here: the worker goes on after a refused hand-off.
 KINDS = ("completed", "blocked", "block_loop_detected", "gave_up", "review_requested", "changes_requested")
 #: Refusals that prove that nothing arrived.
@@ -101,16 +103,17 @@ def subscribe(orch, conn: sqlite3.Connection, task_id: str, platform: str = PLAT
 
 def unsubscribe(orch, conn: sqlite3.Connection, task_id: str, platform: str = PLATFORM, to: str | None = None,
                 topic: str | None = None) -> bool:
-    _only_telegram(platform)
     asked = str(to or HOME).strip()
-    if any(sub["chat_id"] == asked for sub in _subs(conn, task_id)):
-        name = asked                                        # also when the name means no chat any more
+    if asked.startswith(f"{CONVERSATION}:"):
+        platform, name = CONVERSATION, asked
     else:
-        name = _destination(orch, asked, topic)
+        _only_telegram(platform)
+        # A stored name goes also when it means no chat any more.
+        name = asked if any(sub["chat_id"] == asked for sub in _subs(conn, task_id)) else _destination(orch, asked, topic)
     _initialize(conn)
     with kb.write_txn(conn):
         conn.execute(f"DELETE FROM {_TABLE} WHERE task_id = ? AND chat = ?", (task_id, name))  # nosec B608 - fixed name
-    return kbn.remove_notify_sub(conn, task_id=task_id, platform=PLATFORM, chat_id=name)
+    return kbn.remove_notify_sub(conn, task_id=task_id, platform=platform, chat_id=name)
 
 
 def forget(conn, task_id: str | None = None) -> None:
@@ -122,15 +125,15 @@ def forget(conn, task_id: str | None = None) -> None:
         conn.execute(f"DELETE FROM {_TABLE} WHERE task_id = ?", (task_id,))  # nosec B608 - fixed name
         return
     conn.execute(f"DELETE FROM {_TABLE} WHERE NOT EXISTS (SELECT 1 FROM kanban_notify_subs s "  # nosec B608
-                 f"WHERE s.task_id = {_TABLE}.task_id AND s.chat_id = {_TABLE}.chat AND s.platform = ?)", (PLATFORM,))
+                 f"WHERE s.task_id = {_TABLE}.task_id AND s.chat_id = {_TABLE}.chat AND s.platform IN (?, ?))", (PLATFORM, CONVERSATION))
 
 
 def _made(conn) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)).fetchone() is not None
 
 
-def _subs(conn, task_id: str | None = None) -> list[dict]:
-    return [sub for sub in kbn.list_notify_subs(conn, task_id) if sub["platform"] == PLATFORM]
+def _subs(conn, task_id: str | None = None, *platforms: str) -> list[dict]:
+    return [sub for sub in kbn.list_notify_subs(conn, task_id) if sub["platform"] in (platforms or (PLATFORM,))]
 
 
 def _last(conn, task_id: str, chat: str) -> dict | None:
@@ -144,15 +147,21 @@ def _last(conn, task_id: str, chat: str) -> dict | None:
 def channels(orch, conn: sqlite3.Connection | None = None, task_id: str | None = None) -> dict:
     """What the card's page shows: can updates go out, who gets them, how the last one ended."""
     target, reason = _resolve(orch, HOME)
-    subs = _subs(conn, task_id) if conn is not None else []
-    rows = [{"to": sub["chat_id"], **(_last(conn, task_id, sub["chat_id"]) or {"state": None, "reason": None, "at": None})}
+    subs = _subs(conn, task_id, PLATFORM, CONVERSATION) if conn is not None else []
+    rows = [{"to": sub["chat_id"], "mode": sub["delivery_mode"], **(_last(conn, task_id, sub["chat_id"]) or {"state": None, "reason": None, "at": None})}
             for sub in subs]
     return {
         "channels": [{"platform": PLATFORM, "label": "Telegram", "configured": target is not None, "reason": reason,
                       "subscribed": any(sub["chat_id"] == HOME for sub in subs)}],
-        "subscribed": [PLATFORM if row["to"] == HOME else f"{PLATFORM} {row['to']}" for row in rows],
+        "subscribed": [_named(row["to"], row["mode"]) for row in rows],
         "updates": rows,
     }
+
+
+def _named(to: str, mode: str) -> str:
+    if to.startswith(f"{CONVERSATION}:"):
+        return f"chat {to.removeprefix(f'{CONVERSATION}:')}" + (" (wakes it)" if "wake" in mode else "")
+    return PLATFORM if to == HOME else f"{PLATFORM} {to}"
 
 
 _SAID = {
@@ -160,24 +169,59 @@ _SAID = {
     "sending": "an update is on its way",
     "waiting": "an update did not arrive and is tried again",
     "unknown": "an update may not have arrived; it is not sent again",
+    "held": "the update waits",
+    "waking": "its turn runs now",
+    "woken": "the last update woke it",
+    "failed": "the turn for the last update did not complete; it is not run again",
 }
 
 
-def command(orch, args) -> int:
-    """``notify-subscribe``, ``notify-list`` and ``notify-unsubscribe``."""
+def _ended(to: str, mode: str, last: dict | None) -> str:
+    said = [f"wakes it: {mode}"] if "wake" in mode else []
+    if last:
+        said.append(_SAID.get(last["state"], last["state"])
+                    + (f": {last['reason']}" if last["reason"] and to.startswith(f"{CONVERSATION}:") else ""))
+    return f"  ({'; '.join(said)})" if said else ""
+
+
+def _conversation(orch, args, principal, session_id) -> bool:
+    """Whether the command means the conversation it was typed in, and not a chat with a name."""
+    from . import chats
+
+    wakes = getattr(args, "delivery_mode", None) not in (None, "notify")
+    named = args.chat_id is not None or args.thread_id is not None or args.platform not in (None, CONVERSATION)
+    try:
+        here = chats.target(orch, principal, session_id)["chat_id"]
+    except NotPossible:
+        if wakes or args.platform == CONVERSATION:
+            raise
+        return False
+    if args.platform == CONVERSATION and args.thread_id is None and args.chat_id in (None, here):
+        return True
+    if wakes and named or args.platform == CONVERSATION:
+        raise NotPossible(chats._IN_WAY)
+    return not named
+
+
+def command(orch, args, principal=None, session_id=None) -> int:
+    """``notify-subscribe``, ``notify-list`` and ``notify-unsubscribe``, said by *principal* in the
+    conversation *session_id*, or in a terminal."""
+    from . import chats
+
     action, tid = args.kanban_action, args.task_id
     with kb.connect_closing() as conn:
         if action == "notify-list":
-            rows = [(sub["task_id"], sub["chat_id"], _last(conn, sub["task_id"], sub["chat_id"]))
-                    for sub in _subs(conn, tid)]
+            rows = [(sub["task_id"], sub["chat_id"], sub["delivery_mode"], _last(conn, sub["task_id"], sub["chat_id"]))
+                    for sub in _subs(conn, tid, PLATFORM, CONVERSATION)]
             if args.json:
                 import json
 
-                emit(json.dumps([{"task_id": task, "platform": PLATFORM, "to": to, "last_update": last}
-                                 for task, to, last in rows], ensure_ascii=False, indent=2))
+                emit(json.dumps([{"task_id": task, "platform": CONVERSATION if to.startswith(f"{CONVERSATION}:") else PLATFORM,
+                                  "to": to, "delivery_mode": mode, "last_update": last}
+                                 for task, to, mode, last in rows], ensure_ascii=False, indent=2))
                 return 0
-            for task, to, last in rows:
-                emit(f"  {task}  {PLATFORM}:{to}" + (f"  ({_SAID.get(last['state'], last['state'])})" if last else ""))
+            for task, to, mode, last in rows:
+                emit(f"  {task}  " + (to if to.startswith(f"{CONVERSATION}:") else f"{PLATFORM}:{to}") + _ended(to, mode, last))
             if not rows:
                 emit("(no subscriptions)")
             return 0
@@ -186,22 +230,35 @@ def command(orch, args) -> int:
             return _err(f"no such task: {tid}")
         try:
             if action == "notify-unsubscribe":
-                gone = unsubscribe(orch, conn, tid, args.platform, args.chat_id, args.thread_id)
+                to = args.chat_id
+                if _conversation(orch, args, principal, session_id):
+                    here = chats.target(orch, principal, session_id)["chat_id"]
+                    if args.platform or any(sub["chat_id"] == here for sub in _subs(conn, tid, CONVERSATION)):
+                        to = here
+                gone = unsubscribe(orch, conn, tid, args.platform or PLATFORM, to, args.thread_id)
                 emit(f"Unsubscribed from {tid}" if gone else "(no such subscription)")
                 return 0 if gone else 1
             unused = [flag for flag in ("user_id", "user_id_alt", "chat_type", "parent_chat_id", "guild_id",
                                         "notifier_profile") if getattr(args, flag, None)]
             if unused:
                 raise NotPossible(f"--{unused[0].replace('_', '-')} is not used here: the destination is one you declared")
-            if args.delivery_mode not in (None, "notify"):
-                raise NotPossible("an update is a message; it does not start a turn (--delivery-mode notify)")
-            name = subscribe(orch, conn, tid, args.platform, args.chat_id, args.thread_id)
+            if _conversation(orch, args, principal, session_id):
+                mode = chats.subscribe(orch, conn, tid, principal, session_id, args.delivery_mode)["delivery_mode"]
+                emit(f"Subscribed this conversation to {tid}: " + {
+                    "notify": "it is told how the card goes on",
+                    "notify+wake": "it is told how the card goes on, and the end of the card or a stop wakes it",
+                    "wake": "the end of the card or a stop wakes it"}[mode] + _now(task))
+                return 0
+            name = subscribe(orch, conn, tid, args.platform or PLATFORM, args.chat_id, args.thread_id)
         except NotPossible as exc:
             return _err(f"kanban {action}: {exc}")
-        emit(f"Subscribed {PLATFORM}:{name} to {tid}"
-             + (f". The card is {task.status} now; you hear when it moves again" if task.status in {"done", "archived"}
-                else ""))
+        emit(f"Subscribed {PLATFORM}:{name} to {tid}" + _now(task))
     return 0
+
+
+def _now(task) -> str:
+    return (f". The card is {task.status} now; you hear when it moves again"
+            if task.status in {"done", "archived", "blocked", "review"} else "")
 
 
 # ── delivery ────────────────────────────────────────────────────────────────
@@ -230,6 +287,48 @@ def quiet(orch) -> bool:
 
     return is_night(quiet_hour(time.time()), start=setting_hour(orch, QUIET_START_SETTING, DEFAULT_QUIET_START),
                     end=setting_hour(orch, QUIET_END_SETTING, DEFAULT_QUIET_END))
+
+
+def due(conn, platform: str) -> list[tuple[str, str]]:
+    """The subscriptions of *platform* that have something to say now. The caller's pass holds the lock of
+    that platform, so whatever still says it is being sent was left by a hub that stopped."""
+    _initialize(conn)
+    now, own = int(time.time()), "IN" if platform == CONVERSATION else "NOT IN"
+    mine = f"{own} (SELECT chat_id FROM kanban_notify_subs WHERE platform = '{CONVERSATION}')"  # nosec B608 - fixed names
+    left = f"FROM {_TABLE} WHERE state IN ('sending', 'waking') AND chat {mine}"
+    if conn.execute(f"SELECT 1 {left}").fetchone():  # nosec B608
+        with kb.write_txn(conn):
+            conn.execute(f"UPDATE {_TABLE} SET at = ?, reason = CASE state WHEN 'waking' THEN "  # nosec B608
+                         "'the hub stopped during the turn; look at the conversation' ELSE "
+                         "'the hub stopped while it was sending' END, state = 'unknown' "
+                         f"WHERE state IN ('sending', 'waking') AND chat {mine}", (now,))
+    waiting = {(row["task_id"], row["chat"]) for row in conn.execute(
+        f"SELECT task_id, chat FROM {_TABLE} WHERE state IN ('waiting', 'held') AND next_at > ?", (now,))}  # nosec B608
+    marks = ",".join("?" for _ in KINDS)
+    return [(row["task_id"], row["chat_id"]) for row in conn.execute(
+        "SELECT s.task_id, s.chat_id FROM kanban_notify_subs s WHERE s.platform = ? AND EXISTS "
+        "(SELECT 1 FROM task_events e WHERE e.task_id = s.task_id AND e.id > s.last_event_id "
+        f"AND e.kind IN ({marks})) ORDER BY s.last_event_id", (platform, *KINDS))  # nosec B608 - only '?'
+        if (row["task_id"], row["chat_id"]) not in waiting]
+
+
+async def send(orch, adapter, text: str, place: dict) -> tuple[str, str | None, int]:
+    """Send one line to Telegram: ``(state, why, seconds to wait)``, where ``waiting`` surely did not arrive."""
+    outcome, token = delivery_ledger.begin_outcome()
+    try:
+        async with asyncio.timeout(_SEND_SECONDS):
+            arrived = bool(await adapter.send(text, plain=True, voice=False, **place))
+        why = outcome.kind or "no confirmation"
+    except Exception as exc:  # noqa: BLE001 -- it may have left before this
+        arrived, why, outcome.ambiguous = False, type(exc).__name__, True
+    finally:
+        delivery_ledger.end_outcome(token)
+    state = ("sent" if arrived else "waiting" if why in _NOT_ARRIVED and not outcome.partial and not outcome.ambiguous
+             else "unknown")
+    outbound._audit(orch, {"channel": PLATFORM, "chars": len(text), "source": "kanban", "delivered": arrived})
+    if not arrived:
+        logger.warning("a board update did not reach Telegram (%s): %s", why, state)
+    return state, None if arrived else why, outcome.retry_after
 
 
 class BoardUpdates:
@@ -277,22 +376,11 @@ class BoardUpdates:
 
             def look(conn):
                 _initialize(conn)
-                now = int(time.time())
                 if purge:
                     kbn.purge_stale_done_notify_subs(conn)
                     with kb.write_txn(conn):
                         forget(conn)
-                with kb.write_txn(conn):          # this pass holds the lock, so whoever was sending is gone
-                    conn.execute(f"UPDATE {_TABLE} SET state = 'unknown', reason = 'the hub stopped while it was "  # nosec B608
-                                 "sending', at = ? WHERE state = 'sending'", (now,))
-                waiting = {(row["task_id"], row["chat"]) for row in conn.execute(
-                    f"SELECT task_id, chat FROM {_TABLE} WHERE state = 'waiting' AND next_at > ?", (now,))}  # nosec B608
-                marks = ",".join("?" for _ in KINDS)
-                return [(row["task_id"], row["chat_id"]) for row in conn.execute(
-                    "SELECT s.task_id, s.chat_id FROM kanban_notify_subs s WHERE s.platform = ? AND EXISTS "
-                    "(SELECT 1 FROM task_events e WHERE e.task_id = s.task_id AND e.id > s.last_event_id "
-                    f"AND e.kind IN ({marks})) ORDER BY s.last_event_id", (PLATFORM, *KINDS))  # nosec B608 - only '?'
-                    if (row["task_id"], row["chat_id"]) not in waiting]
+                return due(conn, PLATFORM)
 
             return self._on(board, look)
         except Exception:
@@ -311,23 +399,9 @@ class BoardUpdates:
         if claimed is None:
             return None
         text, old, new = claimed
-        outcome, token = delivery_ledger.begin_outcome()
-        try:
-            async with asyncio.timeout(_SEND_SECONDS):
-                arrived = bool(await adapter.send(text, plain=True, voice=False, **target.kwargs))
-            why = outcome.kind or "no confirmation"
-        except Exception as exc:  # noqa: BLE001 -- it may have left before this
-            arrived, why, outcome.ambiguous = False, type(exc).__name__, True
-        finally:
-            delivery_ledger.end_outcome(token)
-        state = ("sent" if arrived else "waiting" if why in _NOT_ARRIVED and not outcome.partial and not outcome.ambiguous
-                 else "unknown")
-        await asyncio.to_thread(self._on, board, lambda conn: _settle(
-            conn, task_id, chat, state, None if arrived else why, old, new, outcome.retry_after))
-        outbound._audit(self.orch, {"channel": PLATFORM, "chars": len(text), "source": "kanban", "delivered": arrived})
-        if not arrived:
-            logger.warning("a board update did not reach Telegram (%s): %s", why, state)
-        return arrived
+        state, why, retry_after = await send(self.orch, adapter, text, target.kwargs)
+        await asyncio.to_thread(self._on, board, lambda conn: _settle(conn, task_id, chat, state, why, old, new, retry_after))
+        return state == "sent"
 
 
 def _claim(conn, board, task_id, chat) -> tuple[str, int, int] | None:
@@ -350,32 +424,50 @@ def _claim(conn, board, task_id, chat) -> tuple[str, int, int] | None:
 
 
 def _settle(conn, task_id, chat, state, why, old, new, retry_after) -> None:
-    now = int(time.time())
     with kb.write_txn(conn):
-        row = conn.execute(f"SELECT tries FROM {_TABLE} WHERE task_id = ? AND chat = ?",  # nosec B608
-                           (task_id, chat)).fetchone()
-        if row is None:                                     # unsubscribed while it was on its way
-            return
-        tries = row["tries"] + 1 if state == "waiting" else 0
-        wait = max(int(retry_after or 0), min(_LONGEST_WAIT, 30 * 2 ** min(tries, 10))) if state == "waiting" else 0
+        if conn.execute(f"SELECT 1 FROM {_TABLE} WHERE task_id = ? AND chat = ?", (task_id, chat)).fetchone() is None:  # nosec B608
+            return                                          # unsubscribed while it was on its way
         if state == "waiting":
             kbn._cas_cursor(conn, kbn._sub_key(task_id, PLATFORM, chat, None), old, new)
-        conn.execute(f"UPDATE {_TABLE} SET state = ?, reason = ?, tries = ?, next_at = ?, at = ? "  # nosec B608
-                     "WHERE task_id = ? AND chat = ?", (state, why, tries, now + wait if wait else 0, now, task_id, chat))
+        record(conn, task_id, chat, state, why, new, retry_after)
+
+
+def record(conn, task_id, chat, state, why, event_id, retry_after=0) -> None:
+    """Inside the caller's write: how the update of one subscription stands. One that is tried again
+    waits longer each time, up to an hour."""
+    now, again = int(time.time()), state in {"waiting", "held"}
+    row = conn.execute(f"SELECT tries FROM {_TABLE} WHERE task_id = ? AND chat = ?", (task_id, chat)).fetchone()  # nosec B608
+    tries = (row["tries"] if row else 0) + 1 if again else 0
+    wait = max(int(retry_after or 0), min(_LONGEST_WAIT, 30 * 2 ** min(tries, 10))) if again else 0
+    conn.execute(f"INSERT INTO {_TABLE} (task_id, chat, state, event_id, tries, next_at, reason, at) "  # nosec B608
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(task_id, chat) DO UPDATE SET state = excluded.state, "
+                 "event_id = excluded.event_id, tries = excluded.tries, next_at = excluded.next_at, "
+                 "reason = excluded.reason, at = excluded.at",
+                 (task_id, chat, state, event_id, tries, now + wait if wait else 0, why, now))
 
 
 def _message(conn, board: str, task, events) -> str:
-    """What happened to a card, short and without credentials. The words of an agent that never leaves
-    this computer stay here."""
+    """What happened to a card, short and without credentials."""
+    title, lines = changes(conn, task, events)
+    return "\n".join([f"Board update: {title}", *lines, f"Card {task.id} on the board {board}"])
+
+
+def kept_here(conn, task) -> str | None:
+    """The agent that never leaves this computer and has a part in the card, if there is one."""
     from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
 
     people = {task.assignee, task.created_by, *(run.profile for run in kb.list_runs(conn, task.id))}
-    private = sorted(name for name in people if name in LOCAL_ONLY_AGENTS)
-    lines = [_event_line(conn, task, event, silent=bool(private)) for event in events[-_MAX_LINES:]]
+    return min((name for name in people if name in LOCAL_ONLY_AGENTS), default=None)
+
+
+def changes(conn, task, events, limit: int = 400) -> tuple[str, list[str]]:
+    """The title of a card and what happened to it, each detail at most *limit* long. The words of an
+    agent that never leaves this computer stay here."""
+    private = kept_here(conn, task)
+    lines = [_event_line(conn, task, event, silent=bool(private), limit=limit) for event in events[-_MAX_LINES:]]
     if len(events) > _MAX_LINES:
         lines.insert(0, f"({len(events) - _MAX_LINES} earlier changes are in the card's history)")
-    title = f"a card of {private[0]}, whose text stays on this computer" if private else _short(task.title, 160)
-    return "\n".join([f"Board update: {title}", *lines, f"Card {task.id} on the board {board}"])
+    return f"a card of {private}, whose text stays on this computer" if private else _short(task.title, 160), lines
 
 
 def _short(text, limit: int) -> str:
@@ -385,7 +477,7 @@ def _short(text, limit: int) -> str:
     return said if len(said) <= limit else said[:limit].rstrip() + "…"
 
 
-def _event_line(conn, task, event, *, silent: bool) -> str:
+def _event_line(conn, task, event, *, silent: bool, limit: int) -> str:
     said = event.payload or {}
     kind, detail = event.kind, ""
     # The words of the run, not the event's: those are cut, and half a credential is not recognised.
@@ -407,5 +499,5 @@ def _event_line(conn, task, event, *, silent: bool) -> str:
         what, detail = "Ready for review", (run.summary if run is not None else None) or said.get("summary")
     else:
         what, detail = "Sent back with changes", said.get("reason")
-    detail = "" if silent else _short(detail, 400)
+    detail = "" if silent else _short(detail, limit)
     return f"{what}: {detail}" if detail else f"{what}."

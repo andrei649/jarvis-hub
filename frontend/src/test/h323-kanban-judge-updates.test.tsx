@@ -85,3 +85,11 @@ it('subscribes the chat and says when an update may not have arrived, or cannot 
   homes = { channels: [{ platform: 'telegram', configured: false, reason: 'no owner chat is configured (autonomy.owner_chat_id)' }], subscribed: [], updates: [] };
   expect(await (await drawer()).findByText(/Updates cannot be sent now: no owner chat is configured/)).toBeTruthy();
 });
+
+it('names a conversation that is woken by the card, and why it has not been told yet (H472)', async () => {
+  homes = { channels: [{ platform: 'telegram', configured: true }], subscribed: ['chat s_desk (wakes it)'],
+    updates: [{ to: 'session:s_desk', mode: 'notify+wake', state: 'held', reason: 'plan mode is on' }] };
+  const page = await drawer();
+  expect(await page.findByText('Subscribed: chat s_desk (wakes it)')).toBeTruthy();
+  expect(page.getByText('A chat that asked about this card is not told yet: plan mode is on')).toBeTruthy();
+});

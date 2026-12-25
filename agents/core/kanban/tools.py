@@ -1028,8 +1028,10 @@ def _handle_create(args: dict, **kw) -> str:
 
 
 def _resolve_notify_target() -> dict[str, Any] | None:
-    # No ambient Hermes channel identity. The Nerva channel subscriber is not bound yet.
-    return None
+    """The conversation that the authenticated caller speaks in, when the owner turned that on. A worker's
+    scope never has one."""
+    context = require_context()
+    return dict(context.notify) if context.notify and context.task_id is None and not context.delegated else None
 
 def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
     """Subscribe the calling session to completion/block events; True iff a row was
