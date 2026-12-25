@@ -395,3 +395,12 @@ def test_a_no_at_the_provider_ends_the_command_with_the_reason(owner, monkeypatc
 
     done = terminal(owner, "accounts", "connect", "gmail", opens=refuse, monkeypatch=monkeypatch)
     assert done.code == 1 and "Google did not allow the sign-in" in done.err
+
+
+def test_a_hub_that_restarts_while_the_terminal_waits_is_named_as_the_reason(owner, monkeypatch):
+    def restart(_address):
+        oauth._flows.clear()
+        oauth._outcomes.clear()
+
+    done = terminal(owner, "accounts", "connect", "gmail", opens=restart, monkeypatch=monkeypatch)
+    assert done.code == 1 and "restarted" in done.err and "another sign-in" not in done.err

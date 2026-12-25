@@ -226,7 +226,10 @@ def _wait_for_the_hub(ctx, client, service: str, start: dict) -> int:
 
     until = time.monotonic() + WAIT
     while time.monotonic() < until:
-        now = (_rows(client).get(service) or {}).get("sign_in") or {}
+        now = (_rows(client).get(service) or {}).get("sign_in")
+        if not now:
+            ctx.err.write("the hub was restarted, and this sign-in ended with it: run the command again\n")
+            return EXIT_FAILED
         if now.get("id") != start["id"]:
             ctx.err.write("another sign-in to this account was started; this one was given up\n")
             return EXIT_FAILED
@@ -239,7 +242,8 @@ def _wait_for_the_hub(ctx, client, service: str, start: dict) -> int:
         if now.get("state") == "expired":
             break
         time.sleep(1)
-    ctx.err.write("the sign-in was not finished in time; nothing was signed in\n")
+    ctx.err.write("the sign-in ended before it was finished: ten minutes passed, or the account was disconnected "
+                  "or its app changed; nothing was signed in\n")
     return EXIT_FAILED
 
 

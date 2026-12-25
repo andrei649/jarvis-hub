@@ -586,7 +586,7 @@ function ResilienceTab({ data, onRefresh }) {
   );
 }
 
-function OAuthTab({ data, onRefresh, onConnect, onRefreshService }) {
+function OAuthTab({ data, signIn, onRefresh, onConnect, onRefreshService }) {
   if (!data) return h('div', { className: 'sys-loading' }, 'Loading OAuth status...');
 
   return h('div', { className: 'sys-tab-content' },
@@ -613,16 +613,18 @@ function OAuthTab({ data, onRefresh, onConnect, onRefreshService }) {
                     className: 'sys-btn sys-btn-primary',
                     onClick: () => onRefreshService(key),
                   }, 'Force Refresh')
-                : !svc.auth_url
-                ? h('span', null, svc.needs && svc.needs.length ? 'Set ' + svc.needs.join(', ') + ' first' : '')
+                : svc.needs && svc.needs.length
+                ? h('span', null, 'Set ' + svc.needs.join(', ') + ' first')
                 : h('button', {
                     className: 'sys-btn sys-btn-success',
-                    onClick: () => onConnect(svc.auth_url),
+                    onClick: () => onConnect(key),
                   }, 'Connect')
             )
           )
         )
-      )
+      ),
+      signIn && h('div', { role: 'status', style: { marginTop: '8px' } }, signIn.said,
+        signIn.url && h('a', { href: signIn.url, target: '_blank', rel: 'noopener noreferrer' }, ' Open the page'))
     )
   );
 }
@@ -696,6 +698,7 @@ function SystemsPanel({ agents, onRefresh, onPluginToggle }) {
   const [securityData, setSecurityData] = useState(null);
   const [benchData, setBenchData] = useState(null);
   const [oauthData, setOauthData] = useState(null);
+  const [signIn, setSignIn] = useState(null);
   const [oracleData, setOracleData] = useState(null);
   const [oracleConflicts, setOracleConflicts] = useState([]);
 
@@ -816,6 +819,21 @@ function SystemsPanel({ agents, onRefresh, onPluginToggle }) {
     } catch (err) { console.error('Failed to refresh service token:', err); }
   };
 
+  // H188: the hub begins a sign-in only when asked to; reading the status gives no address.
+  const handleOAuthConnect = async (service) => {
+    setSignIn(null);
+    try {
+      const started = await window.adminFetch(`/api/oauth/${service}/connect`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (!started.returns_here) {     // that browser ends on an address this page cannot take
+        setSignIn({ said: 'This browser is not on the hub\'s computer. Connect in the main interface: Console, Connect, Integrations.' });
+        return;
+      }
+      setSignIn({ said: 'Finish in the page that opened, then press \u21BB.', url: started.url });
+      window.open(started.url, '_blank', 'noopener');
+    } catch (err) { setSignIn({ said: 'Not started: ' + err.message }); }
+  };
+
   const handleOracleSync = async () => {
     try {
       setOracleData(prev => prev ? { ...prev, sync_active: true } : null);
@@ -904,7 +922,8 @@ function SystemsPanel({ agents, onRefresh, onPluginToggle }) {
       activeTab === 'oauth' && h(OAuthTab, {
         data: oauthData,
         onRefresh: fetchOauth,
-        onConnect: (url) => window.open(url, '_blank'),
+        signIn,
+        onConnect: handleOAuthConnect,
         onRefreshService: handleOAuthRefreshService,
       }),
       activeTab === 'oracle' && h(OracleTab, {

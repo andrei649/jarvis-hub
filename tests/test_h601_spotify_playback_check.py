@@ -128,6 +128,20 @@ def test_a_request_that_spotify_took_and_no_device_carried_out_is_not_called_pla
     assert done.code == 1 and "does not report that the device plays" in done.err and "Not passed." in done.out
 
 
+def test_a_pause_that_the_device_did_not_carry_out_is_not_called_paused(spotify, monkeypatch):
+    spotify.sign_in()
+    room = spotify._room
+
+    def ignores_a_pause(request, what):
+        spotify.deaf = what == "/pause"
+        return room(request, what)
+
+    monkeypatch.setattr(spotify, "_room", ignores_a_pause)
+    done = spotify.check("y", "y", "n", args=("--device", "ph1"))
+    assert ("PUT", "pause") in spotify.player() and spotify.playing["is_playing"]
+    assert done.code == 1 and "still reports that it plays" in done.err and "is paused" not in done.out
+
+
 def test_sound_the_owner_does_not_hear_does_not_pass_and_is_paused_all_the_same(spotify):
     spotify.sign_in()
     done = spotify.check("y", "n", "y", "n", args=("--device", "ph1"))

@@ -557,7 +557,7 @@ Why this is yours: it needs your Google account, a Google Cloud project and your
 3. Create credentials: **OAuth client ID**, type **Web application**, authorised redirect URI exactly `http://127.0.0.1:8080/api/oauth/callback`. If your hub runs on another port, use the address that the Gmail row in step 5 shows.
 4. Leave `GMAIL_ACCESS_TOKEN` and `GOOGLE_CALENDAR_TOKEN` empty in `.env`, because a value there is used instead of the sign-in.
 5. On the computer that runs the hub open **Connect**, then **Integrations**. Under **Accounts you sign in to** find **Gmail**. Type the client id and the client secret and press **save the app**. Then press **connect**, approve both permissions on Google's page and leave every box ticked. The page that opens must say that Gmail and Google Calendar are connected.
-6. Go back to Nerva and press **I signed in, check**.
+6. Go back to Nerva. The Gmail row changes to `connected` by itself within a few seconds.
 7. Use test data only. Send yourself a mail with the subject `nerva check` and add a calendar event `nerva check` for later today. Ask in chat `what is in my inbox` and `what is on my calendar today`.
 
 It worked if both rows read `connected` and the two answers name the test mail and the test event. A Google 403 in the hub log means that a permission was not granted. `redirect_uri_mismatch` means that the address in step 3 differs.
