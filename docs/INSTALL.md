@@ -23,8 +23,9 @@ The official download and support addresses, and how to check a download:
 
 ## Linux / macOS
 
-**Apple Silicon (M-series)** is supported. macOS is checked by the community, not by CI, and a
-report from a real run on an M-series Mac is still wanted.
+**Apple Silicon (M-series)** is supported. On macOS, CI runs only the parts that touch the
+system itself; the rest is checked by the community, and a report from a real run on an
+M-series Mac is still wanted.
 
 Hosted one-liner (clones into `~/nerva`, or `$NERVA_DIR`):
 

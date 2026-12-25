@@ -20,8 +20,9 @@ complet local cu un GPU de 8+ GB sau un Mac cu chip M (memorie unificată) și n
 
 ### Merge pe macOS / Apple Silicon (M1–M4)?
 Instalarea `./install.sh` acoperă **Linux și macOS**, iar un Mac cu chip M (memorie unificată) e o
-gazdă foarte bună pentru modele locale. **Apple Silicon (seria M) e suportat.** macOS e verificat de
-comunitate, nu în CI, și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M. Dacă ai
+gazdă foarte bună pentru modele locale. **Apple Silicon (seria M) e suportat.** Pe macOS, CI rulează
+doar părțile care ating sistemul; restul e verificat de comunitate, și încă ne dorim un raport de la
+o rulare reală pe un Mac cu chip M. Dacă ai
 unul și vrei să testezi, spune.
 
 ### De ce Windows 11 și nu Windows 10?

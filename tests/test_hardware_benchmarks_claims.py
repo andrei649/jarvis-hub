@@ -23,12 +23,12 @@ PLACEHOLDER = "— to measure —"
 CLAIM_PAGES = ("README.md", "docs/COMPATIBILITY.md")
 
 APPLE_EN = (
-    "Apple Silicon (M-series) is supported. macOS is checked by the community, not by CI, "
-    "and a report from a real run on an M-series Mac is still wanted."
+    "Apple Silicon (M-series) is supported. On macOS, CI runs only the parts that touch the system itself; "
+    "the rest is checked by the community, and a report from a real run on an M-series Mac is still wanted."
 )
 APPLE_RO = (
-    "Apple Silicon (seria M) e suportat. macOS e verificat de comunitate, nu în CI, "
-    "și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M."
+    "Apple Silicon (seria M) e suportat. Pe macOS, CI rulează doar părțile care ating sistemul; "
+    "restul e verificat de comunitate, și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M."
 )
 # The pages a tester is sent to. They need the statement even if they stop naming the chips.
 APPLE_PAGES = {

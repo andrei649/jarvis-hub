@@ -95,8 +95,9 @@ publicul pentru care privatul-local contează.
   furnizorul, nu trece prin niciun server de-al meu. Open-source, verificabil. (întrebat de mai mulți)
 - **Merge cu abonamentul ChatGPT/Claude?** Nu — abonamentul de chat ≠ acces API. Ai nevoie de
   cheie de platformă cu billing, sau mergi complet local.
-- **macOS / Apple Silicon?** Apple Silicon (seria M) e suportat. macOS e verificat de comunitate,
-  nu în CI, și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M.
+- **macOS / Apple Silicon?** Apple Silicon (seria M) e suportat. Pe macOS, CI rulează doar
+  părțile care ating sistemul; restul e verificat de comunitate, și încă ne dorim un raport de la
+  o rulare reală pe un Mac cu chip M.
 - **Windows 10?** Nu — EOL din oct. 2025. Matrice: Win 11 / Linux / macOS.
 - **OpenRouter / OpenAI-compatible / local?** Deja integrat (OpenRouter + `/model <id>`, LM Studio,
   Ollama, `base_url` custom).

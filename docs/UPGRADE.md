@@ -26,7 +26,9 @@ checks the new version on your data and goes back by itself if it does not come 
 - With no signing key pinned (below), it takes the newest commit without checking a signature, as
   `git pull` does, and says so. With one pinned, an unsigned commit is refused.
 
-**macOS and Linux:** the same program is `python3 scripts/update_repair.py --update`.
+**macOS and Linux:** the same program is `python3 scripts/update_repair.py --update`. Apple Silicon
+(M-series) is supported. On macOS, CI runs only the parts that touch the system itself; the rest is
+checked by the community, and a report from a real run on an M-series Mac is still wanted.
 
 **Any OS (manual):**
 ```bash

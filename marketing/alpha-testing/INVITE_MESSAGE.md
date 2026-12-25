@@ -62,7 +62,7 @@ It is a first release (1.0), and this is not a public launch. I need people who 
 
 You need Windows 11, Linux or macOS (Apple Silicon), and either hardware for a local model in LM Studio/Ollama (an 8 GB VRAM GPU, or an M-series Mac with unified memory) or your own billed API key for OpenAI, Anthropic, or Google.
 
-Apple Silicon (M-series) is supported. macOS is checked by the community, not by CI, and a report from a real run on an M-series Mac is still wanted.
+Apple Silicon (M-series) is supported. On macOS, CI runs only the parts that touch the system itself; the rest is checked by the community, and a report from a real run on an M-series Mac is still wanted.
 
 If you are interested, send me `Jarvis alpha`.
 
