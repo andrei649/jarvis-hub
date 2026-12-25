@@ -96,7 +96,10 @@ class JsonRpcConnection:
     async def _send(self, message: dict[str, Any]) -> None:
         if self.closed:
             raise ConnectionClosed()
-        data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        try:
+            data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        except UnicodeEncodeError:              # half an emoji, say in an id of the peer's: as an escape it goes back exactly
+            data = json.dumps(message, separators=(",", ":")).encode("ascii") + b"\n"
         async with self._write_lock:
             try:
                 self._writer.write(data)
@@ -164,7 +167,7 @@ class JsonRpcConnection:
     async def _dispatch(self, line: bytes) -> None:
         try:
             message = json.loads(line)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             await self._safe_send({"jsonrpc": "2.0", "id": None,
                                    "error": RpcError(PARSE_ERROR, "parse error").to_dict()})
             return

@@ -12,6 +12,8 @@ over the program's stdin and stdout, gives it one task, and turns what it report
   option for this one time. "Always" is never chosen: what is remembered in the program, the owner cannot see
   or take back here.
 
+* What the program writes reaches the hub as text that can be stored: an emoji cut between two messages is put together.
+
 Standard library only, as the rest of this package.
 """
 from __future__ import annotations
@@ -20,10 +22,11 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from ..whole_text import whole_text
 from . import PROTOCOL_VERSION
 from .jsonrpc import METHOD_NOT_FOUND, ConnectionClosed, JsonRpcConnection, RpcError
 
@@ -102,7 +105,8 @@ def project(update: object) -> Event | None:
         return Event("text" if kind == "agent_message_chunk" else "thought", text[:MAX_TEXT]) if text else None
     if kind in ("tool_call", "tool_call_update"):
         call_id = _line(update.get("toolCallId"), 80)
-        event = _STATUS.get(update.get("status") or ("pending" if kind == "tool_call" else ""), "")
+        status = update.get("status") or ("pending" if kind == "tool_call" else "")
+        event = _STATUS.get(status, "") if isinstance(status, str) else ""
         if not call_id or not (event or update.get("title") or update.get("kind")):
             return None
         rows = update.get("locations")
@@ -164,6 +168,7 @@ class AgentHost:
         self._session = ""
         self._outcome = Outcome("")
         self._known: dict[str, Event] = {}
+        self._half: dict[str, str] = {}
         self.name = self.version = ""
 
     async def __aenter__(self) -> AgentHost:
@@ -203,7 +208,7 @@ class AgentHost:
 
     async def work(self, text: str) -> Outcome:
         """Give it *text* and wait until it says that it is done."""
-        self._outcome = Outcome("")
+        self._outcome, self._half = Outcome(""), {}
         try:
             answer = await self._link.request("session/prompt", {
                 "sessionId": self._session, "prompt": [{"type": "text", "text": text}]})
@@ -214,6 +219,7 @@ class AgentHost:
         except ConnectionClosed:
             raise AgentRefused("ended", "it ended in the middle of the task") from None
         stop = answer.get("stopReason") if isinstance(answer, dict) else None
+        self._outcome.text = whole_text(self._outcome.text + self._half.pop("text", ""))[:MAX_TEXT]
         self._outcome.stop = stop if stop in ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled") else "end_turn"
         return self._outcome
 
@@ -232,6 +238,10 @@ class AgentHost:
             counts["other"] = counts.get("other", 0) + 1
             return
         counts[event.kind] = counts.get(event.kind, 0) + 1
+        if event.kind in ("text", "thought"):
+            event = self._joined(event)
+            if not event.text:
+                return
         if event.kind == "text":
             self._outcome.text = (self._outcome.text + event.text)[:MAX_TEXT]
         elif event.kind == "usage":
@@ -239,6 +249,13 @@ class AgentHost:
         elif event.kind == "tool":
             event = self._whole(event)
         self._seen(event)
+
+    def _joined(self, event: Event) -> Event:
+        """A message may end in the first half of an emoji: that half waits for the next message of its kind."""
+        text = self._half.pop(event.kind, "") + event.text
+        if "\ud800" <= text[-1] <= "\udbff":
+            text, self._half[event.kind] = text[:-1], text[-1]
+        return replace(event, text=whole_text(text))
 
     def _whole(self, event: Event) -> Event:
         """An update of a call names only what changed: the rest is what was said of it before."""

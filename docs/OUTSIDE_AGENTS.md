@@ -30,7 +30,8 @@ names adapters, `codex-acp` and `claude-agent-acp`, which are programs of their 
 `--host` names what the program may reach, once for each host. An entry covers the host and everything below it; `*.example.com` is a
 pattern, `example.com:443` one port. The hosts above are examples: a run says which hosts it asked for and did not get. For a model on
 this computer write the port, for example `--host localhost:11434`. A name that leads to this computer or into your home network is
-refused unless the entry names that very host, and Nerva's own port is refused always.
+refused unless the entry names that very host. The port Nerva itself answers on (`JARVIS_PORT`) is refused on every address of this
+computer, whatever name leads there. A web server you put in front of Nerva has a port of its own: do not list that one.
 
 `--show FOLDER` lets the program read a folder outside the project. Your home folder and Nerva's data cannot be shown.
 

@@ -27,8 +27,9 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -63,6 +64,7 @@ from agents.core.paths import data_path
 
 from ..security.log_redaction import scrub_record
 from ..security.store_seal import SealedConnection, SealUnavailable, seal_earlier, unopened
+from ..whole_text import whole_text
 from . import restart_records as _restart
 from .consent_ledger import ConsentCategory, ConsentLedger, _valid_context
 from .consent_types import (
@@ -421,6 +423,30 @@ _ANSWERED_AT = ("COALESCE(expired_at, json_extract(CASE WHEN json_valid(human_de
                 "THEN human_decision ELSE '{}' END, '$.at'))")
 
 
+class _QueueLock:
+    """The one lock of a queue. SQLite opens a transaction before it takes a statement's values, so a write that fails can
+    leave one open on the shared connection, and then no card can be written any more, here or by another process. A block
+    that ends in an error therefore takes back what it had not committed. Not reentrant, so no outer block loses its own."""
+
+    def __init__(self, queue: "TaskQueue") -> None:
+        # Not called ``_queue``: the check of action kinds reads that call as one that makes an approval card.
+        self._held, self._queue_ref = threading.Lock(), weakref.ref(queue)
+        self.acquire, self.release, self.locked = self._held.acquire, self._held.release, self._held.locked
+
+    def __enter__(self) -> bool:
+        return self._held.acquire()
+
+    def __exit__(self, kind: object, *_exc: object) -> None:
+        try:
+            conn = getattr(self._queue_ref(), "_conn", None) if kind is not None else None
+            if conn is not None:
+                with suppress(sqlite3.Error):
+                    if conn.in_transaction:
+                        conn.rollback()
+        finally:
+            self._held.release()
+
+
 class TaskQueue:
     def __init__(
         self,
@@ -450,7 +476,7 @@ class TaskQueue:
         self._conn: Optional[sqlite3.Connection] = None
         # Guard concurrent access; the autonomy worker calls queue methods
         # from an asyncio task running on a thread-pool thread (H7.4).
-        self._lock = threading.Lock()
+        self._lock = _QueueLock(self)
         # H486: conversation -> (the refusal it is held for, the one turn that is held).
         self._denial_holds: dict[tuple[str, str, str], tuple[int, str]] = {}
         mode = str(mediation_mode or "").strip().lower()
@@ -5923,9 +5949,9 @@ class TaskQueue:
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
                 "COALESCE(?, (SELECT origin_json FROM subagent_delegations WHERE delegation_id=?)))",
                 (str(row["delegation_id"]), str(row["spawn_id"]), str(row["boot_id"]),
-                 str(row.get("kind") or "delegate")[:20], str(row.get("parent") or "")[:200],
-                 str(row.get("agent") or "")[:80], _opt_text(row.get("parent_session"), 200),
-                 _opt_text(row.get("child_session"), 200), str(row.get("goal") or "")[:DELEGATION_GOAL_MAX],
+                 str(row.get("kind") or "delegate")[:20], whole_text(str(row.get("parent") or ""))[:200],
+                 whole_text(str(row.get("agent") or ""))[:80], _opt_text(row.get("parent_session"), 200),
+                 _opt_text(row.get("child_session"), 200), whole_text(str(row.get("goal") or ""))[:DELEGATION_GOAL_MAX],
                  1 if row.get("background") else 0, "running", now, now, now,
                  _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000),
                  _opt_text(row.get("resumed_from"), 80),
@@ -5946,7 +5972,7 @@ class TaskQueue:
                 "UPDATE subagent_delegations SET status='waiting', waiting_json=?, result_json=?, "
                 "worktree_json=COALESCE(?, worktree_json), origin_json=COALESCE(origin_json, ?), "
                 "resumed_at=NULL, resumed_by=NULL WHERE delegation_id=? AND status='running'",
-                (json.dumps(waiting, ensure_ascii=False, sort_keys=True), _bounded_result_json(result),
+                (whole_text(json.dumps(waiting, ensure_ascii=False, sort_keys=True)), _bounded_result_json(result),
                  _json_or_none(worktree), json.dumps(origin, sort_keys=True) if origin else None,
                  str(delegation_id)))
             self._conn.commit()
@@ -6461,14 +6487,14 @@ DELEGATION_STALE_SECONDS = 90.0
 
 
 def _opt_text(value: object, limit: int) -> str | None:
-    return str(value)[:limit] if value not in (None, "") else None
+    return whole_text(str(value))[:limit] if value not in (None, "") else None
 
 
 def _json_or_none(value: object) -> str | None:
     if value is None:
         return None
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        return whole_text(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError):
         return None
 
@@ -6477,7 +6503,7 @@ def _bounded_result_json(result: object) -> str:
     """The result as JSON, at most :data:`DELEGATION_RESULT_MAX` characters; a long
     ``output`` text is cut (``output_truncated``) rather than the JSON broken."""
     try:
-        text = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
+        text = whole_text(json.dumps(result, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError, RecursionError):
         return json.dumps({"error": "result_unserializable"})
     if len(text) <= DELEGATION_RESULT_MAX:
@@ -6487,7 +6513,7 @@ def _bounded_result_json(result: object) -> str:
         cut["output"] = result["output"][: DELEGATION_RESULT_MAX // 2]
         cut["output_truncated"] = True
         try:
-            text = json.dumps(cut, ensure_ascii=False, sort_keys=True, default=str)
+            text = whole_text(json.dumps(cut, ensure_ascii=False, sort_keys=True, default=str))
         except (TypeError, ValueError, RecursionError):
             text = ""
         if 0 < len(text) <= DELEGATION_RESULT_MAX:

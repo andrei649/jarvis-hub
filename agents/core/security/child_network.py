@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core import outbound, settings_db
+from agents.core.env_config import env_int
 
 from . import website_policy
 
@@ -77,6 +78,8 @@ SHARED = "address_of_refused_website"
 #: A host that is not on the list of this one program, and a name of that list that leads home.
 NOT_ITS_OWN = "host_not_on_this_programs_list"
 LEADS_HOME = "name_leads_into_the_home_network"
+#: The port the hub itself answers on, whatever name of this computer was used for it.
+HUBS_PORT = "nervas_own_port"
 #: The addresses of the refused names are still being asked for, for the first time.
 NOT_YET = "refused_websites_not_looked_up_yet"
 #: Egress rows of a program's connections are named after it: ``child:terminal:local-host``.
@@ -120,8 +123,8 @@ class ChildNetworkRefused(OSError):
 
 class Reach:
     """The only hosts one program may reach (H421): a host with everything below it, a pattern (``*.example.com``), or a
-    host with one port. A name reaches the internet only; what is at home, the entry has to name itself, and for this
-    computer the port too, because the hub is behind one of its ports. Raises ``ValueError`` for what is no host."""
+    host with one port. A name reaches the internet only; what is at home, the entry has to name itself, and for a loopback
+    address of this computer the port too. The hub's own port no entry opens. Raises ``ValueError`` for what is no host."""
 
     def __init__(self, entries: Iterable[str]) -> None:
         self._rules = tuple(self._read(entry) for entry in entries)
@@ -149,7 +152,9 @@ class Reach:
         entries = self._entries(host, port)
         if not entries:
             return NOT_ITS_OWN
-        for address in addresses:
+        for address in map(_reached, addresses):
+            if port == env_int("JARVIS_PORT", 8080) and _own(address):
+                return HUBS_PORT
             if ipaddress.ip_address(address).is_loopback:
                 if not self.names(host, port) or not any(only for _rule, only in entries):
                     return LEADS_HOME
@@ -269,6 +274,8 @@ def refusal_message(host: str, reason: str) -> str:
     elif reason == LEADS_HOME:
         why = ("that name leads to this computer or the home network, and the owner's list for this program does not "
                "say that it may go there")
+    elif reason == HUBS_PORT:
+        why = "that is Nerva's own port on this computer, which no outside agent may reach"
     else:
         why = "the owner's list of refused websites cannot be read"
     return f"Nerva refused the connection to {host}: {why}."
@@ -779,6 +786,18 @@ def _parse_head(head: bytes) -> tuple[str, str, int, bytes]:
     path = match[2] if match[2].startswith("/") else "/" + match[2]
     sent = [f"{method} {path} {version}", f"Host: {match[1]}", *kept, "Connection: close", "", ""]
     return method, host, port, "\r\n".join(sent).encode("latin-1")
+
+
+def _own(address: str) -> bool:
+    """*address* is one of this computer's: only such a one can be listened on here."""
+    if ipaddress.ip_address(address).is_loopback:
+        return True
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((address, 0))
+        return True
+    except OSError:
+        return False
 
 
 def _reached(address: str) -> str:

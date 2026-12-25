@@ -93,6 +93,7 @@ from .security.log_redaction import scrub_record
 from .security.store_scrub import scrub_stored_text
 from .tool_rpc import bind_sync_thread_sink, current_tool_turn, reset_sync_thread_sink
 from .turn_approvals import child_approvals
+from .whole_text import whole_text
 
 logger = logging.getLogger("jarvis.subagents")
 
@@ -885,7 +886,7 @@ class Transcript:
                 if self.path is None or self._truncated:
                     pass
                 else:
-                    line = json.dumps(scrub_record(row), ensure_ascii=False, sort_keys=True, default=str) + "\n"
+                    line = whole_text(json.dumps(scrub_record(row), ensure_ascii=False, sort_keys=True, default=str)) + "\n"
                     if self._count > TRANSCRIPT_MAX_EVENTS or self._bytes + len(line) > TRANSCRIPT_MAX_BYTES:
                         self._truncated = True
                         line = json.dumps({"seq": self._count, "at": row["at"], "type": "truncated"}) + "\n"
@@ -1889,7 +1890,7 @@ class SubAgentManager:
 
         def write() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(scrub_record(body), ensure_ascii=False, indent=1, default=str),
+            path.write_text(whole_text(json.dumps(scrub_record(body), ensure_ascii=False, indent=1, default=str)),
                             encoding="utf-8")
 
         try:

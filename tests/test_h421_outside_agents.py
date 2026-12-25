@@ -6,6 +6,7 @@ the network gate of this computer, in a worktree of a real repository.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import pytest
 import pytest_asyncio
 
 from agents.core import outside_agents, worktrees
-from agents.core.acp.client import Event, project
+from agents.core.acp.client import ALLOW, AgentHost, Event, project
 from agents.core.outside_agents import OutsideAgents, OutsideRefused, confined, message
 from agents.core.security import child_network
 from agents.core.subagents import RUNTIME_KIND, SubAgentManager
@@ -59,9 +60,135 @@ def test_each_update_of_the_protocol_becomes_one_event(update, event):
     {"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AAAA"}}, {"sessionUpdate": "agent_message_chunk", "content": "bare"},
     {"sessionUpdate": "tool_call", "title": "no id"}, {"sessionUpdate": "tool_call_update", "toolCallId": "c"}, {"sessionUpdate": "plan", "entries": "x"},
     {"sessionUpdate": "something_of_next_year", "content": {"type": "text", "text": "x"}},
+    *({"sessionUpdate": kind, "toolCallId": "c", "status": odd} for kind in ("tool_call", "tool_call_update") for odd in (["x"], {"a": 1}, 7, "done")),
 ])
 def test_what_has_no_meaning_here_is_no_event(update):
     assert project(update) is None
+
+
+@pytest.mark.parametrize("odd", [["completed"], {"a": 1}, 7, "done"])
+def test_a_status_that_is_no_word_of_the_protocol_takes_no_event_away(odd):
+    """The update still says which tool it is about, so it is told."""
+    for kind in ("tool_call", "tool_call_update"):
+        assert project({"sessionUpdate": kind, "toolCallId": "c", "title": "Look", "kind": odd, "status": odd}) == Event("tool", "Look", "tool_started", "other", "c")
+    assert project({"sessionUpdate": "plan", "entries": [{"content": "look", "status": odd}]}) == Event("plan", steps=(("look", "pending"),))
+
+
+WHOLE = (
+    {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}},
+    {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "x"}},
+    {"sessionUpdate": "tool_call", "toolCallId": "c", "title": "x", "kind": "read", "status": "pending", "locations": [{"path": "a"}]},
+    {"sessionUpdate": "tool_call_update", "toolCallId": "c", "title": "x", "kind": "read", "status": "completed", "locations": [{"path": "a"}]},
+    {"sessionUpdate": "plan", "entries": [{"content": "x", "status": "pending"}]},
+    {"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": 1, "currency": "USD"}},
+)
+
+
+def with_each_value_odd(value, odd):
+    """*value* again and again, each time with another of its parts replaced by *odd*."""
+    yield odd
+    if isinstance(value, dict):
+        for key in value:
+            yield from ({**value, key: other} for other in with_each_value_odd(value[key], odd))
+    elif isinstance(value, list):
+        yield from ([other] for other in with_each_value_odd(value[0], odd))
+
+
+@pytest.mark.parametrize("odd", [None, "", "x", 7, -1, True, 1e400, [], ["x"], [["x"]], {}, {"a": 1}, "half \ud83d", 10 ** 400], ids=ascii)
+def test_no_shape_of_an_update_breaks_the_translation(odd):
+    for update in WHOLE:
+        for changed in with_each_value_odd(update, odd):
+            event = project(changed)
+            assert event is None or isinstance(event, Event)
+
+
+class Program:
+    """The other end of the pipe, in this process: *answers* says what it sends for each message of the host."""
+
+    def __init__(self, answers) -> None:
+        self.reader, self.got, self._answers = asyncio.StreamReader(), [], answers
+
+    def write(self, data: bytes) -> None:
+        message = json.loads(data)
+        self.got.append(message)
+        for row in self._answers(message):
+            # As ASCII, where half an emoji is an escape. Bytes go as they are.
+            self.reader.feed_data(row if isinstance(row, bytes) else json.dumps({"jsonrpc": "2.0", **row}).encode() + b"\n")
+
+    async def drain(self) -> None:
+        pass
+
+
+ODD = "sess-\ud83d"         # half an emoji: JSON can carry it, UTF-8 cannot
+
+
+def program(*during):
+    """One that opens the session ODD and sends the rows *during* its task, and its end when the last question is answered."""
+    ident, open_questions = [], sum(isinstance(row, dict) and "id" in row for row in during)
+
+    def answers(message):
+        nonlocal open_questions
+        method = message.get("method")
+        if method == "initialize":
+            return [{"id": message["id"], "result": {"protocolVersion": 1}}]
+        if method == "session/new":
+            return [{"id": message["id"], "result": {"sessionId": ODD}}]
+        if method == "session/prompt":
+            ident.append(message["id"])
+            return [*during, *([] if open_questions else [{"id": ident[0], "result": {"stopReason": "end_turn"}}])]
+        open_questions -= 1
+        return [] if open_questions else [{"id": ident[0], "result": {"stopReason": "end_turn"}}]
+
+    return Program(answers)
+
+
+def chunk(text: str, kind: str = "agent_message_chunk", session: str = ODD) -> dict:
+    return {"method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}}
+
+
+async def worked(peer: Program, tmp_path: Path, task: str = "x"):
+    seen = []
+
+    async def ask(_wish):
+        return ALLOW
+
+    async with AgentHost(peer.reader, peer, folder=tmp_path, seen=seen.append, ask=ask) as host:
+        await host.open()
+        return await asyncio.wait_for(host.work(task), 5), seen
+
+
+@pytest.mark.parametrize("chunks, whole, events", [
+    (["Done \ud83d", "\ude00 all"], "Done \U0001f600 all", ["Done ", "\U0001f600 all"]),
+    (["\ud83d", "\ude00"], "\U0001f600", ["\U0001f600"]),
+    (["a\ud83d", "b", "\ude00c"], "a\ufffdb\ufffdc", ["a", "\ufffdb", "\ufffdc"]),
+    (["a", "b\ud83d"], "ab\ufffd", ["a", "b"]),
+    (["\ud83d\ud83d", "\ude00"], "\ufffd\U0001f600", ["\ufffd", "\U0001f600"]),
+])
+@pytest.mark.asyncio
+async def test_an_emoji_cut_between_two_messages_is_one_again_and_a_lone_half_is_marked(tmp_path, chunks, whole, events):
+    between = {"method": "session/update", "params": {"sessionId": ODD, "update": {"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Look"}}}
+    thoughts = [chunk(text, "agent_thought_chunk") for text in ("t\ud83e",)]
+    outcome, seen = await worked(program(chunk(chunks[0]), *thoughts, between, *map(chunk, chunks[1:])), tmp_path)
+    assert outcome.text == whole and [event.text for event in seen if event.kind == "text"] == events
+    assert outcome.events == {"text": len(chunks), "thought": 1, "tool": 1}
+    assert [event.text for event in seen if event.kind == "thought"] == ["t"]
+
+
+@pytest.mark.asyncio
+async def test_a_name_of_the_programs_with_half_an_emoji_is_given_back_as_it_was(tmp_path):
+    """The session and the choice have to be named exactly; an answer that cannot be sent leaves the program waiting for an hour."""
+    ask = {"id": "q-\udc00", "method": "session/request_permission", "params": {
+        "sessionId": ODD, "toolCall": {"toolCallId": "c", "title": "Run"}, "options": [{"optionId": "yes-\ud83d", "kind": "allow_once"}]}}
+    peer = program(ask, chunk("fine"))
+    outcome, _seen = await worked(peer, tmp_path, "task \ud83d")
+    assert outcome.text == "fine" and peer.got[2]["params"] == {"sessionId": ODD, "prompt": [{"type": "text", "text": "task \ud83d"}]}
+    assert peer.got[3] == {"jsonrpc": "2.0", "id": "q-\udc00", "result": {"outcome": {"outcome": "selected", "optionId": "yes-\ud83d"}}}
+
+
+@pytest.mark.asyncio
+async def test_a_message_nested_too_deep_to_read_does_not_end_the_run(tmp_path):
+    outcome, _seen = await worked(program(chunk("before "), b"[" * 50_000 + b"\n", chunk("after")), tmp_path)
+    assert outcome.text == "before after"
 
 
 def test_an_event_is_bounded():
@@ -100,6 +227,7 @@ def test_an_agent_is_added_changed_shown_and_removed(held, tmp_path):
     ("x", [sys.executable], [], [], "bad_hosts"), ("x", [sys.executable], ["*"], [], "bad_hosts"), ("x", [sys.executable], ["*.*"], [], "bad_hosts"),
     ("x", [sys.executable], ["not a host"], [], "bad_hosts"), ("x", [sys.executable], ["http://user:pw@a.example"], [], "bad_hosts"),
     ("x", [sys.executable], ["localhost"], [], "bad_hosts"), ("x", [sys.executable], ["127.0.0.1"], [], "bad_hosts"),
+    ("x", [sys.executable], ["[::ffff:127.0.0.1]:8080"], [], "bad_hosts"), ("x", [sys.executable], ["[::ffff:127.0.0.1]"], [], "bad_hosts"),
     ("x", [sys.executable], ["[::1]"], [], "bad_hosts"), ("x", [sys.executable], ["127.0.0.1:8080"], [], "bad_hosts"),
     ("x", [sys.executable], ["a.example"], ["relative"], "bad_folders"), ("x", [sys.executable], ["a.example"], ["/"], "bad_folders"),
 ])
@@ -141,6 +269,45 @@ def test_a_damaged_list_holds_what_can_be_read(tmp_path):
 def test_a_program_reaches_what_its_own_list_says_and_nothing_at_home_that_the_list_does_not_name(host, port, addresses, refusal):
     reach = child_network.Reach(["api.example.com", "*.cdn.example.com", "one.example.org:443", "nas.example.net", "localhost:11434"])
     assert reach.refusal(host, port, addresses) == refusal
+
+
+def names_of_this_computer(monkeypatch, *addresses: str) -> None:
+    """What "vm" leads to, for the gate."""
+    real = asyncio.base_events.BaseEventLoop.getaddrinfo
+
+    async def lookup(self, host, port, **kwargs):
+        if host != "vm":
+            return await real(self, host, port, **kwargs)
+        return [row for address in addresses for row in await real(self, address, port, **kwargs)]
+
+    monkeypatch.setattr(asyncio.base_events.BaseEventLoop, "getaddrinfo", lookup)
+
+
+@pytest.mark.parametrize("host, address", [
+    ("localhost", "127.0.0.1"), ("vm", "127.0.1.1"), ("vm", "::1"), ("127.0.0.1", "127.0.0.1"), ("2130706433", "127.0.0.1"),
+])
+def test_nervas_own_port_is_refused_under_every_name_of_this_computer(monkeypatch, host, address):
+    monkeypatch.setenv("JARVIS_PORT", "9180")
+    reach = child_network.Reach([f"{host}:9180", f"{host}:9181"])
+    assert reach.refusal(host, 9180, [address]) == child_network.HUBS_PORT
+    assert reach.refusal(host, 9180, ["93.184.216.34", address]) == child_network.HUBS_PORT
+    assert reach.refusal(host, 9181, [address]) is None
+    assert child_network.Reach(["api.example.com"]).refusal("api.example.com", 9180, ["93.184.216.34"]) is None       # another computer's
+
+
+def test_nervas_own_port_is_refused_on_this_computers_address_in_the_network(monkeypatch):
+    """Not only on loopback: a hub that listens on every address answers there too."""
+    monkeypatch.setenv("JARVIS_PORT", "9180")
+    ours, theirs = "192.0.2.10", "192.0.2.11"
+    monkeypatch.setattr(child_network, "_own", lambda address: address == ours)
+    reach = child_network.Reach(["nas.example.net", ours, theirs])
+    assert reach.refusal("nas.example.net", 9180, [ours]) == reach.refusal(ours, 9180, [ours]) == child_network.HUBS_PORT
+    assert reach.refusal("nas.example.net", 9181, [ours]) is reach.refusal(theirs, 9180, [theirs]) is None
+
+
+def test_an_address_is_this_computers_when_one_can_listen_on_it():
+    assert child_network._own("127.0.0.1") and child_network._own("127.0.1.1")
+    assert not child_network._own("192.0.2.10") and not child_network._own("2001:db8::1")
 
 
 # ── a run, for real ──────────────────────────────────────────────────────────
@@ -300,6 +467,40 @@ async def test_it_reaches_the_hosts_of_its_own_list_only(world, monkeypatch):
     assert "got fine" in said and ours.seen and not other.seen
     assert "HTTPError 403" in said and "not one of the hosts the owner lets this program reach" in said
     assert rec["result"]["outside"]["network_refused"] == ["127.0.0.1 (host_not_on_this_programs_list)", "refused.example (host_not_on_this_programs_list)"]
+
+
+@shut_in
+@pytest.mark.asyncio
+async def test_it_never_reaches_nervas_own_port_whatever_the_list_calls_this_computer(world, monkeypatch):
+    names_of_this_computer(monkeypatch, "127.0.0.1")
+    with Site() as hub, Site() as other:
+        monkeypatch.setenv("JARVIS_PORT", str(hub.port))
+        world.agents.add("probe", [sys.executable, str(PROGRAM)], [f"vm:{hub.port}", f"vm:{other.port}"], [str(PROGRAM.parent)])
+        rec = await world.run(f"get http://vm:{hub.port}/api/x", f"get http://vm:{other.port}/")
+    said = rec["result"]["output"]
+    assert not hub.seen and other.seen and "that is Nerva's own port" in said and "got fine" in said
+    assert rec["result"]["outside"]["network_refused"] == ["vm (nervas_own_port)"]
+
+
+@shut_in
+@pytest.mark.asyncio
+async def test_an_answer_with_a_cut_emoji_is_kept_and_told_and_the_owners_queue_goes_on(world, tmp_path):
+    from agents.core.autonomy.queue import TaskQueue
+
+    queue = world.manager._store = TaskQueue(str(tmp_path / "queue.db")).initialize()
+    try:
+        steps = ["raw " + json.dumps({"jsonrpc": "2.0", **chunk(text, session="sess-1")}) for text in ("Done \ud83d", "\ude00 all tests pass \ud83d")]
+        started = await world.agents.start(world.manager, "probe", "\n".join(steps), origin={"session": "s1"})
+        await world.over(started["id"])
+        limit = time.monotonic() + 10
+        while (row := queue.delegation_by_spawn(started["id"]))["status"] == "running" and time.monotonic() < limit:
+            await asyncio.sleep(0.05)
+        assert row["status"] == "done" and row["result"]["output"] == "Done \U0001f600 all tests pass \ufffd"
+        assert [group["results"] for group in queue.delegation_unannounced(0)] == [[(row["delegation_id"], "done")]]
+        assert "> Done \U0001f600 all tests pass" in message(row)
+        assert queue.enqueue(agent="a", kind="note", title="the next card", payload={})
+    finally:
+        queue.close()
 
 
 @shut_in
@@ -477,6 +678,68 @@ async def test_a_lost_run_never_goes_on_in_nervas_own_loop(world, tmp_path):
     assert await world.manager.resume_lost("d1") == {"ok": False, "reason": "outside_agent", "id": "d1"}
     assert await world.manager.resume_lost("sub-x") == {"ok": False, "reason": "outside_agent", "id": "sub-x"}
     queue.close()
+
+
+HALF = "half \ud83d"            # no UTF-8 form, so SQLite cannot take it
+
+
+@pytest.fixture
+def queue(tmp_path):
+    from agents.core.autonomy.queue import TaskQueue
+
+    made = TaskQueue(str(tmp_path / "queue.db")).initialize()
+    yield made
+    made.close()
+
+
+@pytest.mark.parametrize("write", [
+    lambda queue: queue.delegation_finish(HALF, "done", {}), lambda queue: queue.delegation_touch(HALF, heartbeat_at=1),
+    lambda queue: queue.delegation_wait(HALF, {}, {}), lambda queue: queue.delegation_claim_wait(HALF, "c"),
+    lambda queue: queue.delegation_release_wait(HALF, "c"), lambda queue: queue.delegation_close_wait(HALF, "stopped", {}),
+    lambda queue: queue.delegation_announce(["one", HALF]), lambda queue: queue.delegation_bind_resume(HALF, "x"),
+    lambda queue: queue.delegation_release_resume(HALF), lambda queue: queue.delegation_start({"delegation_id": HALF, "spawn_id": "s", "boot_id": "b"}),
+    lambda queue: queue.record_capability_outcome(HALF, success=True), lambda queue: queue.increment_attempts(1 << 80),
+    lambda queue: queue.mark_pushed(1 << 80),
+    lambda queue: queue.record_ask_context(1 << 80, {"mode": "ask", "source": "x", "global": "ask", "by_mode": False}),
+])
+def test_a_write_that_fails_does_not_lock_the_owners_queue(queue, tmp_path, write):
+    from agents.core.autonomy.queue import TaskQueue
+
+    with contextlib.suppress(UnicodeEncodeError, OverflowError):
+        write(queue)
+    assert not queue._conn.in_transaction and not queue._lock.locked()
+    assert queue.enqueue(agent="a", kind="note", title="the next card", payload={})
+    other = TaskQueue(str(tmp_path / "queue.db")).initialize()
+    other._conn.execute("PRAGMA busy_timeout=100")
+    assert other.enqueue(agent="a", kind="note", title="of another process", payload={})
+    other.close()
+
+
+def test_a_write_that_fails_half_way_leaves_nothing_of_itself(queue):
+    queue.delegation_start({"delegation_id": "d1", "spawn_id": "s1", "boot_id": "b", "background": True, "origin": {"session": "s"}})
+    queue.delegation_finish("d1", "done", {"output": "x"})
+    with pytest.raises(UnicodeEncodeError):
+        queue.delegation_announce(["d1", HALF])
+    assert [group["results"] for group in queue.delegation_unannounced(0)] == [[("d1", "done")]]
+
+
+def test_the_end_of_any_sub_agent_is_kept_whatever_its_texts_are_cut_from(queue):
+    """Nerva's own sub-agents too: a model's text can be cut in the middle of an emoji as well."""
+    queue.delegation_start({"delegation_id": "d1", "spawn_id": "s1", "boot_id": "b", "goal": "fix \ud83d\ude00 " + HALF, "agent": HALF,
+                            "worktree": {"path": HALF}, "origin": {"session": "s"}})
+    assert queue.delegation_finish("d1", "failed", {"detail": "\ud83d\ude00", "output": HALF}, worktree={"changed_files": [HALF]}, dump_path=HALF)
+    row = queue.delegation_get("d1")
+    assert (row["status"], row["goal"], row["agent"]) == ("failed", "fix \U0001f600 half \ufffd", "half \ufffd")
+    assert row["result"] == {"detail": "\U0001f600", "output": "half \ufffd"} and row["worktree"] == {"changed_files": ["half \ufffd"]}
+
+
+def test_a_transcript_keeps_an_event_with_a_cut_emoji(tmp_path):
+    from agents.core.subagents import Transcript
+
+    kept = Transcript(tmp_path / "t.jsonl")
+    kept.append("tool", title=HALF, places=[HALF])
+    (row,) = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert row["title"] == "half \ufffd" and row["places"] == ["half \ufffd"]
 
 
 # ── the tool: one card for each start, and for what it says ──────────────────

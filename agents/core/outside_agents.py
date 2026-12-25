@@ -103,7 +103,7 @@ def _checked_command(argv: object) -> list[str]:
 
 def _checked_hosts(hosts: object) -> list[str]:
     from agents.core.env_config import env_int
-    from agents.core.security.child_network import Reach
+    from agents.core.security.child_network import Reach, _own, _reached
 
     if not isinstance(hosts, list) or not 1 <= len(hosts) <= MAX_HOSTS or not all(isinstance(host, str) for host in hosts):
         raise OutsideRefused("bad_hosts", "name the hosts it needs, for example api.openai.com: it reaches no other")
@@ -115,19 +115,26 @@ def _checked_hosts(hosts: object) -> list[str]:
             raise OutsideRefused("bad_hosts", f"{host[:80]!r} is no host name; write api.example.com or *.example.com") from None
         if not re.search(r"[a-z0-9:]\.?[a-z0-9:]", rule.rpartition("*")[2]) and rule != "localhost":
             raise OutsideRefused("bad_hosts", f"{host[:80]!r} is too wide to be a limit")
-        if _this_computer(rule):
-            if not port:
-                raise OutsideRefused("bad_hosts", f"write the port too, for example {rule}:11434: Nerva is behind another one")
-            if port == env_int("JARVIS_PORT", 8080):
-                raise OutsideRefused("bad_hosts", "that is Nerva's own port")
+        with contextlib.suppress(ValueError):
+            rule = _reached(rule)               # 127.0.0.1 has an IPv6 spelling too
+        if _this_computer(rule) and not port:
+            raise OutsideRefused("bad_hosts", f"write the port too, for example {f'[{rule}]' if ':' in rule else rule}:11434: Nerva is behind another one")
+        # Another name of this computer is found out by the gate, when it is looked up.
+        if port == env_int("JARVIS_PORT", 8080) and (_this_computer(rule) or _is_address(rule) and _own(rule)):
+            raise OutsideRefused("bad_hosts", "that is Nerva's own port")
         kept.append(host.strip().lower())
     return list(dict.fromkeys(kept))
 
 
-def _this_computer(rule: str) -> bool:
+def _is_address(rule: str) -> bool:
     with contextlib.suppress(ValueError):
-        address = ipaddress.ip_address(rule)
-        return address.is_loopback or address.is_unspecified
+        return bool(ipaddress.ip_address(rule))
+    return False
+
+
+def _this_computer(rule: str) -> bool:
+    if _is_address(rule):
+        return ipaddress.ip_address(rule).is_loopback
     return rule == "localhost" or rule.endswith(".localhost")
 
 
