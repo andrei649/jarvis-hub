@@ -416,8 +416,9 @@ class InboundPolicy:
         return self._clock() if at is None else at
 
     def note(self, channel: str, chat_id: Any, topic: Any, rule: str) -> None:
-        """Keep that *rule* left a message unanswered: a count the owner can look at, and one line
-        of the audit log a day for each place and rule."""
+        """Keep that *rule* left a message unanswered, also one kept as context: a count the owner
+        can look at, and one line of the audit log a day for each place and rule."""
+        rule = "not_addressed" if rule == OBSERVE else rule
         place = ":".join(str(part) for part in (channel, chat_id, topic) if part is not None)[:80]
         now = self._clock()
         with self._lock:

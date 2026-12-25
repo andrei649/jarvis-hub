@@ -17,6 +17,7 @@ from agents.core.channel_inbox import ChannelInboxStore
 from agents.core.channels import delivery_ledger
 from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.delivery_ledger import ReliabilityStore
+from agents.core.channels.ephemeral import EphemeralReply
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.group_policy import GroupPolicy
 from agents.core.channels.pairing import SenderPairing
@@ -140,7 +141,8 @@ def test_only_what_telegram_calls_a_topic_is_one(message, topic):
     assert topic_id(message) == topic
 
 
-async def test_a_topic_that_is_gone_is_asked_once_and_the_answer_does_not_land_in_the_room():
+@pytest.mark.parametrize("words", ["the answer", EphemeralReply("the answer", ttl_seconds=60)])
+async def test_a_topic_that_is_gone_is_asked_once_and_the_answer_does_not_land_in_the_room(words):
     posts = []
 
     def answer(request):
@@ -151,7 +153,7 @@ async def test_a_topic_that_is_gone_is_asked_once_and_the_answer_does_not_land_i
     await channel.client.aclose()
     channel.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     try:
-        sent = await channel.send("the answer", chat_id=FORUM, message_thread_id=10)
+        sent = await channel.send(words, chat_id=FORUM, message_thread_id=10)
     finally:
         await channel.client.aclose()
     assert not sent and sent.kind == "not_found"

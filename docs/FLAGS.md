@@ -1662,8 +1662,9 @@ and `hours` are asked.
   taken at any hour.
 * The chat in the HUD's page and `nerva chat` are not channel messages, so no rule holds for them. The
   browser channel and the voice channel have no senders and no rooms: they take `hours` only.
-* What a rule left unanswered is counted by place and rule since the hub started, and written to the
-  audit log once a day for each (at most 200 lines a day), without the text and with the place hashed.
+* What a rule left unanswered, also what `observe` kept as context, is counted by place and rule since
+  the hub started, and written to the audit log once a day for each (at most 200 lines a day), without
+  the text and with the place hashed.
 * A stored value that is not valid is refused when you save it. If one gets in by another way, no group
   is answered until it is repaired (`nerva config unset channels.inbound_rules`); direct chats are.
 

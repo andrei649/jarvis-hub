@@ -1322,7 +1322,7 @@ class TelegramChannel(ChannelAdapter):
             else:
                 body.update(text=to_telegram_html(piece), parse_mode="HTML")
             response = await self._post(self.api_base + "/sendMessage", json=body)
-            if not plain and response.status_code == 400:
+            if not plain and response.status_code == 400 and not _topic_is_gone(response):
                 response = await self._post(self.api_base + "/sendMessage", json={
                     "chat_id": cid, "text": to_plain(piece), **topic})
             response.raise_for_status()
@@ -2945,6 +2945,7 @@ class TelegramChannel(ChannelAdapter):
         closed = (decision.reason == inbound_policy.OUTSIDE_HOURS and decision.action == inbound_policy.DROP
                   and chat.get("type", "private") == "private")
         if decision.action == OBSERVE:
+            self.inbound.note("telegram", chat_id, topic, decision.reason)
             if decision.text:
                 observed = decision.text
                 if inline:
@@ -2980,7 +2981,8 @@ class TelegramChannel(ChannelAdapter):
                     channel="telegram", sender=str(uid), chat_id=chat_id,
                     message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
         turn = decision.text
-        if attachment is not None and (closed or self._held_sender(uid)):
+        held = (closed or attachment is not None) and self._held_sender(uid)
+        if attachment is not None and (closed or held):
             # H059: the same ladder as text. The kind stands in for a missing caption, so the
             # gateway has a message to hold.
             turn = turn or f"[{attachment.kind}]"
@@ -3012,7 +3014,10 @@ class TelegramChannel(ChannelAdapter):
                       inbound_policy.written(written_at)):
                     await self._run_turn(chat_id, uid, turn, **session_meta)
             else:
-                await self._queue_turn(chat_id, uid, turn, _update_id=update_id, _written_at=written_at, **session_meta)
+                # H111: a burst is judged by one moment, so what was written outside the hours is
+                # no part of one: a backlog holds messages of the night and of the morning.
+                await self._queue_turn(chat_id, uid, turn, _alone=closed and not held, _update_id=update_id,
+                                       _written_at=written_at, **session_meta)
 
     def _keyed_turn(self, chat_id, uid, topic, update_id, *, scope: str = "answer"):
         """H081 — the turn that answers *update_id*: handled a second time, it has the same keys.
@@ -3020,14 +3025,14 @@ class TelegramChannel(ChannelAdapter):
         inbound = None if type(update_id) is not int else [str(self.token).split(":", 1)[0], topic, update_id]
         return turn_key.turn(self.channel_id, chat_id, sender=uid, topic=topic, inbound=inbound, scope=scope)
 
-    async def _queue_turn(self, chat_id, uid, turn: str, **session_meta) -> None:
+    async def _queue_turn(self, chat_id, uid, turn: str, *, _alone: bool = False, **session_meta) -> None:
         if not self._batch.enabled:
             await self._deliver_turn(chat_id, uid, turn, **session_meta)
             return
         key = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             key += (session_meta["message_thread_id"],)
-        if (is_command(turn) or
+        if (_alone or is_command(turn) or
                 (session_meta.get("chat_type", "private") == "private"
                  and plaintext_restart(turn))):
             # The command plane answers a turn that is the command alone: what was held

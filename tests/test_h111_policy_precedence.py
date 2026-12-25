@@ -16,6 +16,7 @@ import pytest
 
 from agents.core import settings_db
 from agents.core.channels import inbound_policy
+from agents.core.channels.batching import Coalescer
 from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.group_policy import GroupPolicy
@@ -189,8 +190,8 @@ async def test_the_first_rule_a_room_message_breaks_decides_it_whatever_else_it_
             if sender == STRANGER:
                 expected = "ignored"                # and nobody unpaired is heard, not even as context
             assert found == expected, (breaks, observe, sender)
-            if expected == "ignored" and sender == PAIRED:
-                assert why(door) == [first]
+            if first is not None and sender == PAIRED:
+                assert why(door) == [first]         # counted, also when it was kept as context
             assert door.store.status("telegram", str(STRANGER)) == "unknown"
             assert not door.sent
 
@@ -273,6 +274,27 @@ async def test_a_message_is_judged_by_when_it_was_written_not_by_when_the_hub_go
     assert door.handled == []                       # an edit is written when it is made
 
 
+@pytest.mark.parametrize("times, handled", [
+    ((CLOSED, OPEN), ["two"]), ((OPEN - 86400, CLOSED), ["one"]), ((CLOSED, CLOSED + 60), []),
+    ((OPEN - 60, OPEN), ["one\ntwo"]),
+])
+async def test_messages_read_together_are_each_judged_by_when_they_were_written(door, times, handled):
+    """A hub that starts reads a backlog as one burst. A message of the night does not take the one
+    of the morning with it, and is not answered with one of the day before."""
+    door.channel._batch = Coalescer(0.35, 1.0)
+    rules({"*": {"hours": DAY}})
+    await door.deliver(*(message(text, sender=PAIRED, at=at) for text, at in zip(("one", "two"), times, strict=True)))
+    assert [text for _sender, text, _observed in door.handled] == handled
+    assert len(door.sent) == (1 if CLOSED in times else 0)
+
+
+async def test_a_strangers_burst_outside_the_hours_is_still_one_message_to_the_pairing_store(door):
+    door.channel._batch = Coalescer(0.35, 1.0)
+    rules({"*": {"hours": DAY}})
+    await door.deliver(*(message(str(n), sender=STRANGER, at=CLOSED) for n in range(4)))
+    assert door.sent == [(STRANGER, HOLD)] and door.gateway.get_channel_info("telegram")["held_senders"] == 1
+
+
 # ── every channel ────────────────────────────────────────────────────────────
 
 #: What each shipped channel can be held to, and why the rest has no meaning there. A channel that is
@@ -320,6 +342,14 @@ async def test_every_channel_declares_its_rules_and_is_held_to_them(name, door):
     rules({name: {"hours": "always"}, "*": {"hours": DAY}})
     door.now = CLOSED
     assert (await say("hello"))[0]
+
+
+async def test_a_room_message_no_adapter_judged_is_kept_as_context_outside_the_hours_and_counted(door):
+    """The gateway asks for itself: an adapter that judged nothing is held to the hours and to *observe*."""
+    rules({f"telegram:{ROOM}": {"hours": DAY, "observe": True}})
+    door.now = CLOSED
+    await door.gateway.route("hello", channel="telegram", sender=str(PAIRED), chat_id=ROOM, chat_type="supergroup")
+    assert [observed for _sender, _text, observed in door.handled] == [True] and why(door) == ["outside_hours"]
 
 
 async def test_a_channel_with_no_hours_and_no_rooms_reads_no_clock(door):

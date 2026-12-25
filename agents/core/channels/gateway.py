@@ -198,6 +198,7 @@ class Gateway:
             notice = self.inbound.closed_notice(channel, chat, kwargs.get("message_thread_id"), always=channel == "web")
             return HeldReply(notice) if notice else None
         if verdict.action == inbound_policy.OBSERVE and not observe_only:
+            self.inbound.note(channel, kwargs.get("chat_id"), kwargs.get("message_thread_id"), verdict.reason)
             observe_only = kwargs["observe_only"] = True
 
         # H059: after the pairing decision, so a stranger cannot use up the replies of the
