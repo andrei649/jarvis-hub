@@ -40,6 +40,7 @@ from . import (
     skill_publish,
     skill_sources,
 )
+from .accounts_cmd import run as cmd_accounts
 from .client import (
     HubClient,
     HubError,
@@ -347,6 +348,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="with --try: send one short fixed test message through it (billed like any message)")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
+    from .accounts_cmd import register_parser as configure_accounts
+    configure_accounts(verbs)
     from .rooms import register_parser as configure_rooms
     configure_rooms(verbs)
     from .peers import register_parser as configure_peers
@@ -11438,6 +11441,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "outside": cmd_outside,
     "portal": cmd_portal,
     "mcp": cmd_mcp,
+    "accounts": cmd_accounts,
     "webhook": cmd_webhook,
     "jobs": cmd_jobs,
     "sessions": cmd_sessions,

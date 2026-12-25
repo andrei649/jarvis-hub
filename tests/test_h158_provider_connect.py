@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "agents")]
 
 from agents.core import integration_keys, integrations_catalog, settings_db  # noqa: E402
+from tests.google_side import HUB, asked_of, come_back, connect, provider_page  # noqa: E402
 from tests.test_integrations_panel_routes import ADMIN, BASE, USER_TOKEN, hub  # noqa: E402,F401
 
 VALUE = "synthetic-key-0123456789-abcd-QRST"
@@ -207,8 +208,6 @@ GOOGLE_LABELS = {"gmail": "Gmail", "calendar": "Google Calendar"}
 def google(accounts, monkeypatch):
     """Google's own side: it grants what the sign-in address asked for, less what the owner
     leaves unticked, and the token it returns names exactly that."""
-    from urllib.parse import parse_qs, urlsplit
-
     accounts.oauth.forget_token("google")
     side = SimpleNamespace(unticked=(), granted="", works=True, count=0)
 
@@ -224,9 +223,9 @@ def google(accounts, monkeypatch):
         return accounts.client.get("/api/oauth/status", headers=ADMIN).json()[service]
 
     def sign_in(service):
-        asked = parse_qs(urlsplit(row(service)["auth_url"]).query)
-        side.granted = " ".join(s for s in asked["scope"][0].split() if not s.endswith(side.unticked or ("//",)))
-        return accounts.client.get("/api/oauth/callback", params={"code": "c", "state": asked["state"][0]})
+        page = provider_page(accounts.client, service, headers=ADMIN)
+        side.granted = " ".join(s for s in asked_of(page)["scope"].split() if not s.endswith(side.unticked or ("//",)))
+        return come_back(accounts.client, page)
 
     side.row, side.sign_in, side.live = row, sign_in, accounts.orch.plugins
     return side
@@ -250,7 +249,7 @@ async def test_a_service_google_gave_no_permission_for_is_not_connected_and_can_
     assert f"{GOOGLE_LABELS[has]} is connected. Google gave no permission for {GOOGLE_LABELS[lacks]}" in page.text
     row = google.row(lacks)
     assert (row["connected"], row["missing_permission"], row["damaged"]) == (False, True, False)
-    assert row["auth_url"].startswith("https://") and google.row(has)["connected"] is True
+    assert google.row(has)["connected"] is True
     plugin = {"gmail": "gmail", "calendar": "google-calendar"}
     assert google.live[plugin[has]].access_token == "g-1" and not google.live[plugin[lacks]].access_token
     # Neither does the plugin pick it up from the store later.
@@ -305,7 +304,7 @@ def test_a_damaged_sign_in_is_shown_as_damaged_and_can_be_removed(accounts, tmp_
     else:
         stored.write_text(damage, encoding="utf-8")
     row = accounts.client.get("/api/oauth/status", headers=ADMIN).json()["gmail"]
-    assert (row["connected"], row["damaged"]) == (False, True) and row["auth_url"].startswith("https://")
+    assert (row["connected"], row["damaged"]) == (False, True)
     body = accounts.client.post("/api/oauth/gmail/disconnect", headers=ADMIN, json={}).json()
     assert body["was_connected"] is True and not stored.exists()
     # Google is not asked with something that is no sign-in, and the answer does not say it was.
@@ -329,7 +328,8 @@ def test_a_sign_in_starts_from_the_page_alone_with_the_owners_own_app(accounts, 
     def status():
         return accounts.client.get("/api/oauth/status", headers=ADMIN).json()[account]
 
-    assert status()["needs"] == [client_id, client_secret] and status()["auth_url"] is None
+    assert status()["needs"] == [client_id, client_secret]
+    assert connect(accounts.client, account, headers=ADMIN).status_code == 409
     half = accounts.client.put(path, headers=ADMIN, json={"client_id": "the-app-id"})
     assert half.status_code == 422 and client_secret in half.json()["detail"] and status()["configured"] is False
     broken = accounts.client.put(path, headers=ADMIN, json={"client_id": "the-app-id", "client_secret": "a\u2026b"})
@@ -338,18 +338,25 @@ def test_a_sign_in_starts_from_the_page_alone_with_the_owners_own_app(accounts, 
     assert saved.status_code == 200 and "the-app-" not in saved.text
     assert all(value["set"] and value["source"] == "hub" for value in saved.json()["app"]["values"])
     # At once, with no restart: the address to sign in at is the new app's.
-    assert status()["configured"] is True and "client_id=the-app-id&" in status()["auth_url"]
+    assert status()["configured"] is True
+    page = provider_page(accounts.client, account, headers=ADMIN)
+    assert asked_of(page)["client_id"] == "the-app-id"
     assert "the-app-secret" not in str(accounts.orch.audit.rows)
     if service == "spotify":
         assert accounts.orch.plugins["spotify"].client_secret == "the-app-secret"
     listed = accounts.client.get(BASE, headers=ADMIN)
     assert "the-app-" not in listed.text and listed.json()["apps"][service]["redirect_uri"].endswith("/api/oauth/callback")
+    # The address to enter at the provider is the one this browser will be sent back to.
+    there = accounts.client.get(f"{HUB}{BASE}", headers=ADMIN).json()["apps"][service]["redirect_uri"]
+    assert there == asked_of(page)["redirect_uri"] == f"{HUB}/api/oauth/callback"
     # The next start reads it back from the store.
     integration_keys.reset_for_tests()
     assert {client_id, client_secret} <= set(integration_keys.apply_stored())
     gone = accounts.client.delete(path, headers=ADMIN).json()
     assert gone["removed"] == [client_id, client_secret] and status()["configured"] is False
-    assert status()["auth_url"] is None
+    assert connect(accounts.client, account, headers=ADMIN).status_code == 409
+    # A sign-in that was under way was for the app that is gone.
+    assert come_back(accounts.client, page).status_code == 400
     # What the hub's environment sets is edited there.
     monkeypatch.setenv(client_id, "from-the-env-file")
     owned = accounts.client.put(path, headers=ADMIN, json={"client_id": "x", "client_secret": "y"})

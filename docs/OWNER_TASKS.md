@@ -554,7 +554,7 @@ Why this is yours: it needs your Google account, a Google Cloud project and your
 
 1. In https://console.cloud.google.com create or pick a project. Under **APIs & Services** enable **Gmail API** and **Google Calendar API**.
 2. On the OAuth consent screen (Google Auth Platform) choose **External**, add your address as a test user, and add the scopes `https://www.googleapis.com/auth/gmail.modify` and `https://www.googleapis.com/auth/calendar`. While the app is in **Testing**, Google ends the sign-in after 7 days. Publishing it to **Production** without verification avoids that and shows you a warning page at sign-in.
-3. Create credentials: **OAuth client ID**, type **Web application**, authorised redirect URI exactly `http://127.0.0.1:8080/api/oauth/callback`. The hub has this address fixed, so run it on port 8080 for this step.
+3. Create credentials: **OAuth client ID**, type **Web application**, authorised redirect URI exactly `http://127.0.0.1:8080/api/oauth/callback`. If your hub runs on another port, use the address that the Gmail row in step 5 shows.
 4. Leave `GMAIL_ACCESS_TOKEN` and `GOOGLE_CALENDAR_TOKEN` empty in `.env`, because a value there is used instead of the sign-in.
 5. On the computer that runs the hub open **Connect**, then **Integrations**. Under **Accounts you sign in to** find **Gmail**. Type the client id and the client secret and press **save the app**. Then press **connect**, approve both permissions on Google's page and leave every box ticked. The page that opens must say that Gmail and Google Calendar are connected.
 6. Go back to Nerva and press **I signed in, check**.
@@ -562,9 +562,11 @@ Why this is yours: it needs your Google account, a Google Cloud project and your
 
 It worked if both rows read `connected` and the two answers name the test mail and the test event. A Google 403 in the hub log means that a permission was not granted. `redirect_uri_mismatch` means that the address in step 3 differs.
 
+8. Press **disconnect** beside Gmail and open https://myaccount.google.com/connections. Nerva must be gone from that list, and `what is in my inbox` must say that mail is not connected. Connect again to go on using it.
+
 To undo: press **disconnect** beside Gmail, which ends both services and asks Google to end the sign-in, and then **remove your app**. If the page says that Google could not be asked, remove Nerva at https://myaccount.google.com/connections.
 
-Record: date, revision, Testing or Production, and yes or no for each answer. No mail text, tokens or client secret.
+Record: date, revision, Testing or Production, yes or no for each answer, and whether Google's list was empty after step 8. No mail text, tokens or client secret.
 
 Unblocks: the Google row and the mail and calendar answers in chat. The optional calendar and email triage skills use the same sign-in, and so do the calendar and inbox lines of an agent's heartbeat once those skills are installed and approved (an older installed copy of the calendar skill has to be updated first). What a heartbeat reads is not shown or sent to you yet, and its weather, news, brief, system and security lines find no skill to run. Both wait for an agent.
 
@@ -621,18 +623,20 @@ Unblocks: DRA-59, risk SEC-01 in [RISKS.md](nerva2/RISKS.md) and one of the thre
 
 Why this is yours: it needs your Spotify account and a device that makes sound.
 
-1. In https://developer.spotify.com/dashboard create an app. Tick **Web API** and set the redirect URI to exactly `http://127.0.0.1:8080/api/oauth/callback`. Spotify refuses `localhost`. If the app is in development mode, add your own account under its user management.
+1. In https://developer.spotify.com/dashboard create an app. Tick **Web API** and set the redirect URI to exactly `http://127.0.0.1:8080/api/oauth/callback`, or to the address the Spotify row in step 3 shows if your hub runs on another port. Spotify refuses `localhost`. If the app is in development mode, add your own account under its user management.
 2. Leave `SPOTIFY_ACCESS_TOKEN` and `SPOTIFY_REFRESH_TOKEN` empty in `.env`, because a value there is used before the sign-in.
-3. Run the hub on port 8080. On the computer that runs it open **Connect**, then **Integrations**. Under **Accounts you sign in to** find **Spotify**. Type the client id and the client secret and press **save the app**. Then press **connect** and approve.
+3. On the computer that runs the hub open **Connect**, then **Integrations**. Under **Accounts you sign in to** find **Spotify**. Type the client id and the client secret and press **save the app**. Then press **connect** and approve.
 4. Open **Build**, then **Import skills**, find `spotify` under SHIPPED OPTIONAL SKILLS and press **install for review**. Then open **Build**, **Pending skills**, read it and approve it. It does not run before that. If an older copy of it is installed, uninstall that one first in **Build**, **Skills**: it does not use the sign-in.
 5. Open Spotify on a computer or phone and play something for a second, so that the device counts as active.
 6. In chat send these messages one at a time: `play <track name>`, `what is playing`, `skip`, `pause`.
 
-It worked if each message changed the sound on that device and `what is playing` named the right track. If you see no active device, repeat step 5.
+7. In a terminal on that computer run `nerva accounts test-spotify --out spotify-check.json`. Choose the device by its number. It asks before it makes a sound, plays, asks what you hear and pauses. Then it offers to disconnect the account and checks that a play is refused. Answer yes, and remove the app at https://www.spotify.com/account/apps. Connect again to go on using it.
+
+It worked if each message changed the sound on that device, `what is playing` named the right track and the check ends with `Passed.`. If you see no active device, repeat step 5.
 
 To undo: press **disconnect** beside Spotify and remove the app at https://www.spotify.com/account/apps.
 
-Record: date, revision, kind of device, yes or no for play, pause, skip and now playing.
+Record: date, revision, yes or no for skip and now playing, and the file `spotify-check.json`. It holds the kind of device and the outcome of each step, and no name, track or key.
 
 Unblocks: the Spotify row.
 

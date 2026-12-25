@@ -6,7 +6,6 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -24,6 +23,7 @@ from agents.core.plugins import oauth  # noqa: E402
 from agents.core.plugins.spotify_plugin import SpotifyPlugin  # noqa: E402
 from agents.core.routers import oauth as routes  # noqa: E402
 from agents.core.routers._deps import admin_guard  # noqa: E402
+from tests.google_side import come_back, provider_page  # noqa: E402
 from tests.spotify_side import NO_DEVICE, NO_PREMIUM, TRACK, connect_fake_spotify, refusal  # noqa: E402
 
 PLAYING = {"is_playing": True, "device": {"name": "Kitchen"}, "progress_ms": 1000,
@@ -63,7 +63,6 @@ def spotify(monkeypatch, tmp_path, loader):
     for name, value in (("DB_PATH", tmp_path / "settings.db"), ("_initialized", False), ("_wal_set", False)):
         monkeypatch.setattr(settings_db, name, value)
     monkeypatch.setattr(routes, "get_orch", lambda: SimpleNamespace(plugins={}))
-    monkeypatch.setattr(routes, "_cached_auth_urls", {})
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[admin_guard] = lambda: None
@@ -72,9 +71,7 @@ def spotify(monkeypatch, tmp_path, loader):
     side.hud = TestClient(app)
 
     def sign_in():
-        address = side.hud.get("/api/oauth/status").json()["spotify"]["auth_url"]
-        state = parse_qs(urlsplit(address).query)["state"][0]
-        answer = side.hud.get("/api/oauth/callback", params={"code": "c", "state": state})
+        answer = come_back(side.hud, provider_page(side.hud, "spotify"))
         assert answer.status_code == 200 and "Spotify is connected" in answer.text
         side.asked.clear()
 

@@ -9,6 +9,7 @@ import httpx
 
 from agents.core import connector_failures, http_client, resilience
 from agents.core.plugins import oauth
+from tests.google_side import fresh_flows
 
 TRACK = {"type": "track", "name": "Weightless", "uri": "spotify:track:1", "duration_ms": 480000,
          "artists": [{"name": "Marconi Union"}]}
@@ -30,6 +31,8 @@ class SpotifySide:
         self.down = None                        # an httpx error, or an answer, for every sign-in request
         self.answer = None                      # an answer, or an httpx error, for every player request
         self.playing = None                     # what /me/player answers; None: nothing (204)
+        self.devices = []                       # with one in it, the player keeps its own state
+        self.deaf = False                       # it takes requests, and the device does nothing
         self.found = {"track": [TRACK],
                       "album": [None, {"type": "album", "name": "Rumours", "uri": "spotify:album:2",
                                        "artists": [{"name": "Fleetwood Mac"}]}],
@@ -73,10 +76,33 @@ class SpotifySide:
             kind = request.url.params["type"]
             self.searched.append((request.url.params["q"], kind))
             return httpx.Response(200, json={f"{kind}s": {"items": self.found[kind]}})
+        if self.devices:
+            return self._room(request, path.removeprefix("/v1/me/player"))
         if path == "/v1/me/player" and request.method == "GET":
             return httpx.Response(200, json=self.playing) if self.playing else httpx.Response(204)
         if path == "/v1/me/player/play":
             self.sent.append(json.loads(request.content or b"{}"))
+        return httpx.Response(204)
+
+    def _room(self, request, what):
+        """The devices of a room: a play starts the named one, and its position moves on."""
+        if what == "/devices":
+            return httpx.Response(200, json={"devices": self.devices})
+        if request.method == "GET":
+            if self.playing is None:
+                return httpx.Response(204)
+            if self.playing["is_playing"] and not self.playing.get("frozen"):
+                self.playing["progress_ms"] += 400
+            return httpx.Response(200, json=self.playing)
+        chosen = request.url.params.get("device_id") or ((self.playing or {}).get("device") or {}).get("id")
+        device = next((row for row in self.devices if row["id"] == chosen), None)
+        if device is None:
+            return NO_DEVICE
+        if what == "/play":
+            self.sent.append(json.loads(request.content or b"{}"))
+        if not self.deaf:
+            self.playing = {"is_playing": what == "/play", "device": device, "item": TRACK, "progress_ms": 0,
+                            "currently_playing_type": "track"}
         return httpx.Response(204)
 
     def player(self):
@@ -93,8 +119,7 @@ def connect_fake_spotify(monkeypatch, tmp_path) -> SpotifySide:
     side = SpotifySide()
     monkeypatch.setattr(oauth, "TOKEN_DIR", tmp_path)
     monkeypatch.setattr(oauth, "_fernet", Fernet(Fernet.generate_key()))
-    monkeypatch.setattr(oauth, "_pending_verifiers", {})
-    monkeypatch.setattr(oauth, "_expected_states", set())
+    fresh_flows(monkeypatch)
     for name, value in (("SPOTIFY_ACCESS_TOKEN", ""), ("SPOTIFY_REFRESH_TOKEN", ""),
                         ("SPOTIFY_CLIENT_ID", "the-app"), ("SPOTIFY_CLIENT_SECRET", "the-app-key")):
         monkeypatch.setenv(name, value)

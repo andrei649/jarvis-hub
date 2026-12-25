@@ -22,6 +22,7 @@ import { CoachPanel } from './panels/coach';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
+import { AccountConnect, signInWord } from './panels/account-connect';
 import { ProcessesPanel } from './panels/processes';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
@@ -3638,8 +3639,7 @@ export function OAuthPanel() {
   const fromArr = arr(d, 'services');
   const svcs = fromArr.length ? fromArr : Object.entries(d || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]: [string, any]) => ({ service: k, ...(v || {}) }));
   const [renewed, setRenewed] = useState(null);
-  /* The sign-in happens in another tab, and one that failed has used up the address shown here:
-     back in this window the state is read again, so the next "connect" has a new one. */
+  /* The sign-in happens in another tab: back in this window the state is read again. */
   useEffect(() => {
     window.addEventListener('focus', reload);
     return () => window.removeEventListener('focus', reload);
@@ -3695,10 +3695,10 @@ export function OAuthPanel() {
     <State e={e} loading={loading} n={svcs.length} />
     {svcs.slice(0, 8).map((s, i) => <Row key={i}><span style={mono}>{s.service || s.label || s.key}</span>
       <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
-        <Tag c={s.connected ? 'var(--green)' : s.missing_permission ? 'var(--amber)' : 'var(--ink-2)'}>{s.connected ? 'connected' : s.missing_permission ? 'no permission' : 'disconnected'}</Tag>
+        <Tag c={s.connected ? 'var(--green)' : s.missing_permission ? 'var(--amber)' : 'var(--ink-2)'}>{signInWord(s)}</Tag>
         {s.connected ? <button className="tool-btn" aria-label={`refresh ${s.service || s.key}`} onClick={() => renew(s.service || s.key)}>refresh</button>
-          : s.auth_url && s.configured !== false ? <button className="tool-btn" aria-label={`connect ${s.service || s.key}`} onClick={() => window.open(s.auth_url, '_blank')}>connect</button>
           : arr(s, 'needs').length ? <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>set <span style={mono}>{s.needs.join(', ')}</span> first</span> : null}
+        {s.configured && <AccountConnect service={s.service || s.key} name={s.service || s.key} connected={!!s.connected} progress={s.sign_in} poll={reload} onChanged={() => {}} />}
       </span></Row>)}
     {renewed && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 4, color: renewed.startsWith('refused') ? 'var(--red)' : 'var(--ink-2)' }}>{renewed}</div>}
     <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--panel-line)' }}>

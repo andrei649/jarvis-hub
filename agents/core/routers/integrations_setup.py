@@ -310,10 +310,8 @@ def _apply_app(app) -> None:
     from agents.core.env_config import env_str
     from agents.core.plugins import oauth
 
-    from .oauth import forget_auth_urls
-
     oauth.init_from_env()
-    forget_auth_urls()
+    oauth.drop_flows(app.id)       # a sign-in under way was made for the app it had before
     if app.id == "spotify":
         orch = get_orch()
         plugin = (getattr(orch, "plugins", {}) or {}).get("spotify") if orch else None
@@ -331,7 +329,7 @@ APP_PATTERN = r"^(google|spotify|nous)$"
 
 
 @router.put("/api/admin/integrations/apps/{service}", dependencies=WRITE_GUARDS)
-async def account_app_put(body: AppBody, service: str = Path(pattern=APP_PATTERN)):
+async def account_app_put(request: Request, body: AppBody, service: str = Path(pattern=APP_PATTERN)):
     from agents.core import integration_keys, integrations_catalog
 
     app = _account_app(service)
@@ -368,11 +366,11 @@ async def account_app_put(body: AppBody, service: str = Path(pattern=APP_PATTERN
     _apply_app(app)
     await _audit(f"integrations: the {app.display} app was set ({', '.join(given)}; stored encrypted; "
                  "values not logged)", "account_app_set")
-    return nocache_json({"ok": True, "applied": "now", "app": integrations_catalog.account_apps()[app.id]})
+    return nocache_json({"ok": True, "applied": "now", "app": integrations_catalog.account_apps(_return_address(request))[app.id]})
 
 
 @router.delete("/api/admin/integrations/apps/{service}", dependencies=WRITE_GUARDS)
-async def account_app_delete(service: str = Path(pattern=APP_PATTERN)):
+async def account_app_delete(request: Request, service: str = Path(pattern=APP_PATTERN)):
     """Remove the app values saved here; one set in ``.env`` stays and is named."""
     from agents.core import integration_keys, integrations_catalog
 
@@ -392,7 +390,7 @@ async def account_app_delete(service: str = Path(pattern=APP_PATTERN)):
         await _audit(f"integrations: the {app.display} app was removed ({', '.join(removed)})", "account_app_removed")
     return nocache_json({"ok": True, "removed": removed,
                          "env_still_set": [n for n in names if integration_keys.env_owned(n)],
-                         "app": integrations_catalog.account_apps()[app.id]})
+                         "app": integrations_catalog.account_apps(_return_address(request))[app.id]})
 
 
 def _live_router():
@@ -434,18 +432,24 @@ def _local_servers(router_) -> list[dict]:
     return rows
 
 
-def _listing() -> dict:
+def _return_address(request: Request) -> str:
+    from .oauth import return_address
+
+    return return_address(request)[0]
+
+
+def _listing(redirect_uri: str) -> dict:
     from agents.core import integrations_catalog
     from agents.core.llm import selection_proof
 
     router_ = _live_router()
-    return {**integrations_catalog.listing(), "in_use": selection_proof.in_use(router_, get_orch()),
+    return {**integrations_catalog.listing(redirect_uri), "in_use": selection_proof.in_use(router_, get_orch()),
             "fallbacks": selection_proof.fallbacks(router_), "local": _local_servers(router_)}
 
 
 @router.get("/api/admin/integrations", dependencies=[Depends(admin_guard)])
-async def integrations_list():
-    return nocache_json(await asyncio.to_thread(_listing))
+async def integrations_list(request: Request):
+    return nocache_json(await asyncio.to_thread(_listing, _return_address(request)))
 
 
 class LocalBody(BaseModel):

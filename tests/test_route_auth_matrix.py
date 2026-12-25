@@ -55,7 +55,7 @@ INTENTIONALLY_OPEN = {
     "POST /api/a2a/task/cancel",            # the same
     "POST /api/a2a/task/answer",            # the same, with the secret of a peer this hub gave a task
     "POST /api/mcp/server/rpc",             # disabled by default; optional OAuth bearer
-    "POST /api/oauth/callback",             # provider redirect; verify_state() gates it
+    "POST /api/oauth/callback",             # a sign-in's return; its state and binding gate it
     "POST /api/widget/{token}/message",     # widget capability token in the path
     "POST /api/channels/pairing/request",   # inbound pairing; lands in approval, mints nothing
     "POST /api/analytics/event",            # H22 public privacy-first beacon; bounded INSERT, mints nothing
@@ -176,8 +176,8 @@ PUBLIC_READS = {
     "GET /security/status",
     # OAuth connect flow (pre-auth by nature: presence booleans + public URLs).
     "GET /api/oauth/status",
-    "GET /api/oauth/auth-url",
-    "GET /api/oauth/callback",   # provider redirect; verify_state() gates the exchange, page shows only the service name
+    "GET /api/oauth/start",      # the owner's one-use ticket; marks the browser and sends it to the provider
+    "GET /api/oauth/callback",   # provider redirect; state plus this browser's cookie gate the exchange, page shows only the service name
     # Nerva Workspace (spec §7). The SPA shell serves the built markup with no user data
     # (404 while NERVA_WORKSPACE is off); the session probe tells an anonymous caller
     # only the setup/SSO booleans — the user, org and CSRF token come back solely for a
@@ -215,7 +215,7 @@ IN_HANDLER_GUARDED = {
     "POST /api/a2a/task/cancel": "allowlisted peer's HMAC x-signature-256 over the moment and the body",
     "POST /api/a2a/task/answer": "the HMAC of a peer this hub gave a task, over the moment and the body",
     "POST /api/mcp/server/rpc": "OAuth bearer, or the HF-1 user/admin token posture",
-    "POST /api/oauth/callback": "a state minted by this hub (verify_state)",
+    "POST /api/oauth/callback": "a waiting sign-in's state plus the binding its start gave the owner's client",
     # G9 / H692: a browser redirect carries no admin token; the start's binding cookie and
     # a waiting flow's state, both compared in constant time and redeemed once.
     "GET /api/oauth/mcp/callback": "a waiting MCP sign-in's state plus its owner-binding cookie",

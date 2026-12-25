@@ -130,8 +130,9 @@ def app_names(app: AccountApp) -> tuple[str, ...]:
     return tuple(name for name in (app.client_id, app.client_secret) if name)
 
 
-def account_apps() -> dict[str, dict]:
-    """Per account provider: which value of the owner's app is set, and where. No value."""
+def account_apps(redirect_uri: str = "") -> dict[str, dict]:
+    """Per account provider: which value of the owner's app is set, and where. No value.
+    *redirect_uri* is the return address the owner's app has to name."""
     from agents.core.plugins.oauth import REDIRECT_URI
 
     out = {}
@@ -142,7 +143,7 @@ def account_apps() -> dict[str, dict]:
             values.append({"name": name, "part": "client_id" if name == app.client_id else "client_secret",
                            "set": state["set"], "source": state["source"]})
         out[app.id] = {"name": app.display, "values": values, "page": app.page,
-                       "redirect_uri": "" if app.id == "nous" else REDIRECT_URI}
+                       "redirect_uri": "" if app.id == "nous" else redirect_uri or REDIRECT_URI}
     return out
 
 
@@ -587,14 +588,14 @@ def skills_summary() -> dict:
                 "error": type(exc).__name__, "status": "error", "where": "skills-import"}
 
 
-def listing() -> dict:
+def listing(redirect_uri: str = "") -> dict:
     selected = _selected_compatible()
     backend, primary = _search_primary()
     all_entries = entries()
     by_name = readers(all_entries)
     rows = [as_dict(e, selected=selected, backend=backend, primary=primary, by_name=by_name)
             for e in all_entries]
-    return {"integrations": rows, "skills": skills_summary(), "apps": account_apps(),
+    return {"integrations": rows, "skills": skills_summary(), "apps": account_apps(redirect_uri),
             "search": {"backend": backend, "answers": primary,
                        "choice_source": ("managed" if integration_keys.admin_managed(WEB_BACKEND)   # G1
                                          else "env" if integration_keys.env_owned(WEB_BACKEND)

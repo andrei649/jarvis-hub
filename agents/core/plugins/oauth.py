@@ -1,21 +1,30 @@
 """
 oauth.py — OAuth2 helper for token lifecycle management.
 Supports Google (Gmail, Calendar) and Spotify token refresh.
+
+A sign-in (H188) is one :class:`Flow`: :func:`begin` makes its PKCE verifier, its state and a
+``binding`` that only the client which began it holds, and :func:`redeem` gives it back once, for
+that state and that binding, within :data:`FLOW_TTL`.
 """
 
+import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
 import secrets
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote, urlencode
 
 import httpx
 from cryptography.fernet import Fernet
 
+from agents.core.archive_safe import atomic_write
 from agents.core.env_config import env_plain, env_str
 from agents.core.http_client import PluginEgressError, PluginHTTPClient
 from agents.core.paths import data_path
@@ -35,9 +44,6 @@ from ..connector_failures import (
 )
 
 logger = logging.getLogger("jarvis.oauth")
-
-_pending_verifiers: dict[str, str] = {}
-_expected_states: set[str] = set()
 
 
 class NotAuthenticated(RuntimeError):
@@ -94,14 +100,115 @@ def _make_state(service: str) -> str:
     return f"{service}:{secrets.token_urlsafe(16)}"
 
 
-def verify_state(state: str) -> Optional[str]:
-    if state in _expected_states:
-        _expected_states.discard(state)
-        parts = state.rsplit(":", 1)
-        if len(parts) == 2:
-            return parts[0]
-        return state
-    return None
+def stored_as(service: str) -> str:
+    """The sign-in that serves *service*: Gmail and Google Calendar share one."""
+    return "spotify" if service == "spotify" else "google"
+
+
+# ── a sign-in under way ──────────────────────────────────────────────────────
+
+#: How long the provider's page may stay open.
+FLOW_TTL = 600
+MAX_FLOWS = 16
+
+
+class SignInRefused(RuntimeError):
+    """A return that finishes no sign-in; ``reason`` is ``unknown_state`` or ``binding_mismatch``."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass
+class Flow:
+    service: str                  # gmail, calendar or spotify
+    redirect_uri: str
+    state: str
+    verifier: str
+    challenge: str
+    binding: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    #: Opens :data:`START_PATH` once, in the browser that then holds the binding.
+    ticket: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    opened: bool = False
+    url: str = ""
+    created: float = field(default_factory=time.time)
+
+    @property
+    def id(self) -> str:
+        """Names the sign-in in a cookie or a status, where its state must not stand."""
+        return hashlib.sha256(self.state.encode()).hexdigest()[:16]
+
+    def over(self) -> bool:
+        return not 0 <= time.time() - self.created <= FLOW_TTL
+
+
+_flows: dict[str, Flow] = {}
+#: How the newest sign-in of each service went: ``{"id", "state", "said"}``.
+_outcomes: dict[str, dict] = {}
+
+
+def begin(service: str, redirect_uri: str = "") -> Flow:
+    """A new sign-in to *service*; :attr:`Flow.url` is the provider's page."""
+    for state in [state for state, flow in _flows.items() if flow.over()]:
+        del _flows[state]
+    while len(_flows) >= MAX_FLOWS:
+        del _flows[next(iter(_flows))]
+    verifier, challenge = _generate_pkce()
+    google = stored_as(service) == "google"
+    flow = Flow(service=service, redirect_uri=redirect_uri or REDIRECT_URI, verifier=verifier, challenge=challenge,
+                state=_make_state(f"google:{service}" if google else service))
+    flow.url = _google_page(flow) if google else _spotify_page(flow)
+    _flows[flow.state] = flow
+    _outcomes[service] = {"id": flow.id, "state": "waiting", "said": ""}
+    return flow
+
+
+def flow_to_open(ticket: str) -> Optional[Flow]:
+    """The waiting sign-in this *ticket* was made for."""
+    found = None
+    for flow in _flows.values():
+        if hmac.compare_digest(flow.ticket.encode(), ticket.encode()) and not flow.over():
+            found = flow
+    return found
+
+
+def redeem(state: str, binding: str) -> Flow:
+    """The sign-in that waits for *state*, once, and only for the client that began it."""
+    flow = _flows.get(state)
+    if flow is None or flow.over():
+        _flows.pop(state, None)
+        raise SignInRefused("unknown_state")
+    if not hmac.compare_digest(flow.binding.encode(), binding.encode()):
+        # It goes on waiting: whoever saw the address must not be able to end the owner's sign-in.
+        raise SignInRefused("binding_mismatch")
+    ended_flow(flow, "finishing", "")      # until the provider has answered for the code
+    return _flows.pop(state)
+
+
+def drop_flows(stored: str) -> None:
+    """The waiting sign-ins of a stored account end: it was disconnected, or its app changed."""
+    for state in [state for state, flow in _flows.items() if stored_as(flow.service) == stored]:
+        del _flows[state]
+
+
+def ended_flow(flow: Flow, state: str, said: str) -> None:
+    """Note how *flow* went, unless a newer one of the same service began since."""
+    if (_outcomes.get(flow.service) or {}).get("id") == flow.id:
+        _outcomes[flow.service] = {"id": flow.id, "state": state, "said": said}
+
+
+def sign_in_progress(service: str) -> Optional[dict]:
+    """How the newest sign-in of *service* goes: ``waiting``, ``connected``, ``failed`` or
+    ``expired``. None when none was begun since the hub started."""
+    found = _outcomes.get(service)
+    if found is None:
+        return None
+    if found["state"] == "finishing":
+        return {**found, "state": "waiting"}
+    if found["state"] == "waiting" and not any(f.id == found["id"] and not f.over() for f in _flows.values()):
+        return {**found, "state": "expired"}
+    return dict(found)
 
 
 def _token_path(service: str) -> Path:
@@ -112,6 +219,9 @@ _fernet: Optional[Fernet] = None
 
 #: Counts the saves of this process: two in one tick of the file system's clock are still two.
 _saves = 0
+#: Counts what happened to each stored sign-in, saves and removals, and the removals alone.
+_changes: dict[str, int] = {}
+_removals: dict[str, int] = {}
 
 
 def _resolve_token_key() -> bytes:
@@ -160,17 +270,24 @@ def _get_fernet() -> Fernet:
 
 
 def save_token(service: str, data: dict):
+    """Store *data*, encrypted, for the owner of this account only; *data* stays as it is."""
     global _saves
-    data.pop("_unreadable", None)
+    data = {key: value for key, value in data.items() if key not in ("_unreadable", "_ended")}
     if "access_token" in data:
         data["access_token"] = _get_fernet().encrypt(data["access_token"].encode()).decode()
     if "refresh_token" in data:
         data["refresh_token"] = _get_fernet().encrypt(data["refresh_token"].encode()).decode()
     data["_saved_at"] = time.time()
     data["_encrypted"] = True
-    _token_path(service).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _write_token(service, data)
     _saves += 1
+    _changes[service] = _changes.get(service, 0) + 1
     logger.info(f"Token saved for {service}")
+
+
+def _write_token(service: str, data: dict) -> None:
+    with atomic_write(_token_path(service), mode=0o600) as fh:
+        fh.write(json.dumps(data, indent=2).encode("utf-8"))
 
 
 def load_token(service: str) -> Optional[dict]:
@@ -244,7 +361,7 @@ def follow_spotify_sign_in(plugin) -> bool:
     signed_in = plugin.sign_in_mark is not None
     took = _follow_sign_in(plugin, "spotify", bool)
     if signed_in and plugin.sign_in_mark is None:
-        plugin.access_token = plugin.refresh_token = ""
+        plugin.access_token = plugin.refresh_token = ""  # nosec B105 - emptied, not set
     return took
 
 
@@ -271,13 +388,74 @@ def has_token(service: str) -> bool:
 
 
 def forget_token(service: str) -> bool:
-    """Remove the stored sign-in of *service*; whether there was one."""
+    """Remove the stored sign-in of *service*; whether there was one. A sign-in or a renewal
+    that is under way does not bring it back."""
+    _changes[service] = _changes.get(service, 0) + 1
+    _removals[service] = _removals.get(service, 0) + 1
+    drop_flows(service)
     try:
         _token_path(service).unlink()
     except FileNotFoundError:
         return False
     logger.info("The stored sign-in for %s was removed", service)
     return True
+
+
+#: What a stored sign-in can be worth (:func:`connection_state`).
+CONNECTION_STATES = ("not_connected", "connected", "expired", "revoked", "unreadable")
+
+
+def connection_state(service: str) -> str:
+    """What the sign-in stored for *service* is worth, from what is on this computer; no request.
+    ``expired``: its hour is over and it cannot be renewed. ``revoked``: the provider said at the
+    last renewal that it no longer takes it."""
+    stored = stored_as(service)
+    if not has_token(stored):
+        return "not_connected"
+    data = load_token(stored)
+    if not data or data.get("_unreadable") or not data.get("access_token"):
+        return "unreadable"
+    if data.get("_ended"):
+        return "revoked"
+    lives, since = data.get("expires_in"), data.get("_saved_at")
+    known = all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in (lives, since))
+    if known and not data.get("refresh_token") and time.time() > since + lives:
+        return "expired"
+    return "connected"
+
+
+async def _refused_for_good(service: str, resp, change: int) -> None:
+    """``invalid_grant`` is the provider's word that the sign-in is over (RFC 6749, 5.2): the owner
+    withdrew it there, or it ran out. Noted in the stored sign-in, so that it no longer counts as
+    connected; the sign-in stays until the owner disconnects or connects again."""
+    try:
+        said = resp.json()
+    except ValueError:
+        return
+    if not isinstance(said, dict) or said.get("error") != "invalid_grant" or _changes.get(service, 0) != change:
+        return
+    try:
+        held = json.loads(_token_path(service).read_text(encoding="utf-8"))
+        if not isinstance(held, dict) or held.get("_ended"):
+            return
+        _write_token(service, {**held, "_ended": True})
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not note that the %s sign-in ended (type=%s)", service, type(exc).__name__)
+        return
+    await record(f"account sign-in ended by the provider: {service}", "account_sign_in_ended")
+
+
+async def record(preview: str, action: str) -> None:
+    """One row in the audit log for a sign-in made, renewed or ended. Never a value."""
+    from agents.core.app_state import get_orch
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    try:
+        await asyncio.to_thread(get_orch().audit.log, SecurityEvent(
+            event_type=SecurityEventType.SETTINGS_CHANGE, timestamp=time.time(),
+            content_preview=preview, action_taken=action))
+    except Exception as exc:  # noqa: BLE001 — the account works on; the hub's log says the row is missing
+        logger.warning("could not audit an account change (%s, type=%s)", action, type(exc).__name__)
 
 
 async def revoke_google(data: dict) -> bool:
@@ -295,10 +473,14 @@ async def revoke_google(data: dict) -> bool:
 
 
 GOOGLE_CLIENT_ID = ""
-GOOGLE_CLIENT_SECRET = ""
+GOOGLE_CLIENT_SECRET = ""  # nosec B105 - read from the environment below
 SPOTIFY_CLIENT_ID = ""
-SPOTIFY_CLIENT_SECRET = ""
-REDIRECT_URI = "http://127.0.0.1:8080/api/oauth/callback"
+SPOTIFY_CLIENT_SECRET = ""  # nosec B105 - the same
+#: Where the provider sends the browser back, and where this hub's own sign-in links point.
+CALLBACK_PATH = "/api/oauth/callback"
+START_PATH = "/api/oauth/start"
+#: The return address of a hub on its default port; the routes give the port that is in use.
+REDIRECT_URI = f"http://127.0.0.1:8080{CALLBACK_PATH}"
 
 
 def _app(name: str) -> str:
@@ -333,44 +515,23 @@ def google_grants(data: Optional[dict], service: str) -> bool:
     return not isinstance(scope, str) or not scope.strip() or GOOGLE_SCOPES[service] in scope.split()
 
 
-def get_google_auth_url(service: str = "gmail") -> str:
+def _page(address: str, flow: Flow, client: str, scope: str, **more: str) -> str:
+    return address + "?" + urlencode({
+        "client_id": _app(client), "redirect_uri": flow.redirect_uri, "response_type": "code",
+        "scope": scope, **more, "state": flow.state,
+        "code_challenge": flow.challenge, "code_challenge_method": "S256"}, quote_via=quote)
+
+
+def _google_page(flow: Flow) -> str:
     # One sign-in is stored for both services and a later one replaces it, so each asks for
     # both permissions: signing in for one must not take the other's away (H158).
-    scope = "%20".join(GOOGLE_SCOPES.values())
-    verifier, challenge = _generate_pkce()
-    state = _make_state(f"google:{service}")
-    _pending_verifiers[state] = verifier
-    _expected_states.add(state)
-    return (
-        f"https://accounts.google.com/o/oauth2/v2/auth"
-        f"?client_id={_app('GOOGLE_CLIENT_ID')}"
-        f"&redirect_uri={REDIRECT_URI}"
-        f"&response_type=code"
-        f"&scope={scope}"
-        f"&access_type=offline"
-        f"&prompt=consent"
-        f"&state={state}"
-        f"&code_challenge={challenge}"
-        f"&code_challenge_method=S256"
-    )
+    return _page("https://accounts.google.com/o/oauth2/v2/auth", flow, "GOOGLE_CLIENT_ID",
+                 " ".join(GOOGLE_SCOPES.values()), access_type="offline", prompt="consent")
 
 
-def get_spotify_auth_url() -> str:
-    scope = "user-read-playback-state user-modify-playback-state playlist-read-private"
-    verifier, challenge = _generate_pkce()
-    state = _make_state("spotify")
-    _pending_verifiers[state] = verifier
-    _expected_states.add(state)
-    return (
-        f"https://accounts.spotify.com/authorize"
-        f"?client_id={_app('SPOTIFY_CLIENT_ID')}"
-        f"&redirect_uri={REDIRECT_URI}"
-        f"&response_type=code"
-        f"&scope={scope}"
-        f"&state={state}"
-        f"&code_challenge={challenge}"
-        f"&code_challenge_method=S256"
-    )
+def _spotify_page(flow: Flow) -> str:
+    return _page("https://accounts.spotify.com/authorize", flow, "SPOTIFY_CLIENT_ID",
+                 "user-read-playback-state user-modify-playback-state playlist-read-private")
 
 
 def _sign_in_of(resp) -> Optional[dict]:
@@ -384,22 +545,25 @@ def _sign_in_of(resp) -> Optional[dict]:
     return data if usable else None
 
 
-async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
-    code_verifier = _pending_verifiers.pop(state, "")
+async def exchange_google_code(code: str, flow: Flow) -> Optional[dict]:
+    removals = _removals.get("google", 0)
     resp = await PluginHTTPClient.for_plugin("google-calendar").post(
         "https://oauth2.googleapis.com/token",
         data={
             "code": code,
             "client_id": _app("GOOGLE_CLIENT_ID"),
             "client_secret": _app("GOOGLE_CLIENT_SECRET"),
-            "redirect_uri": REDIRECT_URI,
+            "redirect_uri": flow.redirect_uri,
             "grant_type": "authorization_code",
-            "code_verifier": code_verifier,
+            "code_verifier": flow.verifier,
         },
         timeout=15.0,
         follow_redirects=False,
     )
     data = _sign_in_of(resp)
+    if data and _removals.get("google", 0) != removals:
+        await revoke_google(data)          # disconnected while Google was answering: stays disconnected
+        return None
     if data:
         save_token("google", data)
         return data
@@ -407,22 +571,24 @@ async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
     return None
 
 
-async def exchange_spotify_code(code: str, state: str = "") -> Optional[dict]:
-    code_verifier = _pending_verifiers.pop(state, "")
+async def exchange_spotify_code(code: str, flow: Flow) -> Optional[dict]:
+    removals = _removals.get("spotify", 0)
     auth = httpx.BasicAuth(_app("SPOTIFY_CLIENT_ID"), _app("SPOTIFY_CLIENT_SECRET"))
     resp = await PluginHTTPClient.for_plugin("spotify").post(
         "https://accounts.spotify.com/api/token",
         data={
             "code": code,
-            "redirect_uri": REDIRECT_URI,
+            "redirect_uri": flow.redirect_uri,
             "grant_type": "authorization_code",
-            "code_verifier": code_verifier,
+            "code_verifier": flow.verifier,
         },
         auth=auth,
         timeout=15.0,
         follow_redirects=False,
     )
     data = _sign_in_of(resp)
+    if data and _removals.get("spotify", 0) != removals:
+        return None                        # disconnected while Spotify was answering
     if data:
         save_token("spotify", data)
         return data
@@ -490,10 +656,23 @@ def require_google_permission(service: str, permission: str, data: Optional[dict
         raise google_failure(SCOPE_MISSING, service)
 
 
+async def _renewed(service: str, held: dict, data: dict, change: int) -> Optional[str]:
+    """Store the renewal *data* of the sign-in *held*, unless that one was removed or replaced
+    while the provider was answering: then what is stored now counts."""
+    if not _token_path(service).exists():
+        return None
+    if _changes.get(service, 0) != change:
+        now = load_token(service) or {}
+        return None if now.get("_unreadable") else now.get("access_token")
+    save_token(service, {**held, **data})
+    await record(f"account sign-in renewed: {service}", "account_renewed")
+    return data["access_token"]
+
+
 async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
     """A new access token, or None when Google does not renew the sign-in. With *asked_by* (a
     service) a Google that is down or cannot be asked raises a failure of that service instead."""
-    token_data = load_token("google")
+    change, token_data = _changes.get("google", 0), load_token("google")
     if not token_data or "refresh_token" not in token_data:
         logger.log(logging.DEBUG if asked_by else logging.WARNING, "Google sign-in cannot be refreshed")
         return None
@@ -516,12 +695,9 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
                        writes=False) from None
     data = _sign_in_of(resp)
     if data:
-        if not _token_path("google").exists():
-            return None          # disconnected while Google was answering: stays disconnected
-        merged = {**token_data, **data}
-        save_token("google", merged)
-        return data["access_token"]
+        return await _renewed("google", token_data, data, change)
     status = getattr(resp, "status_code", None)
+    await _refused_for_good("google", resp, change)
     # A polled plugin asks every minute and reports the outcome itself, once.
     logger.log(logging.DEBUG if asked_by else logging.WARNING,
                "Google sign-in refresh failed (HTTP %s)", status or "?")
@@ -534,9 +710,10 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
 SPOTIFY_RENEWAL = "In Connect, Integrations, disconnect Spotify if it shows as connected, then connect it again."
 
 
-async def renew_spotify(refresh: str) -> Optional[dict]:
+async def renew_spotify(refresh: str, *, change: Optional[int] = None) -> Optional[dict]:
     """The sign-in Spotify gives for the renewal value *refresh*, not stored; None when Spotify
-    refuses it. A Spotify that is down or cannot be asked raises a :class:`ConnectorFailure`."""
+    refuses it. A Spotify that is down or cannot be asked raises a :class:`ConnectorFailure`.
+    With *change*, the value is the stored one, and a final refusal is noted there."""
     try:
         resp = await PluginHTTPClient.for_plugin("spotify").post(
             "https://accounts.spotify.com/api/token",
@@ -552,6 +729,8 @@ async def renew_spotify(refresh: str) -> Optional[dict]:
         return data
     status = getattr(resp, "status_code", None)
     logger.warning("Spotify sign-in refresh failed (HTTP %s)", status or "?")
+    if change is not None:
+        await _refused_for_good("spotify", resp, change)
     if isinstance(status, int) and (status == 429 or status >= 500):
         # Spotify's sign-in service is down: the sign-in may well be good (D24).
         raise ConnectorFailure(TEMPORARY_FAULT, service="spotify", status=status,
@@ -562,12 +741,9 @@ async def renew_spotify(refresh: str) -> Optional[dict]:
 async def refresh_spotify_token() -> Optional[str]:
     """Renew the stored sign-in; its new access token, or None when Spotify does not renew it.
     Raises as :func:`renew_spotify` does."""
-    token_data = load_token("spotify")
+    change, token_data = _changes.get("spotify", 0), load_token("spotify")
     if not token_data or token_data.get("_unreadable") or not token_data.get("refresh_token"):
         logger.warning("The stored Spotify sign-in cannot be renewed")
         return None
-    data = await renew_spotify(token_data["refresh_token"])
-    if not data or not _token_path("spotify").exists():
-        return None              # refused, or disconnected while Spotify was answering
-    save_token("spotify", {**token_data, **data})
-    return data["access_token"]
+    data = await renew_spotify(token_data["refresh_token"], change=change)
+    return await _renewed("spotify", token_data, data, change) if data else None

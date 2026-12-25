@@ -79,7 +79,7 @@ SILENT = {
         /api/agents/{agent_id}/soul /api/agents/{agent_id}/picture /api/agent-templates /api/ambient/monitors /api/autonomy/escalation/targets
         /api/browser/status /api/capabilities /api/context-refs /api/desktop/allowlist /api/integrations/social
         /api/integrations/writeback /api/llm/roles /api/local-docs /api/mcp/server /api/media /api/media/devices
-        /api/media/session /api/nodes /api/satellites /api/oauth/status /api/oauth/auth-url /api/oauth/callback
+        /api/media/session /api/nodes /api/satellites /api/oauth/status /api/oauth/start /api/oauth/callback
         /api/oauth/mcp/callback /api/onboarding/command-center /api/onboarding/model-plan /api/onboarding/wizard
         /api/packs /api/packs/{key}/verify /api/permissions /api/pets /api/pets/doctor /api/pets/gallery
         /api/pets/{pet_id}/cells /api/pets/{pet_id}/export /api/pets/{pet_id}/meta /api/pets/{pet_id}/thumb

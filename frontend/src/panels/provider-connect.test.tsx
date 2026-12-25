@@ -20,8 +20,8 @@ const route = (over = {}) => ({ id: 'cloud', provider: 'openrouter', name: 'Open
   when: 'Chats use it for every agent that may use the cloud.', key: { kind: 'key', name: 'OPENROUTER_API_KEY', hint: '…1111' }, last_proof: null, ...over });
 const server = (over = {}) => ({ key: 'lm_studio_url', name: 'LM Studio', url: 'http://localhost:1234', default: 'http://localhost:1234',
   variable: 'JARVIS_LM_STUDIO_URL', source: 'setting', answers: false, ...over });
-const ACCOUNTS = { gmail: { connected: true, configured: true, needs: [], auth_url: null }, calendar: { connected: true, configured: true, needs: [], auth_url: null },
-  spotify: { connected: false, configured: false, needs: ['SPOTIFY_CLIENT_ID'], auth_url: 'https://accounts.spotify.com/authorize?client_id=' } };
+const ACCOUNTS = { gmail: { connected: true, configured: true, needs: [] }, calendar: { connected: true, configured: true, needs: [] },
+  spotify: { connected: false, configured: false, needs: ['SPOTIFY_CLIENT_ID'] } };
 
 /** A hub whose state the test changes; *extra* answers first. */
 function hub(state, extra = () => undefined) {
@@ -212,7 +212,7 @@ describe('accounts', () => {
     const state = { accounts: ACCOUNTS };
     const calls = hub(state, (url) => {
       if (url !== '/api/oauth/gmail/disconnect') return undefined;
-      state.accounts = { ...ACCOUNTS, gmail: { ...ACCOUNTS.gmail, connected: false, auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' } };
+      state.accounts = { ...ACCOUNTS, gmail: { ...ACCOUNTS.gmail, connected: false } };
       return { body: { ok: true, ended_at_provider: false, env_still_set: ['GMAIL_ACCESS_TOKEN'] } };
     });
     render(<IntegrationsPanel />);
@@ -221,31 +221,29 @@ describe('accounts', () => {
     expect(within(row).getByText(/Google Calendar is disconnected too/)).toBeTruthy();
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
     fireEvent.click(within(row).getByRole('button', { name: 'yes, disconnect' }));
-    const link = await within(row).findByRole('link', { name: 'connect Gmail' });
-    expect(link.getAttribute('href')).toContain('https://accounts.google.com/');
+    expect(await within(row).findByRole('button', { name: 'connect Gmail' })).toBeTruthy();
     expect(row.textContent).toContain('myaccount.google.com/connections');
     expect(row.textContent).toContain('while GMAIL_ACCESS_TOKEN is set on the hub');
   });
 
   it('offers connect to a service that Google gave no permission for, and does not call it connected', async () => {
-    hub({ accounts: { ...ACCOUNTS, calendar: { connected: false, configured: true, needs: [], missing_permission: true, auth_url: 'https://accounts.google.com/?x=1' } } });
+    hub({ accounts: { ...ACCOUNTS, calendar: { connected: false, configured: true, needs: [], missing_permission: true } } });
     render(<IntegrationsPanel />);
     const row = await screen.findByRole('listitem', { name: 'Google Calendar' });
     expect(await within(row).findByText('no permission')).toBeTruthy();
     expect(row.textContent).toContain('without permission for Google Calendar');
-    expect(within(row).getByRole('link', { name: 'connect Google Calendar' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: 'connect Google Calendar' })).toBeTruthy();
     expect(within(row).getByRole('button', { name: 'disconnect Google Calendar' })).toBeTruthy();
     expect(within(screen.getByRole('listitem', { name: 'Gmail' })).getByText('connected')).toBeTruthy();
   });
 
   it('says what is missing instead of opening a page that cannot work', async () => {
-    hub({ accounts: { ...ACCOUNTS, calendar: { connected: false, configured: true, needs: [], auth_url: 'javascript:alert(1)' } } });
+    hub({ accounts: { ...ACCOUNTS, calendar: { connected: false, configured: true, needs: [] } } });
     render(<IntegrationsPanel />);
     const row = await screen.findByRole('listitem', { name: 'Spotify' });
     expect(await within(row).findByText(/To connect, set/)).toBeTruthy();
     expect(row.textContent).toContain('SPOTIFY_CLIENT_ID');
-    expect(within(row).queryByRole('link')).toBeNull();
-    expect(within(screen.getByRole('listitem', { name: 'Google Calendar' })).queryByRole('link')).toBeNull();
+    expect(within(row).queryByRole('button', { name: 'connect Spotify' })).toBeNull();
   });
 
   it('signs in to Nous with a code and notices by itself when it is done', async () => {
@@ -276,13 +274,13 @@ describe('accounts', () => {
     const value = (name, part, source = null) => ({ name, part, set: !!source, source });
     const google = (source) => ({ name: 'Google', page: 'https://console.cloud.google.com/apis/credentials', redirect_uri: 'http://127.0.0.1:8080/api/oauth/callback',
       values: [value('GOOGLE_CLIENT_ID', 'client_id', source), value('GOOGLE_CLIENT_SECRET', 'client_secret', source)] });
-    const off = { connected: false, configured: false, needs: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'], auth_url: 'https://accounts.google.com/?client_id=' };
+    const off = { connected: false, configured: false, needs: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'] };
     const state = { apps: { google: google(null) }, accounts: { gmail: off, calendar: off } };
     const calls = hub(state, (url, method) => {
       if (url !== `${BASE}/apps/google`) return undefined;
       const saved = method === 'PUT';
       state.apps = { google: google(saved ? 'hub' : null) };
-      state.accounts = { gmail: { ...off, configured: saved, needs: [], auth_url: 'https://accounts.google.com/?client_id=mine' }, calendar: off };
+      state.accounts = { gmail: { ...off, configured: saved, needs: [] }, calendar: off };
       return { body: { ok: true } };
     });
     render(<IntegrationsPanel />);
@@ -293,17 +291,17 @@ describe('accounts', () => {
     expect(within(row).getByLabelText('Google client secret').type).toBe('password');
     fireEvent.change(within(row).getByLabelText('Google client secret'), { target: { value: 'hush' } });
     fireEvent.click(within(row).getByRole('button', { name: 'save the app' }));
-    expect((await within(row).findByRole('link', { name: 'connect Gmail' })).getAttribute('href')).toContain('client_id=mine');
+    expect(await within(row).findByRole('button', { name: 'connect Gmail' })).toBeTruthy();
     expect(calls.find((c) => c.method === 'PUT').body).toEqual({ client_id: 'mine', client_secret: 'hush' });
     expect(document.body.innerHTML).not.toContain('hush');
     fireEvent.click(await within(row).findByRole('button', { name: 'remove your Google app from gmail' }));
     fireEvent.click(within(row).getByRole('button', { name: 'yes, remove it' }));
     expect(await within(row).findByLabelText('Google client id')).toBeTruthy();
-    expect(within(row).queryByRole('link', { name: 'connect Gmail' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: 'connect Gmail' })).toBeNull();
   });
 
   it('shows a damaged sign-in and lets it be removed', async () => {
-    const state = { accounts: { gmail: { connected: false, configured: true, damaged: true, needs: [], auth_url: 'https://accounts.google.com/?x=1' } } };
+    const state = { accounts: { gmail: { connected: false, configured: true, damaged: true, needs: [] } } };
     const calls = hub(state, (url) => {
       if (url !== '/api/oauth/gmail/disconnect') return undefined;
       state.accounts = { gmail: { ...state.accounts.gmail, damaged: false } };
@@ -312,7 +310,7 @@ describe('accounts', () => {
     render(<IntegrationsPanel />);
     const row = await screen.findByRole('listitem', { name: 'Gmail' });
     expect(await within(row).findByText('damaged sign-in')).toBeTruthy();
-    expect(within(row).getByRole('link', { name: 'connect Gmail' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: 'connect Gmail' })).toBeTruthy();
     expect(within(row).queryByRole('button', { name: /renew/ })).toBeNull();
     fireEvent.click(within(row).getByRole('button', { name: 'disconnect Gmail' }));
     fireEvent.click(within(row).getByRole('button', { name: 'yes, disconnect' }));

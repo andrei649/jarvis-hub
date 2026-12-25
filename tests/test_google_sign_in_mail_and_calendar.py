@@ -13,7 +13,16 @@ from agents.core.plugins.gmail_plugin import GmailPlugin
 from agents.core.plugins.google_calendar import GoogleCalendarPlugin
 from agents.core.routers import oauth as routes
 from agents.core.routers._deps import admin_guard
-from tests.google_side import BOTH, CALENDAR, MAIL, connect_fake_google, state_of
+from tests.google_side import (
+    BOTH,
+    CALENDAR,
+    MAIL,
+    asked_of,
+    come_back,
+    connect,
+    connect_fake_google,
+    provider_page,
+)
 
 
 @pytest.fixture
@@ -21,10 +30,11 @@ def hub(monkeypatch, tmp_path):
     google = connect_fake_google(monkeypatch, tmp_path)
     plugins = {"gmail": GmailPlugin(), "google-calendar": GoogleCalendarPlugin()}
     monkeypatch.setattr(routes, "get_orch", lambda: SimpleNamespace(plugins=plugins))
-    monkeypatch.setattr(routes, "_cached_auth_urls", {})
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[admin_guard] = lambda: None       # the guard itself: tests/test_route_auth_matrix.py
+    for guard in routes.WRITE_GUARDS:
+        app.dependency_overrides[guard.dependency] = lambda: None
     client = TestClient(app)
 
     def row(service):
@@ -32,7 +42,7 @@ def hub(monkeypatch, tmp_path):
 
     def sign_in(service, scope=BOTH):
         google.granted = scope
-        return client.get("/api/oauth/callback", params={"code": "c", "state": state_of(row(service)["auth_url"])})
+        return come_back(client, provider_page(client, service))
 
     return SimpleNamespace(google=google, plugins=plugins, client=client, row=row, sign_in=sign_in)
 
@@ -42,11 +52,10 @@ def hub(monkeypatch, tmp_path):
 def test_a_gmail_sign_in_without_the_calendar_permission_leaves_calendar_to_connect(hub):
     assert hub.sign_in("gmail", MAIL).status_code == 200
     gmail, calendar = hub.row("gmail"), hub.row("calendar")
-    assert (gmail["connected"], gmail["auth_url"]) == (True, None)
+    assert gmail["connected"] is True
     assert (calendar["connected"], calendar["missing_permission"]) == (False, True)
     # Connecting the calendar asks for both, so it does not take mail away.
-    assert CALENDAR.replace("/", "%2F") in calendar["auth_url"] or CALENDAR in calendar["auth_url"]
-    assert MAIL in calendar["auth_url"]
+    assert set(asked_of(provider_page(hub.client, "calendar"))["scope"].split()) == {MAIL, CALENDAR}
     hub.sign_in("calendar", BOTH)
     assert hub.row("gmail")["connected"] and hub.row("calendar")["connected"]
 
@@ -57,15 +66,13 @@ def test_a_gmail_sign_in_without_the_calendar_permission_leaves_calendar_to_conn
     httpx.Response(400, json={"error": "invalid_grant"}), httpx.ConnectError("no route"),
     httpx.Response(200, text="<html>a captive portal</html>"), httpx.Response(200, json={"scope": BOTH})],
     ids=["refused", "unreachable", "not JSON", "no sign-in in it"])
-def test_a_failed_exchange_says_so_keeps_the_old_sign_in_and_the_next_status_offers_one_that_works(hub, fault):
+def test_a_failed_exchange_says_so_keeps_the_old_sign_in_and_the_next_one_works(hub, fault):
     hub.sign_in("gmail", MAIL)
-    first = hub.row("calendar")["auth_url"]
     hub.google.down = fault
     failed = hub.sign_in("calendar")
     assert failed.status_code == 400 and "Sign-in failed" in failed.text
     assert hub.row("gmail")["connected"] is True              # what was there still is
-    again = hub.row("calendar")["auth_url"]
-    assert state_of(again) != state_of(first)
+    assert hub.row("calendar")["sign_in"]["state"] == "failed"
     hub.google.down = None
     assert hub.sign_in("calendar").status_code == 200 and hub.row("calendar")["connected"] is True
 
@@ -75,17 +82,15 @@ def test_a_failed_exchange_says_so_keeps_the_old_sign_in_and_the_next_status_off
 @pytest.mark.parametrize("unset", [("GOOGLE_CLIENT_ID",), ("GOOGLE_CLIENT_SECRET",),
                                    ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")])
 def test_without_the_owners_app_there_is_no_address_and_the_missing_setting_is_named(hub, monkeypatch, unset):
-    assert hub.row("gmail")["auth_url"]                       # offered, and kept, while the app was set
-    made = set(oauth._expected_states)
     for name in unset:
         monkeypatch.setenv(name, "")
     oauth.init_from_env()
     for service in ("gmail", "calendar"):
         row = hub.row(service)
-        assert (row["auth_url"], row["needs"], row["configured"]) == (None, list(unset), False)
-        asked = hub.client.get("/api/oauth/auth-url", params={"service": service})
-        assert asked.status_code == 409 and all(name in asked.json()["error"] for name in unset)
-    assert {s for s in oauth._expected_states - made if s.startswith("google:")} == set()    # none for a dead end
+        assert (row["needs"], row["configured"]) == (list(unset), False)
+        for asked in (connect(hub.client, service), hub.client.get("/api/oauth/auth-url", params={"service": service})):
+            assert asked.status_code == 409 and all(name in asked.json()["error"] for name in unset)
+    assert oauth._flows == {}                                 # none for a dead end
     renewed = hub.client.post("/api/oauth/refresh?service=gmail").json()
     assert renewed["ok"] is False and all(name in renewed["error"] for name in unset)
 

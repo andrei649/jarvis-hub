@@ -190,8 +190,13 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   error; send that message again. The local line also says when your server
   does not list the model you chose (load it there, then save it again), or when another one was
   loaded since; "use … now" goes back to yours.
-- **Accounts.** "connect" opens the provider's own page; "disconnect" removes the sign-in from
-  Nerva at once. Gmail and Google Calendar share one Google sign-in: Google asks for both
+- **Accounts.** "connect" opens the provider's own page in your browser, and the line changes by
+  itself when you are done; "disconnect" removes the sign-in from
+  Nerva at once. A sign-in waits ten minutes, and only the browser that opened it, or the
+  line that began it, can finish it. If your browser is on another computer than the hub, it ends
+  on a page it cannot open: paste that address into the line. In the terminal: `nerva accounts list`, `nerva accounts connect gmail` (or
+  `calendar`, `spotify`; `--no-browser` over SSH) and `nerva accounts disconnect gmail`. When the
+  provider ends a sign-in, the line says so at the hub's next attempt to renew it. Gmail and Google Calendar share one Google sign-in: Google asks for both
   permissions, connecting one connects the other, and ending one ends both; Google is asked to
   end it too. If you leave a box unticked on Google's page (or signed in before Nerva asked for
   both), that service shows "no permission": connect it again. Spotify, Nous and ChatGPT keep their own record of the

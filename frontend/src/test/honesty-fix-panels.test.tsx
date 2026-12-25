@@ -41,20 +41,20 @@ describe('OAuthPanel — bare {service: status} map renders (dead-fallback fix)'
   it('shows each service with its connected state', async () => {
     mockFetch({
       '/api/oauth/status': {
-        gmail: { connected: true, label: 'Gmail', auth_url: null },
-        spotify: { connected: false, label: 'Spotify', auth_url: 'https://x/auth' },
+        gmail: { connected: true, label: 'Gmail' },
+        spotify: { connected: false, label: 'Spotify' },
       },
     });
     render(<OAuthPanel />);
     await waitFor(() => expect(screen.getByText('gmail')).toBeTruthy());
     expect(screen.getByText('spotify')).toBeTruthy();
     expect(screen.getByText('connected')).toBeTruthy();
-    expect(screen.getByText('disconnected')).toBeTruthy();
+    expect(screen.getByText('not connected')).toBeTruthy();
   });
 });
 
 describe('OAuthPanel — a sign-in is renewed as the owner, and a refusal is shown', () => {
-  const GMAIL = { connected: true, configured: true, needs: [], label: 'Gmail', auth_url: null };
+  const GMAIL = { connected: true, configured: true, needs: [], label: 'Gmail' };
   const hub = (status, refresh) => {
     const asked = [];
     global.fetch = vi.fn().mockImplementation(async (url, init) => {
@@ -88,25 +88,24 @@ describe('OAuthPanel — a sign-in is renewed as the owner, and a refusal is sho
   });
 
   it('names the missing setting instead of a connect button that cannot work', async () => {
-    hub(() => ({ calendar: { connected: false, configured: false, needs: ['GOOGLE_CLIENT_ID'], auth_url: null } }), []);
+    hub(() => ({ calendar: { connected: false, configured: false, needs: ['GOOGLE_CLIENT_ID'] } }), []);
     render(<OAuthPanel />);
     await screen.findByText('GOOGLE_CLIENT_ID');
     expect(screen.queryByText('connect')).toBeNull();
   });
 
-  it('after a failed sign-in in the other tab, connect opens the new address', async () => {
-    let n = 1;
-    hub(() => ({ calendar: { connected: false, configured: true, needs: [], missing_permission: true, auth_url: `https://google.test/?state=${n}` } }), []);
+  it('begins a new sign-in at each press of connect', async () => {
+    let n = 0;
+    global.fetch = vi.fn(async (url) => ({ ok: true, status: 200, json: async () => (String(url) === '/api/oauth/calendar/connect'
+      ? { url: `http://127.0.0.1:8080/api/oauth/start?ticket=${n += 1}`, id: `f${n}`, binding: 'b', returns_here: true, provider: 'Google' }
+      : { calendar: { connected: false, configured: true, needs: [], missing_permission: true, sign_in: n === 1 ? { id: 'f1', state: 'failed', said: 'Token exchange failed' } : null } }) }));
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     render(<OAuthPanel />);
     fireEvent.click(await screen.findByRole('button', { name: 'connect calendar' }));
+    expect(await screen.findByText(/Token exchange failed/)).toBeTruthy();
     expect(screen.getByText('no permission')).toBeTruthy();
-    n = 2;
-    fireEvent.focus(window);
-    await waitFor(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'connect calendar' }));
-      expect(open).toHaveBeenLastCalledWith('https://google.test/?state=2', '_blank');
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'connect calendar' }));
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith('http://127.0.0.1:8080/api/oauth/start?ticket=2', '_blank', 'noopener'));
   });
 });
 

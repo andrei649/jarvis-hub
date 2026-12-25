@@ -64,6 +64,7 @@ _REFUSALS = {
     "not_registered": "Contul tău Spotify nu e adăugat la aplicația ta Spotify. Adaugă-l pe "
                       "developer.spotify.com/dashboard, la User Management.",
     "not_possible_now": "Spotify spune că nu se poate face acum: poate e deja pe pauză sau nu urmează nicio piesă.",
+    "emergency_stop": "Oprirea de urgență e activă, așa că nu am cerut nimic la Spotify. Reia întâi activitatea.",
     "sign_in_expired": f"Autentificarea la Spotify a expirat sau a fost revocată. {_AGAIN}",
     "scope_missing": f"Autentificarea la Spotify nu are permisiunea necesară. {_AGAIN}",
 }

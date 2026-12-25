@@ -10,6 +10,7 @@ from typing import Optional
 
 import httpx
 
+from .. import estop
 from ..connector_failures import (
     ACTION_DENIED,
     OTHER,
@@ -27,6 +28,7 @@ from .oauth import (
     follow_spotify_sign_in,
     load_token,
     may_ask_again,
+    record,
     refresh_spotify_token,
     renew_spotify,
 )
@@ -48,6 +50,7 @@ _OWN_REASONS = (
     (403, ("restriction violated",), "not_possible_now", ACTION_DENIED,
      "Spotify does not allow that now: it may be paused already, or nothing may follow this track."),
 )
+_STOPPED = "The emergency stop is on, so Spotify was not asked. Resume first, then ask again."
 
 
 class SpotifyRefused(ConnectorRefused):
@@ -81,8 +84,10 @@ class SpotifyPlugin:
     # What follow_spotify_sign_in took from the stored sign-in, and when.
     from_sign_in = ""
     sign_in_mark: Optional[tuple] = None
+    #: How many requests this copy sent to Spotify's player and catalogue.
+    player_requests = 0
 
-    def __init__(self, access_token: str = "", refresh_token: str = "",
+    def __init__(self, access_token: str = "", refresh_token: str = "",  # nosec B107 - empty is "not given"
                  client_id: str = "", client_secret: str = ""):
         self.access_token = access_token
         self.refresh_token = refresh_token
@@ -140,12 +145,17 @@ class SpotifyPlugin:
             return None
         # Kept here only: the stored sign-in is the one made in the HUD.
         self.refresh_token = renewed.get("refresh_token") or self.refresh_token
+        await record("account sign-in renewed: spotify (given in the environment)", "account_renewed")
         return renewed["access_token"]
 
     async def _request(self, method: str, path: str, **kwargs) -> dict:
         """The answer of a read, ``{}`` when there is none; a change answers ``{}``. Raises
         :class:`ConnectorFailure` when Spotify did not do it, :class:`NotAuthenticated` without a
-        sign-in."""
+        sign-in. Under the emergency stop no change is sent."""
+        if method != "GET" and estop.is_engaged():
+            refused = SpotifyRefused(ACTION_DENIED, service="spotify", next_step=_STOPPED)
+            refused.reason = "emergency_stop"
+            raise refused
         try:
             if not await self.connected():
                 raise NotAuthenticated("Spotify is not connected: connect it in Connect, OAuth sign-ins")
@@ -179,6 +189,7 @@ class SpotifyPlugin:
     async def _do_request(self, method: str, path: str, **kwargs):
         # A dead value in .env, then a stored sign-in that has ended, then the renewed one.
         for last in (False, False, True):
+            self.player_requests += 1
             resp = await self.client.request(method, f"{self.api_base}{path}", headers=self._headers(), **kwargs)
             if resp.status_code != 401 or last or not await self._renew():
                 break
@@ -200,6 +211,7 @@ class SpotifyPlugin:
         return {
             "is_playing": bool(data.get("is_playing")),
             "device": (data.get("device") or {}).get("name"),
+            "device_id": (data.get("device") or {}).get("id") or "",
             "track": item.get("name") or "",
             "artist": ", ".join(name for name in artists if name),
             "progress_ms": data.get("progress_ms") or 0,
@@ -217,8 +229,8 @@ class SpotifyPlugin:
         await self._request("PUT", "/me/player/play", params={"device_id": device_id} if device_id else {}, json=body)
         return True
 
-    async def pause(self) -> bool:
-        await self._request("PUT", "/me/player/pause")
+    async def pause(self, device_id: str = "") -> bool:
+        await self._request("PUT", "/me/player/pause", params={"device_id": device_id} if device_id else {})
         return True
 
     async def next_track(self) -> bool:

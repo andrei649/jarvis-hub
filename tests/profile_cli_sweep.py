@@ -100,6 +100,9 @@ h browser attach --cdp http://127.0.0.1:9
 h provider custom create --key k --name n --base-url http://127.0.0.1:9 --model m --auth-type none --data-policy local --header "A: b"
 h model --try acme some-model
 h provider custom configure k --revision 1 --header "A: b"
+h accounts connect gmail --no-browser
+h accounts connect gmail --port 48731
+h accounts test-spotify --device x --play y --out z.json
 h mcp install x --input A=b
 h mcp add x --url https://mcp.example --trust read-only --auth oauth --key-header X-A --secret S --allow a --deny b --timeout 5 --connect-timeout 5 --test
 h mcp add x --url https://mcp.example --tools a --yes

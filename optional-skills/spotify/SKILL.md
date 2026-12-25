@@ -2,7 +2,7 @@
 
 > Jerome's Spotify playback control — search, play, pause, skip, now playing
 
-**Version:** 0.2.0
+**Version:** 0.2.1
 **Author:** claude
 **Agents:** jerome
 
@@ -10,7 +10,8 @@
 Uses the Spotify sign-in you make in the Console (Connect, OAuth sign-ins); a new
 sign-in or a disconnect counts from the next message. Spotify plays on the device
 where you last used it, and needs a Premium account for that. Without a sign-in, an
-active device or Premium, the answer says which one is missing.
+active device or Premium, the answer says which one is missing. While the emergency
+stop is on, nothing is played, paused or skipped.
 
 Ask in plain words, in English or Romanian:
 

@@ -7,13 +7,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
+import { AccountConnect, Progress, signInWord } from './account-connect';
 import { sentence } from './model-in-use';
 
 const small = { fontSize: 'var(--n-fs-meta)' } as const;
 const row = { borderBottom: '1px solid var(--panel-line)', padding: '5px 0' } as const;
 const head = { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', ...small } as const;
 
-type Service = { connected: boolean; label: string; auth_url: string | null; configured?: boolean; needs?: string[]; damaged?: boolean;
+type Service = { connected: boolean; label: string; configured?: boolean; needs?: string[]; damaged?: boolean; redirect_uri?: string;
+  /** What the stored sign-in is worth: the provider can have ended it, or it ran out. */
+  state?: 'not_connected' | 'connected' | 'expired' | 'revoked' | 'unreadable';
+  /** The newest sign-in begun for this service. */
+  sign_in?: Progress;
   /** Google is signed in, without the permission this service needs. */
   missing_permission?: boolean };
 type AppValue = { name: string; part: 'client_id' | 'client_secret'; set: boolean; source: 'env' | 'hub' | 'managed' | null };
@@ -82,12 +87,13 @@ function AppForm({ id, account, app, onChanged }: { id: string; account: string;
   );
 }
 
-function ServiceRow({ service, state, app, appId, reload }: {
-  service: typeof SERVICES[number]; state?: Service; app?: AccountApp; appId: string; reload: () => void }) {
+function ServiceRow({ service, state, app, appId, poll, reload }: {
+  service: typeof SERVICES[number]; state?: Service; app?: AccountApp; appId: string; poll: () => void; reload: () => void }) {
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   // Without the owner's own app at the provider, its page would only show an error.
-  const url = state?.configured === false ? null : pageUrl(state?.auth_url);
+  const offered = !!state && !state.connected && state.configured !== false;
+  const ended = state?.state === 'revoked' || state?.state === 'expired';
   const post = (path: string, done: (r: any) => string) => {
     setBusy(true); setMsg('');
     return apiPost(path, {}, { admin: true })
@@ -108,21 +114,24 @@ function ServiceRow({ service, state, app, appId, reload }: {
     <li aria-label={service.name} style={row}>
       <div style={head}>
         <span>{service.name}</span><Tag>account</Tag>
-        <Tag c={state?.connected ? 'var(--green)' : 'var(--ink-2)'}>{!state ? 'not known' : state.connected ? 'connected' : state.damaged ? 'damaged sign-in' : state.missing_permission ? 'no permission' : 'not connected'}</Tag>
+        <Tag c={state?.connected ? 'var(--green)' : 'var(--ink-2)'}>{state ? signInWord(state) : 'not known'}</Tag>
         <span style={{ color: 'var(--ink-2)' }}>{service.use}</span>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
-          {(state?.connected || state?.damaged || state?.missing_permission) && <>
+          {(state?.connected || state?.damaged || state?.missing_permission || ended) && <>
                 {state.connected && <button className="tool-btn" disabled={busy} aria-label={`renew the ${service.name} sign-in`}
                   onClick={() => void post(`/api/oauth/refresh?service=${service.id}`, (r) => (r?.ok ? 'The sign-in was renewed.' : `not renewed · ${r?.error || 'disconnect, then connect again'}`))}>renew</button>}
                 <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="disconnect" ariaLabel={`disconnect ${service.name}`} busy={busy}
                   armedLabel="yes, disconnect" onConfirm={disconnect}
                   prompt={service.also ? `One Google sign-in serves both: ${service.also} is disconnected too.` : 'Nerva forgets this sign-in.'} />
               </>}
-          {!state?.connected && url && <a className="tool-btn" href={url} target="_blank" rel="noopener noreferrer"
-                aria-label={`connect ${service.name}`}>connect</a>}
-          {!state?.connected && url && <button className="tool-btn" aria-label={`check the ${service.name} sign-in`} onClick={reload}>I signed in, check</button>}
         </span>
+        {/* Kept while connected: the row says there how the sign-in went. */}
+        {state && state.configured !== false && <AccountConnect service={service.id} name={service.name}
+          connected={state.connected} progress={state.sign_in} poll={poll} onChanged={reload} />}
       </div>
+      {ended && <div style={{ ...small, marginTop: 4 }}>
+        {state?.state === 'revoked' ? 'The provider no longer accepts this sign-in: it ran out or was withdrawn there.' : 'This sign-in ran out and cannot be renewed.'} Connect again, or disconnect to remove it.
+      </div>}
       {state?.damaged && <div style={{ ...small, marginTop: 4 }}>The stored sign-in cannot be read. Connect again, or disconnect to remove it.</div>}
       {state?.missing_permission && <div style={{ ...small, marginTop: 4 }}>
         Nerva is signed in to Google, but without permission for {service.name}. Connect again and leave every box on Google's page ticked.
@@ -131,7 +140,7 @@ function ServiceRow({ service, state, app, appId, reload }: {
         : state?.configured === false && !state.connected && <div style={{ ...small, marginTop: 4 }}>
           To connect, set <span style={mono}>{(state.needs || []).join(', ')}</span> on the hub first; they come from your own app at the provider.
         </div>}
-      {service.also && !state?.connected && !state?.missing_permission && url && <div style={{ ...small, marginTop: 4, color: 'var(--ink-2)' }}>
+      {service.also && !state?.connected && !state?.missing_permission && offered && <div style={{ ...small, marginTop: 4, color: 'var(--ink-2)' }}>
         One Google sign-in serves both: it asks for {service.also} too.
       </div>}
       {msg && <div role="status" style={{ ...small, marginTop: 4 }}>{msg}</div>}
@@ -230,7 +239,7 @@ export function AccountRows({ q, apps = {}, onChanged }: { q: string; apps?: Acc
   const states = (d || {}) as Record<string, Service>;
   return <>
     {SERVICES.filter((s) => matches(s.words, q)).map((s) => (
-      <ServiceRow key={s.id} service={s} reload={reload} appId={s.id === 'spotify' ? 'spotify' : 'google'}
+      <ServiceRow key={s.id} service={s} poll={read} reload={reload} appId={s.id === 'spotify' ? 'spotify' : 'google'}
         app={apps[s.id === 'spotify' ? 'spotify' : 'google']}
         state={typeof states[s.id]?.connected === 'boolean' ? states[s.id] : undefined} />
     ))}

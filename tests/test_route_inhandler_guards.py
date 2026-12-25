@@ -221,19 +221,24 @@ def _probe_mcp_rpc_oauth(client, monkeypatch, tmp_path):
 
 
 def _probe_oauth_callback(client, monkeypatch, tmp_path):
-    """A state minted by the hub's own auth-url path vs one it never minted."""
+    """A state of this hub with the binding of the client that began the sign-in, vs without it."""
+    from agents.core.plugins import oauth as plugin
     from agents.core.routers import oauth
 
-    async def exchange(code, state):
+    async def exchange(code, flow):
+        plugin.save_token("spotify", {"access_token": "a"})  # nosec
         return {"access_token": "a"}  # nosec
 
+    monkeypatch.setattr(plugin, "TOKEN_DIR", tmp_path)
+    monkeypatch.setattr(plugin, "_fernet", None)
     monkeypatch.setattr(oauth, "exchange_spotify_code", exchange)   # no network
-    url = oauth.get_spotify_auth_url()
-    minted = parse_qs(urlsplit(url).query)["state"][0]
-    denied = client.post("/api/oauth/callback", json={"code": "c", "state": "spotify:forged"})
-    allowed = client.post("/api/oauth/callback", json={"code": "c", "state": minted})
-    # A minted state is single-use: replaying it is refused like a forged one.
-    assert client.post("/api/oauth/callback", json={"code": "c", "state": minted}).status_code == 400
+    flow = plugin.begin("spotify")
+    whole = {"code": "c", "state": flow.state, "binding": flow.binding}
+    assert client.post("/api/oauth/callback", json={**whole, "state": "spotify:forged"}).status_code == 400
+    denied = client.post("/api/oauth/callback", json={**whole, "binding": "another client"})
+    allowed = client.post("/api/oauth/callback", json=whole)
+    # A sign-in is finished once: the same return again is refused like a forged one.
+    assert client.post("/api/oauth/callback", json=whole).status_code == 400
     return denied, allowed
 
 

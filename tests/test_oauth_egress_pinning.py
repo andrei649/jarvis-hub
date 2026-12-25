@@ -55,7 +55,7 @@ async def test_google_exchange_uses_plugin_boundary_with_post_body_and_no_redire
     oauth.GOOGLE_CLIENT_ID = "client-id"
     oauth.GOOGLE_CLIENT_SECRET = "client-secret"
 
-    result = await oauth.exchange_google_code("code-value", "missing-state")
+    result = await oauth.exchange_google_code("code-value", oauth.begin("gmail"))
 
     assert result is not None and result["access_token"] != ""
     assert Boundary.names == ["google-calendar"]
@@ -86,7 +86,7 @@ async def test_oauth_unsafe_dns_answer_opens_no_transport(monkeypatch):
     monkeypatch.setattr(oauth.httpx, "AsyncClient", guarded_async_client)
 
     with pytest.raises(PluginEgressError, match="unsafe"):
-        await oauth.exchange_google_code("code-value")
+        await oauth.exchange_google_code("code-value", oauth.begin("gmail"))
 
     assert Boundary.names == ["google-calendar"]
     assert transport.requests == []
@@ -115,7 +115,7 @@ async def test_spotify_exchange_preserves_basic_authorization_through_pinned_bou
     oauth.SPOTIFY_CLIENT_ID = "spotify-id"
     oauth.SPOTIFY_CLIENT_SECRET = "spotify-secret"
 
-    result = await oauth.exchange_spotify_code("code-value", "missing-state")
+    result = await oauth.exchange_spotify_code("code-value", oauth.begin("spotify"))
 
     assert result is not None
     assert Boundary.names == ["spotify"]
