@@ -1615,6 +1615,58 @@ the owner then pairs people with a pairing link. The default is `pair`.
 admits nobody by itself: a person it names still has to be paired or allowlisted, and direct
 messages ignore the list. Empty means every admitted sender.
 
+### `channels.inbound_rules` (default `{}`)
+
+Who is answered on a channel, in one chat or in one forum topic, and at what hours (H111). Set it in
+the HUD (**Channels**, then **who is answered, and when**) or with `nerva config set
+channels.inbound_rules '<JSON>'`. A change made in the HUD holds from the next message.
+
+```json
+{
+  "*": {"hours": ["mon-fri 08:00-20:00", "sat 10:00-14:00"]},
+  "telegram": {"wake_words": ["hey house"]},
+  "telegram:-1001": {"mention": false, "senders": [42, 43], "observe": true},
+  "telegram:-1001:7": {"answer": false},
+  "voice": {"hours": ["daily 07:00-23:00"]}
+}
+```
+
+A key is a place: `*` (every channel), a channel, one Telegram chat, or one forum topic of it. Each
+field comes from the narrowest place that sets it.
+
+| Field | What it does | Where |
+|---|---|---|
+| `mention` | `true`: in a group, answer only a message that names the bot, replies to it, is a `/command@bot` or holds a wake word. `false`: answer every message | `*`, `telegram`, a chat, a topic |
+| `wake_words` | words or short phrases that call the bot like its name does, whole words in any letter case. They are not patterns. `[]`: none | the same |
+| `observe` | keep what is not answered in a group as context, without an answer | the same |
+| `answer` | `false`: never answer in this chat or topic | a chat, a topic |
+| `senders` | the user ids that are heard in this group, or `"any"` for everyone who is admitted | a chat, a topic |
+| `hours` | when to answer, in the time zone of `general.timezone`: `mon-fri 08:00-20:00`, `sat,sun 10:00-14:00`, `daily 22:00-02:00` (past midnight), or `"always"` | everywhere |
+
+The rules are asked in one order, and the first one a message breaks decides it: a kind of chat Nerva
+does not know, `TELEGRAM_ALLOWED_CHAT_IDS`, `answer`, `TELEGRAM_GROUP_ALLOWED_USER_IDS` and
+`senders`, `mention` (with the wake words), pairing, `hours`. In a direct chat only `answer`, pairing
+and `hours` are asked.
+
+* The two lists of the environment are a limit that no rule widens. `TELEGRAM_GROUP_REQUIRE_MENTION`
+  and `TELEGRAM_GROUP_OBSERVE`, when set, win over the rules of `telegram` and `*`; the rule of a chat
+  or a topic wins over them. A variable your administrator pinned wins over every rule.
+* A rule admits nobody: a sender still has to be paired or allowlisted.
+* The hours are read for the moment a message was written. One written at night is not answered
+  because the hub starts in the morning. An attachment that is not answered is not downloaded.
+* A person who writes to the bot directly outside the hours is told them once, until it opens again.
+  A group is told nothing.
+* You are not shut out: your own direct chat is always answered, and your commands work at any hour
+  (`/stop@bot` in a group). In your direct chat Nerva knows you by `autonomy.owner_chat_id`; in a group
+  only by `autonomy.owner_user_ids` or `TELEGRAM_ALLOWED_USER_IDS`. The answer to a question Nerva asked, and a tap on an approval, are
+  taken at any hour.
+* The chat in the HUD's page and `nerva chat` are not channel messages, so no rule holds for them. The
+  browser channel and the voice channel have no senders and no rooms: they take `hours` only.
+* What a rule left unanswered is counted by place and rule since the hub started, and written to the
+  audit log once a day for each (at most 200 lines a day), without the text and with the place hashed.
+* A stored value that is not valid is refused when you save it. If one gets in by another way, no group
+  is answered until it is repaired (`nerva config unset channels.inbound_rules`); direct chats are.
+
 ### `JARVIS_CHANNEL_OPEN`
 
 **Default: OFF.** The acknowledgement that a chat bot with no allowlist and pairing switched off

@@ -38,8 +38,8 @@ from .catalog import SHIPPED
 from .chat_lanes import ChatLanes
 from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
-from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
-from . import inbound_place
+from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy
+from . import inbound_place, inbound_policy
 from .line import Line, over_tls
 from .inbound_media import (
     KIND_ANIMATION,
@@ -656,6 +656,15 @@ def topic_id(msg) -> Optional[int]:
     return topic if type(topic) is int and topic > 0 else None
 
 
+def _written_at(msg) -> Optional[float]:
+    """When *msg* was written or last changed, by Telegram's clock; None when it does not say."""
+    for field in ("edit_date", "date"):
+        at = msg.get(field)
+        if type(at) is int and 0 < at < 1 << 40:
+            return float(at)
+    return None
+
+
 def _topic_is_gone(resp) -> bool:
     """Whether a 400 says that the topic no longer exists: no other wording of the message helps."""
     try:
@@ -696,8 +705,11 @@ class TelegramChannel(ChannelAdapter):
                  pending_callback_handler: Optional[Callable] = None,
                  pre_turn_interrupt: Optional[Callable] = None,
                  pre_turn_refused: Optional[Callable] = None,
-                 connect_timeout_seconds: float = DEFAULT_CONNECT_TIMEOUT):
+                 connect_timeout_seconds: float = DEFAULT_CONNECT_TIMEOUT,
+                 inbound: Optional[inbound_policy.InboundPolicy] = None):
         super().__init__("telegram", handler)
+        #: H111: the owner's rules by chat, topic and hour; the hub hands in the gateway's.
+        self.inbound = inbound or inbound_policy.InboundPolicy()
         #: G16 (H070): the bound ``kernel.authorize`` a MEDIA: attachment crosses when the
         #: Action Kernel is on (web.py binds it). None while the kernel is on refuses it.
         self.media_kernel: Optional[Callable] = None
@@ -2161,7 +2173,7 @@ class TelegramChannel(ChannelAdapter):
         if type(chat_id) is not int or options.get("observe_only"):
             return None
         try:
-            allowed = self.may_receive(chat_id, options.get("sender"), options.get("message_thread_id"))
+            allowed = self.may_receive(chat_id, options.get("sender"), options.get("message_thread_id"), hours=True)
         except Exception:
             return None
         return chat_id if allowed is True else None
@@ -2347,9 +2359,10 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return False
 
-    def may_receive(self, chat_id, sender, topic=None) -> bool:
+    def may_receive(self, chat_id, sender, topic=None, *, hours: bool = False) -> bool:
         """H081 — whether a reply that waited may still go to this chat: the person it answers
-        passes the gates of a new message now (allowlist, pairing, and the room's own rules)."""
+        passes the gates of a new message now (allowlist, pairing, and the place's own rules).
+        *hours*: and the message being answered was written while the place is open."""
         chat = int(chat_id)
         person = sender if sender not in (None, "") else chat if chat > 0 else None
         if person is None:
@@ -2358,8 +2371,9 @@ class TelegramChannel(ChannelAdapter):
             return False
         if self._pairing is not None and self._pairing.is_allowed("telegram", str(person)) is not True:
             return False
-        return chat > 0 or (self.group_policy.chat_allowed(chat, topic)
-                            and self.group_policy.sender_allowed(person))
+        return self.inbound.judge(
+            "telegram", "", chat_type="private" if chat > 0 else "supergroup", chat_id=chat, topic=topic,
+            sender=person, base=self.group_policy, addressed=True, hours=hours).action == ANSWER
 
     def _held_sender(self, uid) -> bool:
         """H059 — a sender the gateway will hold: the pairing store does not admit them.
@@ -2378,16 +2392,19 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return True
 
-    def _gate(self, msg: dict, uid, text: str) -> GateDecision:
-        """The owner's room rules for *msg*, judged on *text* (its words or its caption)."""
+    def _gate(self, msg: dict, uid, text: str, *, hours: bool = False) -> GateDecision:
+        """The owner's rules for *msg*, judged on *text* (its words or its caption). Without
+        *hours* the time it was written does not count: see ``InboundPolicy.judge``."""
         chat = msg.get("chat") or {}
-        return gate_message(
-            self.group_policy,
+        return self.inbound.judge(
+            "telegram", text,
+            base=self.group_policy,
             chat_type=chat.get("type", "private"),
             chat_id=chat.get("id"),
-            thread_id=topic_id(msg),
-            sender_id=uid,
-            text=text,
+            topic=topic_id(msg),
+            sender=uid,
+            hours=hours,
+            at=_written_at(msg),
             entities=msg.get("entities") or msg.get("caption_entities") or (),
             reply_to_from_id=(
                 ((msg.get("reply_to_message") or {}).get("from") or {}).get("id")
@@ -2923,7 +2940,10 @@ class TelegramChannel(ChannelAdapter):
         # carries — with its own entity list, or an @mention in a
         # caption would not count as addressing the bot.
         spoken = turn_text(attachment, text) if attachment else text
-        decision = self._gate(msg, uid, spoken)
+        decision = self._gate(msg, uid, spoken, hours=True)
+        # H111: outside the hours of a direct chat the gateway still decides who is told what.
+        closed = (decision.reason == inbound_policy.OUTSIDE_HOURS and decision.action == inbound_policy.DROP
+                  and chat.get("type", "private") == "private")
         if decision.action == OBSERVE:
             if decision.text:
                 observed = decision.text
@@ -2939,9 +2959,11 @@ class TelegramChannel(ChannelAdapter):
                         **session_meta,
                     ))
             return
-        if decision.action != ANSWER:
-            logger.debug("Ignored group message (%s)", decision.reason)
+        if decision.action != ANSWER and not closed:
+            logger.debug("Ignored message (%s)", decision.reason)
+            self.inbound.note("telegram", chat_id, topic, decision.reason)
             return
+        written_at = _written_at(msg)
         from ..command_source import TelegramCommandSeed
 
         seed = msg.get("_command_seed")
@@ -2952,19 +2974,22 @@ class TelegramChannel(ChannelAdapter):
             session_meta["pending_input_eligible"] = False
         # Pending replies were intercepted in _handle_update. This admitted
         # message must signal before batching and the occupied chat lane.
-        if callable(self.pre_turn_interrupt):
-            self.pre_turn_interrupt(
-                channel="telegram", sender=str(uid), chat_id=chat_id,
-                message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
+        if callable(self.pre_turn_interrupt) and not closed:
+            with inbound_policy.written(written_at):
+                self.pre_turn_interrupt(
+                    channel="telegram", sender=str(uid), chat_id=chat_id,
+                    message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
         turn = decision.text
-        if attachment is not None and self._held_sender(uid):
+        if attachment is not None and (closed or self._held_sender(uid)):
             # H059: the same ladder as text. The kind stands in for a missing caption, so the
             # gateway has a message to hold.
             turn = turn or f"[{attachment.kind}]"
         elif attachment is not None and not (attachment.kind in _COMMAND_ALONE
                                              and is_command(decision.text)):
             logger.info("Telegram inbound media: %s", attachment.to_dict())
-            async with self.typing(self.typing_target({**session_meta, "chat_id": chat_id, "sender": uid})):
+            with inbound_policy.written(written_at):
+                shown = self.typing_target({**session_meta, "chat_id": chat_id, "sender": uid})
+            async with self.typing(shown):
                 read, why = await self._read_attachment(
                     attachment, decision.text, chat_id, uid)
             if read:
@@ -2983,10 +3008,11 @@ class TelegramChannel(ChannelAdapter):
         if turn:
             update_id = msg.get("_update_id")
             if inline:
-                with self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), update_id):
+                with (self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), update_id),
+                      inbound_policy.written(written_at)):
                     await self._run_turn(chat_id, uid, turn, **session_meta)
             else:
-                await self._queue_turn(chat_id, uid, turn, _update_id=update_id, **session_meta)
+                await self._queue_turn(chat_id, uid, turn, _update_id=update_id, _written_at=written_at, **session_meta)
 
     def _keyed_turn(self, chat_id, uid, topic, update_id, *, scope: str = "answer"):
         """H081 — the turn that answers *update_id*: handled a second time, it has the same keys.
@@ -3036,7 +3062,8 @@ class TelegramChannel(ChannelAdapter):
             if key[0] == chat_id:
                 await self._flush_turn(key)
 
-    async def _deliver_turn(self, chat_id, uid, turn: str, *, _update_id=None, **session_meta) -> None:
+    async def _deliver_turn(self, chat_id, uid, turn: str, *, _update_id=None, _written_at=None,
+                            **session_meta) -> None:
         mark = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             mark += (session_meta["message_thread_id"],)
@@ -3046,7 +3073,8 @@ class TelegramChannel(ChannelAdapter):
         async def run(spoken):
             token = MESSAGE_ARRIVED.set(arrived)
             try:
-                with self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id):
+                with (self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id),
+                      inbound_policy.written(_written_at)):
                     await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
             finally:
                 MESSAGE_ARRIVED.reset(token)

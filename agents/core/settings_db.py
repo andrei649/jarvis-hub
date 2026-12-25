@@ -569,6 +569,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="keep_interrupted_replies", value=True, label="Keep on this hub the words of a chat reply that was cut off, for you to read when you open the chat again", kind="toggle"),
     dict(category="channels",key="pending_inputs_enabled", value=False, label="Chat clarification preview (restart to apply)", kind="toggle"),
     dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
+    dict(category="channels", key="inbound_rules", value={}, label="Who is answered on a channel, in one chat or in one forum topic, and at what hours (Channels edits it; shape: docs/FLAGS.md)", kind="json"),
     dict(category="channels", key="config", value={}, label="Channel settings set in the HUD Channels panel (no secrets; .env wins; restart to apply)", kind="json"),
     # G12 (H560/H614) — the OpenAI-compatible API (/v1/chat/completions, /v1/responses,
     # /v1/models). Off by default; an administrator can pin it (managed config.yaml).
@@ -2321,6 +2322,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "channel_overrides"):
             from .session_runtime import configuration_problem as _channel_choice_problem
             err = _channel_choice_problem(value)
+        if err is None and (cat, key) == ("channels", "inbound_rules"):
+            from .channels.inbound_policy import configuration_problem as _inbound_rules_problem
+            err = _inbound_rules_problem(value)
         if err is None and (cat, key) == ("llm", "agent_overrides"):
             from .agent_overrides import configuration_problem as _agent_override_problem
             err = _agent_override_problem(value)

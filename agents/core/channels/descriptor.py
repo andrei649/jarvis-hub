@@ -28,6 +28,10 @@ SEND_KIND = "channel.send"
 REPLY_KIND = "channel.reply"
 SEND_KINDS: tuple[str, ...] = (SEND_KIND, REPLY_KIND)
 
+#: H111: the inbound rules a channel can be held to (:mod:`.inbound_policy`). A channel whose
+#: messages name no sender, or that has no rooms, does not take the rules that need one.
+INBOUND_RULES: tuple[str, ...] = ("sender", "group", "mention", "schedule")
+
 
 @dataclass(frozen=True)
 class ChannelDescriptor:
@@ -61,6 +65,8 @@ class ChannelDescriptor:
     send_kinds: tuple[str, ...] = ()
     #: The send option that names one chat; empty when the channel has only one place to send to.
     target_keys: tuple[str, ...] = ()
+    #: The rules (:data:`INBOUND_RULES`) that hold for what people write on this channel.
+    inbound_rules: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.dialect not in DIALECTS:
@@ -68,7 +74,7 @@ class ChannelDescriptor:
         cap = self.max_message_length
         if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 16):
             raise ValueError("max_message_length must be an int of at least 16, or None")
-        for field in ("recognises_media", "reads_media", "send_kinds", "target_keys"):
+        for field in ("recognises_media", "reads_media", "send_kinds", "target_keys", "inbound_rules"):
             kinds = getattr(self, field)
             if isinstance(kinds, (str, bytes)) or not isinstance(kinds, tuple):
                 raise ValueError(f"{field} must be a tuple of names")
@@ -77,6 +83,8 @@ class ChannelDescriptor:
         foreign = set(self.send_kinds) - set(SEND_KINDS)
         if foreign:
             raise ValueError(f"unknown send kind: {sorted(foreign)}")
+        if unruled := set(self.inbound_rules) - set(INBOUND_RULES):
+            raise ValueError(f"unknown inbound rule: {sorted(unruled)}")
         # The honesty invariant, checked at construction so it cannot drift: an
         # adapter cannot declare it reads a kind it never recognised.
         unknown = set(self.reads_media) - set(self.recognises_media)
@@ -87,5 +95,5 @@ class ChannelDescriptor:
 
 __all__ = [
     "DIALECTS", "DIALECT_MARKDOWN", "DIALECT_PLAIN",
-    "DIALECT_TELEGRAM_HTML", "REPLY_KIND", "SEND_KIND", "SEND_KINDS", "ChannelDescriptor",
+    "DIALECT_TELEGRAM_HTML", "INBOUND_RULES", "REPLY_KIND", "SEND_KIND", "SEND_KINDS", "ChannelDescriptor",
 ]

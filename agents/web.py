@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.telegram import TelegramChannel
 from agents.core.channels.group_policy import GroupPolicy
+from agents.core.channels.inbound_policy import InboundPolicy
 from agents.core.channels.voice import VoiceChannel
 from agents.core.channels.web import WebChannel
 from agents.core.config import JarvisConfig
@@ -717,6 +718,18 @@ def _channel_open_timeout(orch) -> float:
     return channel_connect_timeout(orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
 
 
+def _inbound_audit(orch):
+    """H111: the row a rule that left a message unanswered writes, without holding the poll loop."""
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    def write(preview: str, action: str) -> None:
+        event = SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=time.time(),
+                              content_preview=preview, action_taken=action)
+        asyncio.get_running_loop().run_in_executor(None, orch.audit.log, event)
+
+    return write
+
+
 def _build_web_channel(gateway) -> WebChannel:
     gateway.register_channel("web")
     channel = WebChannel(handler=gateway.route)
@@ -755,6 +768,7 @@ def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
         # opened its own store over the same file would resurrect spent links —
         # a `/start <token>` redeemed here came back on the owner's next save.
         pairing=gateway.pairing,
+        inbound=gateway.inbound,        # H111: one set of rules, and one count of what they ignored
     )
     # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
     from agents.core.kernel.binding import make_action_kernel
@@ -897,6 +911,9 @@ async def lifespan(application: FastAPI):
         pairing=getattr(orch, "sender_pairing", None),
         inbox_store=orch.channel_inbox,
         command_source_adapter=lambda: (getattr(orch, "channels", None) or {}).get("telegram"),
+        inbound=InboundPolicy(
+            is_owner=lambda channel, sender, chat: orch._channel_principal(channel, sender, chat).admin,
+            audit=_inbound_audit(orch)),
     )
     gateway.set_rate_limit(int(safe_mode.get_value("channels", "rate_limit", 10)))  # /admin → channels.rate_limit (H490)
     # /admin → channels.<id>_enabled: a channel the owner turned off is not wired (H151)
@@ -941,6 +958,7 @@ async def lifespan(application: FastAPI):
     # H017, H118: the owner can also start each channel later, without a restart
     # (POST /api/admin/channels/{channel_id}/activate): the same functions build them.
     build_telegram = functools.partial(_build_telegram_channel, orch, gateway)
+    application.state.inbound_policy = gateway.inbound      # H111: what GET /api/admin/channels/rules shows
     application.state.channel_wiring = {
         "telegram": (build_telegram, functools.partial(_refresh_telegram_channel, orch), asyncio.Lock()),
         "web": (build_web, None, asyncio.Lock()), "voice": (build_voice, None, asyncio.Lock())}
@@ -1053,6 +1071,7 @@ async def lifespan(application: FastAPI):
     # orchestrator into the next caller. Guarded because multiple app contexts
     # share these module globals and a prior teardown may have cleared them.
     application.state.channel_wiring = {}      # H017: nothing is connected to a hub that is closing
+    application.state.inbound_policy = None
     if orch is not None:
         await orch.stop_channels()
         # BUG-7 / NEW-1: release pooled httpx clients (LLM backends), MCP

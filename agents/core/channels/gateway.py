@@ -13,7 +13,7 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
-from . import turn_answers
+from . import inbound_policy, turn_answers
 from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
@@ -46,8 +46,11 @@ class Gateway:
                  pending_callback_handler: Optional[Callable] = None,
                  interrupt_handler: Optional[Callable] = None,
                  command_probe: Optional[Callable] = None,
-                 command_source_adapter: Optional[Callable[[], Any]] = None):
+                 command_source_adapter: Optional[Callable[[], Any]] = None,
+                 inbound: Optional[inbound_policy.InboundPolicy] = None):
         self.handler = handler
+        # H111: the owner's rules for who is answered on a channel, and when.
+        self.inbound = inbound or inbound_policy.InboundPolicy()
         # A trusted, pending-only consumer: it cannot start a new model turn.
         self.pending_handler = pending_handler
         self.pending_callback_handler = pending_callback_handler
@@ -182,6 +185,21 @@ class Gateway:
                 answer = None if observe_only else (decision.get("message") or None)
                 return HeldReply(answer) if answer and decision.get("tell") is True else answer
 
+        # H111: the owner's rules, for every channel. After pairing, so a stranger is asked to be
+        # admitted and is not told the hours. An adapter with rooms has asked them already, before
+        # it read the message; it is not taken at its word.
+        verdict = self._judge(text, channel, kwargs)
+        if verdict.action == inbound_policy.DROP:
+            chat = kwargs.get("chat_id")
+            self.inbound.note(channel, chat, kwargs.get("message_thread_id"), verdict.reason)
+            if (verdict.reason != inbound_policy.OUTSIDE_HOURS or observe_only
+                    or _written_in_a_room(kwargs.get("chat_type"))):
+                return None
+            notice = self.inbound.closed_notice(channel, chat, kwargs.get("message_thread_id"), always=channel == "web")
+            return HeldReply(notice) if notice else None
+        if verdict.action == inbound_policy.OBSERVE and not observe_only:
+            observe_only = kwargs["observe_only"] = True
+
         # H059: after the pairing decision, so a stranger cannot use up the replies of the
         # senders the owner admitted. The pairing store bounds what held senders cost, each one
         # and all of them together.
@@ -250,6 +268,14 @@ class Gateway:
             self._channels[channel]["error_count"] += 1
             logger.error("Gateway: handler error on channel '%s': %s", log_safe(channel), e)
             return None
+
+    def _judge(self, text: str, channel: str, about: dict):
+        """H111 — what the owner's rules make of a message as its adapter hands it over. An observed
+        one is only asked for its place: it gets no answer at any hour."""
+        return self.inbound.judge(
+            channel, text, chat_type=about.get("chat_type") or "private", chat_id=about.get("chat_id"),
+            topic=about.get("message_thread_id"), sender=about.get("sender"), addressed=True,
+            hours=not about.get("observe_only"))
 
     def _room_admission(self, channel: str, sender: str) -> dict:
         """H059 — the pairing decision for a message written in a room, not a direct chat.
@@ -380,6 +406,9 @@ class Gateway:
         own_surface = channel in ("web", "voice") and sender is None
         if (channel != "telegram" and not own_surface) or not callable(self.interrupt_handler):
             return False
+        if self._judge(text, channel, {"chat_type": chat_type, "chat_id": chat_id, "sender": sender,
+                                       "message_thread_id": message_thread_id}).action != inbound_policy.ANSWER:
+            return False            # H111: a message that gets no answer disturbs none
         from ..commands import side_question_command_name
 
         if side_question_command_name(text) is not None:

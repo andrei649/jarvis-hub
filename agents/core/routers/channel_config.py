@@ -29,6 +29,10 @@ in ``agents/core/channel_config.py``:
   confirmed (``channels/live_trial.py``). ``steps`` names other parts of it (H083, H092): formatting and
   a button, the command menu, a cut line, a pause, and a topic of the group ``topic_chat``.
   409 when it cannot start, with the reason.
+* ``GET    /api/admin/channels/rules`` and ``PUT`` of the same path (``{"place", "rule"}``, a rule
+  of null removes it) — who is answered on a channel, in one chat or in one topic, and at what
+  hours (H111, ``channels/inbound_policy.py``). The GET says what holds in each place and where
+  each value comes from, and what the rules left unanswered since the hub started: counts, no text.
 
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
 ``managed``, audited); a name on the shared denylist for persistent environment writes
@@ -49,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
 
 from agents.core import channel_config as cc
 from agents.core.app_state import get_orch
+from agents.core.channels.group_policy import GroupPolicy
 from agents.core.code_env import EnvWriteRefused
 from agents.core.integration_keys import InvalidKey
 from agents.core.managed_scope import ManagedRefused
@@ -227,6 +232,53 @@ async def channel_secret_delete(channel_id: str = Path(..., pattern=CHANNEL_PATT
         return await _managed(exc, channel_id)
     await _audit(f"channels: {channel_id} secret {name} removed", "channel_secret_cleared")
     return nocache_json({"ok": True, "secret": state, "channel": _row(channel_id)})
+
+
+# ── who is answered, where and when (H111) ───────────────────────────────────
+
+class RuleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    place: StrictStr = Field(min_length=1, max_length=80)
+    rule: dict[StrictStr, Any] | None = Field(max_length=8)
+
+
+def _rules(request: Request) -> dict:
+    """What the running gateway goes by; what is stored, while there is none."""
+    from agents.core.channels.inbound_policy import InboundPolicy
+
+    policy = getattr(request.app.state, "inbound_policy", None) or InboundPolicy()
+    return policy.view(getattr(_adapter("telegram"), "group_policy", None) or GroupPolicy.from_env())
+
+
+@router.get("/api/admin/channels/rules", dependencies=[Depends(admin_guard)])
+async def channel_rules(request: Request):
+    """Every place with a rule of its own, and what holds there."""
+    return nocache_json(await asyncio.to_thread(_rules, request))
+
+
+@router.put("/api/admin/channels/rules", dependencies=WRITE_GUARDS)
+async def channel_rules_put(body: RuleBody, request: Request):
+    from agents.core.autonomy.mode import locked_settings_write
+    from agents.core.channels import inbound_policy
+
+    place = "".join(ch for ch in body.place if ch.isprintable())
+    try:
+        inbound_policy.split_place(body.place)
+        if body.rule is not None:
+            inbound_policy.parse_rule(body.place, body.rule)
+    except inbound_policy.InboundRuleError as exc:
+        return nocache_json({"error": "invalid_rule", "detail": str(exc)}, status_code=422)
+    try:
+        await asyncio.to_thread(locked_settings_write, get_orch(), inbound_policy.save, body.place, body.rule)
+    except inbound_policy.StoredRulesDamaged as exc:
+        return nocache_json({"error": "settings_damaged", "detail": f"the stored rules are not valid ({exc}). Remove "
+                             f"them with: nerva config unset {inbound_policy.SETTING}"}, status_code=409)
+    except inbound_policy.InboundRuleError as exc:
+        return nocache_json({"error": "invalid_rule", "detail": str(exc)}, status_code=422)
+    except ManagedRefused as exc:
+        return await _managed(exc, "rules")
+    await _audit(f"channels: the rule for {place} was {'removed' if body.rule is None else 'set'}", "channel_rule_set")
+    return nocache_json({"ok": True, **await asyncio.to_thread(_rules, request)})
 
 
 # ── try it, and start it without a restart (H017, H101) ───────────────────────────

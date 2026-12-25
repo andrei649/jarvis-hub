@@ -10,7 +10,8 @@
    the bot is and says which way the connection went (H101: the Telegram proxy or not). The switch of
    a channel (H151) starts or stops it now and is kept for the next start. Each card carries its
    own steps from nothing to a channel that answers (H118), and the Telegram card the people who
-   may write (H201, channel-senders.tsx).
+   may write (H201, channel-senders.tsx). "who is answered, and when" opens the rules by chat, topic
+   and hour (H111, channel-rules.tsx).
    "delivery check" (H018, H070) sends labelled messages and two files to the owner through the
    running bot and says what Telegram confirmed; it asks once more before it sends. "connection
    check" (H083, H092) checks the formatting and the command menu, cuts the bot's line and watches it
@@ -19,6 +20,7 @@ import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 import { ChannelDeliveriesPanel } from './channel-deliveries';
+import { ChannelRules } from './channel-rules';
 import { ChannelSenders } from './channel-senders';
 
 export const CHANNELS_CONFIG_PATH = '/api/admin/channels/config';
@@ -203,6 +205,7 @@ export function ChannelsConfigPanel() {
   const { d, e, reload } = useApi(CHANNELS_CONFIG_PATH, true, true);
   const [open, setOpen] = useState<string | null>(null);
   const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [bot, setBot] = useState('');     // the @name the last test found, for a pairing link
   const rows: ChannelRow[] = Array.isArray((d as any)?.channels) ? (d as any).channels : [];
@@ -254,10 +257,15 @@ export function ChannelsConfigPanel() {
           </li>
         ))}
       </ul>
+      <button className="tool-btn" aria-expanded={rulesOpen} aria-controls="channel-rules"
+        onClick={() => setRulesOpen((value) => !value)} style={{ marginTop: 9, marginRight: 6 }}>
+        {rulesOpen ? 'hide who is answered' : 'who is answered, and when'}
+      </button>
       <button className="tool-btn" aria-expanded={receiptsOpen} aria-controls="channel-delivery-receipts"
         onClick={() => setReceiptsOpen((value) => !value)} style={{ marginTop: 9 }}>
         {receiptsOpen ? 'hide delivery receipts' : 'delivery receipts'}
       </button>
+      {rulesOpen && <div id="channel-rules"><ChannelRules /></div>}
       {receiptsOpen && <div id="channel-delivery-receipts"><ChannelDeliveriesPanel /></div>}
     </Card>
   );

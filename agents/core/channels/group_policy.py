@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..env_config import is_recognized_bool, truthy
@@ -48,6 +48,8 @@ class GroupPolicy:
     allowed_chat_ids: frozenset[str] = frozenset()
     observe_mode: bool = False
     allowed_sender_ids: frozenset[str] = frozenset()
+    #: The flags (``mention``, ``observe``) the environment sets itself, whatever their value (H111).
+    stated: frozenset[str] = field(default=frozenset(), compare=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> GroupPolicy:
@@ -64,6 +66,9 @@ class GroupPolicy:
             allowed_chat_ids=frozenset(_csv(env.get("TELEGRAM_ALLOWED_CHAT_IDS"))),
             observe_mode=_flag(env.get("TELEGRAM_GROUP_OBSERVE"), default=False),
             allowed_sender_ids=frozenset(_csv(env.get("TELEGRAM_GROUP_ALLOWED_USER_IDS"))),
+            stated=frozenset(name for name, raw in (("mention", env.get("TELEGRAM_GROUP_REQUIRE_MENTION")),
+                                                    ("observe", env.get("TELEGRAM_GROUP_OBSERVE")))
+                             if raw is not None and raw.strip() and is_recognized_bool(raw)),
         )
 
     def chat_allowed(self, chat_id: Any, thread_id: Any = None) -> bool:
@@ -77,6 +82,22 @@ class GroupPolicy:
     def sender_allowed(self, sender_id: Any) -> bool:
         """Whether *sender_id* may be heard in a room (an unnamed sender never passes a list)."""
         return not self.allowed_sender_ids or str(sender_id) in self.allowed_sender_ids
+
+
+@dataclass(frozen=True)
+class PlaceRules:
+    """The owner's rules where a message was written (H111, :mod:`.inbound_policy`)."""
+
+    mention: bool = True
+    observe: bool = False
+    wake_words: tuple[str, ...] = ()
+    #: The people heard in this room; None is every admitted sender.
+    senders: frozenset[str] | None = None
+    answer: bool = True
+    hours: tuple[Any, ...] = ()
+
+    def names(self, sender_id: Any) -> bool:
+        return self.senders is None or str(sender_id) in self.senders
 
 
 @dataclass(frozen=True)
@@ -98,35 +119,60 @@ def gate_message(
     reply_to_from_id: Any = None,
     bot_id: Any = None,
     bot_username: str | None = None,
+    rules: PlaceRules | None = None,
+    addressed: bool | None = None,
+    opened: bool = True,
 ) -> GateDecision:
     """Decide whether a message is answered, observed or dropped, and what text survives.
 
     The returned text has the bot's own mention removed so the model never sees itself
     being summoned; an unaddressed message keeps its text (observe mode records it as is).
+    *rules* are the place's own (H111; the policy's two flags when there are none), *opened*
+    whether its hours let the bot answer now, and *addressed* True an adapter's word that the
+    message speaks to the bot. The order of the rules is the order they are asked here.
     """
     kind = str(chat_type or "").strip().lower()
+    rules = rules or PlaceRules(mention=policy.require_mention, observe=policy.observe_mode)
     if kind in PRIVATE_CHAT_TYPES:
-        return GateDecision(ANSWER, "private_chat", text)
+        if not rules.answer:
+            return GateDecision(DROP, "place_off", text)
+        return GateDecision(ANSWER, "private_chat", text) if opened else GateDecision(DROP, "outside_hours", text)
     if kind not in GROUP_CHAT_TYPES:
         return GateDecision(DROP, "unknown_chat_type", text)
     if not policy.chat_allowed(chat_id, thread_id):
         return GateDecision(DROP, "chat_not_allowed", text)
-    if not policy.sender_allowed(sender_id):
+    if not rules.answer:
+        return GateDecision(DROP, "place_off", text)
+    if not policy.sender_allowed(sender_id) or not rules.names(sender_id):
         return GateDecision(DROP, "sender_not_allowed", text)
-    addressed, stripped = _addressed(
-        text,
-        entities,
-        reply_to_from_id=reply_to_from_id,
-        bot_id=bot_id,
-        bot_username=bot_username,
-    )
-    if addressed:
-        return GateDecision(ANSWER, "addressed", stripped)
-    if not policy.require_mention:
-        return GateDecision(ANSWER, "mention_not_required", text)
-    if policy.observe_mode:
-        return GateDecision(OBSERVE, "observe", text)
-    return GateDecision(DROP, "not_addressed", text)
+    if addressed is True:
+        found = GateDecision(ANSWER, "addressed", text)
+    else:
+        named, stripped = _addressed(
+            text,
+            entities,
+            reply_to_from_id=reply_to_from_id,
+            bot_id=bot_id,
+            bot_username=bot_username,
+        )
+        if named:
+            found = GateDecision(ANSWER, "addressed", stripped)
+        elif _woken(text, rules.wake_words):
+            found = GateDecision(ANSWER, "wake_word", text)
+        elif not rules.mention:
+            found = GateDecision(ANSWER, "mention_not_required", text)
+        else:
+            return GateDecision(OBSERVE, "observe", text) if rules.observe else GateDecision(DROP, "not_addressed", text)
+    if opened:
+        return found
+    return GateDecision(OBSERVE if rules.observe else DROP, "outside_hours", text)
+
+
+def _woken(text: str, words: tuple[str, ...]) -> bool:
+    """Whether one of *words* stands in *text* as a word of its own. They are the owner's literal
+    phrases, never patterns."""
+    said = " ".join(str(text or "").casefold().split()) if words else ""
+    return any(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", said) for word in words)
 
 
 def _addressed(

@@ -48,6 +48,7 @@ _ASSIGNED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _SETTINGS = {
     ("autonomy", "owner_chat_id"): "the owner's chat", ("autonomy", "owner_user_ids"): "the owner's channel ids",
     ("channels", "directory"): "the named chats", ("channels", "config"): "the channels' settings",
+    ("channels", "inbound_rules"): "who is answered in each chat, and when",
     ("plugins", "twilio_account_sid"): "the SMS account", ("plugins", "twilio_auth_token"): "the SMS account",
     ("plugins", "twilio_from_number"): "the SMS account",
 }
