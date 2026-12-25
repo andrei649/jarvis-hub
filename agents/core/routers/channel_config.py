@@ -342,7 +342,7 @@ async def _switch(request: Request, channel_id: str, *, on: bool) -> Any:
 async def _said(channel_id: str, status: str) -> dict:
     from agents.core.channels import local_check
 
-    ok, detail = local_check.verdict(channel_id, status)
+    ok, detail = local_check.verdict(channel_id, status, _health(channel_id))
     return {"ok": ok, "status": status, "detail": detail, "test": None,
             "channel": await asyncio.to_thread(_row, channel_id)}
 

@@ -28635,7 +28635,11 @@ export interface components {
         /** TrialBody */
         TrialBody: {
             /** Steps */
-            steps?: ("addressed-send" | "media")[] | null;
+            steps?: ("addressed-send" | "media" | "rich" | "menu" | "reconnect" | "pause" | "topics")[] | null;
+            /** Topic Chat */
+            topic_chat?: number | null;
+            /** Topic Id */
+            topic_id?: number | null;
         };
         /** TryBody */
         TryBody: {

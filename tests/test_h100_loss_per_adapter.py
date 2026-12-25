@@ -346,3 +346,39 @@ def test_a_microphone_is_not_opened_again_while_its_last_read_still_hangs(hub, v
         release.set()
     until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
     assert voice.device.opened == 2
+
+
+# ── what fails while the channel starts ──────────────────────────────────────
+
+
+def test_a_microphone_that_is_missing_at_the_start_is_said_and_heard_once_it_is_plugged_in(hub, voice):
+    from agents.core.channels import local_check
+
+    voice.device.plugged = False
+    manager = hub.orch.channel_manager
+    status = voice.call(manager._bounded_platform_start, "voice", voice.channel)
+    health = seen(hub, "voice")[0]
+    assert (status, health["state"], health["error"]) == ("resumed", "retrying", "device")
+    ok, detail = local_check.verdict("voice", status, health)
+    assert not ok and "cannot be opened" in detail and "keeps trying" in detail       # what the card answers
+    voice.device.plugged = True
+    until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
+    assert local_check.verdict("voice", status, seen(hub, "voice")[0])[0]
+
+
+def test_a_listener_that_breaks_at_once_fails_the_start_and_keeps_its_reason(hub, voice, monkeypatch):
+    class Broken:
+        def __init__(self, on_transcription=None):
+            self.detector = self.tts = None
+
+        async def start(self):
+            raise RuntimeError("no listener")
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(voice_module, "VoicePipeline", Broken)
+    manager = hub.orch.channel_manager
+    assert voice.call(manager._bounded_platform_start, "voice", voice.channel) == "start_failed"
+    assert (seen(hub, "voice")[0]["state"], seen(hub, "voice")[0]["error"]) == ("fatal", "listener_failed")
+    assert not voice.channel._running and mic.ARBITER.lease(voice.channel.SURFACE) is None

@@ -97,8 +97,11 @@ _SAID = {
 }
 
 
-def verdict(channel_id: str, status: str) -> tuple[bool, str]:
-    """How turning a channel on or off went, in one sentence."""
+def verdict(channel_id: str, status: str, health: dict | None = None) -> tuple[bool, str]:
+    """How turning a channel on or off went, in one sentence. *health* is the channel's, after it."""
+    if channel_id == "voice" and status == "resumed" and (health or {}).get("state") == "retrying":
+        return False, ("The voice channel is on, but the microphone of this computer cannot be opened. "
+                       "Check that one is plugged in; Nerva keeps trying.")
     ok, words = _SAID.get(status, (False, "The {name} channel did not start. Check the hub's log."))
     return ok, words.format(name=NAMES.get(channel_id, "Telegram"))
 

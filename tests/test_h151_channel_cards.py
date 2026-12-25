@@ -266,6 +266,17 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
     pipeline = channel.pipeline
     assert cards.ask("POST", f"{CARDS}/voice/deactivate")["ok"] and pipeline.detector.running is False
 
+    async def unplugged(self):
+        self.detector.running = True
+        self.detector.on_state("device", 1.0)       # what the detector says when no device opens
+        while self.detector.running:
+            await asyncio.sleep(0.02)
+
+    monkeypatch.setattr(Pipeline, "start", unplugged)
+    on = cards.ask("POST", f"{CARDS}/voice/activate")
+    assert on["ok"] is False and "cannot be opened" in on["detail"] and "keeps trying" in on["detail"]
+    assert cards.ask("POST", f"{CARDS}/voice/deactivate")["ok"]
+
     for bad in ({"voice.mic_surfaces": "camera"}, {"general.wake_words": " , "}, {"voice.local_only": "maybe"}):
         cards.ask("PUT", f"{CARDS}/voice/config", {"values": bad}, status=422)
     # A card writes its own settings only.
