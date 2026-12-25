@@ -143,7 +143,9 @@ comparison runs outside the conversation and tool execution paths. Local
 inference is the default. Cloud use additionally requires consent for the
 question and the hub's existing model and data-handling policies. Supported cloud
 transports are the built-in Gemini and Claude text clients with an uncached
-question. Each hub process accepts one comparison at a time. An explicit save
+question. Each call that was sent is recorded in the usage meter on the route
+that served it, so cloud comparisons count toward the daily cloud limit. Each
+hub process accepts one comparison at a time. An explicit save
 from a result card uses the existing Obsidian note editor and
 `POST /api/os/brain/chat-note`. The user reviews the question, selected answer
 and its attribution as editable Markdown before the write.

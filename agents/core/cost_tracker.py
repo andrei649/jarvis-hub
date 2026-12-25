@@ -508,6 +508,23 @@ def _save_unlocked() -> None:
                 logger.debug("cost usage temporary file cleanup failed")
 
 
+def _day_cost_unlocked(day: str) -> tuple[float, float]:
+    """One UTC day's dollars and the part of them its rows explain.
+
+    `record` moves the day total by exactly what it moved the row, so the rows of a day
+    recorded by this code never exceed its total. A ledger written while the two were
+    rounded apart on every call can sit up to half a micro-dollar per call the other
+    way: that is rounding, the larger figure is the one to hold a limit against, and
+    only an excess beyond it is a ledger that cannot be trusted.
+    """
+    slots = _daily_rows.get(day, {}).values()
+    total = round(_daily.get(day, 0.0), 6)
+    detailed = round(sum(slot["cost_usd"] for slot in slots), 6)
+    if detailed > total + 0.000001 + 0.0000005 * sum(slot["calls"] for slot in slots):
+        raise CostMeterUnavailable()
+    return max(total, detailed), detailed
+
+
 def spend_today_usd() -> float:
     """Cloud spend recorded so far today (UTC). Backs the daily cap."""
     with _lock:
@@ -516,7 +533,7 @@ def spend_today_usd() -> float:
         try:
             with locked_store(_store_path()):
                 _current_unlocked()
-                return round(_daily.get(_today(), 0.0), 6)
+                return _day_cost_unlocked(_today())[0]
         except StoreLockError as exc:
             raise CostMeterUnavailable() from exc
 
@@ -546,13 +563,10 @@ def daily_report(day: str | None = None) -> dict:
                                  "provider_usage_calls": slot.get("provider_usage_calls", 0),
                                  "usage_source_unknown_calls": unknown})
                 rows.sort(key=lambda row: (row["route"], row["model"], row["locality"]))
-                total = round(_daily.get(selected, 0.0), 6)
-                detailed = round(sum(row["cost_usd"] for row in rows), 6)
-                if detailed > total + 0.000001:
-                    raise CostMeterUnavailable()
+                total, detailed = _day_cost_unlocked(selected)
                 unpriced = sum(slot["unpriced_calls"] for slot in _daily_rows.get(today, {}).values())
                 _remember_unlocked()
-                return {"today": today, "today_usd": round(_daily.get(today, 0.0), 6),
+                return {"today": today, "today_usd": _day_cost_unlocked(today)[0],
                         "today_unpriced_calls": unpriced,
                         "day": selected, "days": days,
                         "recorded": selected in _daily or selected in _daily_rows
@@ -905,8 +919,6 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         if not priced:
             location["unpriced_calls"] += 1
         day = _today()
-        if call_cost:
-            _daily[day] = round(_daily[day] + call_cost, 6)
         rows = _daily_rows.setdefault(day, {})
         locality = _route_locality(route)
         key = json.dumps([str(route or ""), str(model or UNPRICED_MODEL), locality])
@@ -925,7 +937,12 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         for name, count in zip(_CACHE_COUNTS, cached, strict=True):
             if count:
                 row[name] = row.get(name, 0) + count
-        row["cost_usd"] = round(row["cost_usd"] + call_cost, 6)
+        before = row["cost_usd"]
+        row["cost_usd"] = round(before + call_cost, 6)
+        # The day total moves by what its row moved, not by a rounding of its own: two
+        # separately rounded sums drift apart, and `daily_report` refused the whole day.
+        if row["cost_usd"] != before:
+            _daily[day] = round(_daily[day] + (row["cost_usd"] - before), 6)
         if not priced:
             row["unpriced_calls"] += 1
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost,
