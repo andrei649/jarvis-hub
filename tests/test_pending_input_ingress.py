@@ -46,7 +46,7 @@ def update(text, *, uid=42, topic=8, **fields):
         "from": {"id": uid},
         "chat": {"id": 123, "type": "private"},
         "text": text,
-        "message_thread_id": topic,
+        "message_thread_id": topic, "is_topic_message": True,
         **fields,
     }
     return {"update_id": 100, "message": message}

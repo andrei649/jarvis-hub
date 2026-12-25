@@ -646,6 +646,32 @@ def _update_message(up) -> Optional[dict]:
     return None
 
 
+def topic_id(msg) -> Optional[int]:
+    """H113 — the forum topic *msg* was written in, or None. Telegram also puts a
+    ``message_thread_id`` on an ordinary reply in a group without topics; only
+    ``is_topic_message`` says that the number names a topic, one a message can be sent to."""
+    if not isinstance(msg, dict) or msg.get("is_topic_message") is not True:
+        return None
+    topic = msg.get("message_thread_id")
+    return topic if type(topic) is int and topic > 0 else None
+
+
+def _topic_is_gone(resp) -> bool:
+    """Whether a 400 says that the topic no longer exists: no other wording of the message helps."""
+    try:
+        said = resp.json().get("description")
+    except Exception:
+        return False
+    return delivery_ledger.classify_send_failure(status=resp.status_code, description=said).kind == "thread_not_found"
+
+
+def _in_real_topic(msg):
+    """*msg* without the ``message_thread_id`` of a mere reply chain."""
+    if isinstance(msg, dict) and "message_thread_id" in msg and topic_id(msg) is None:
+        return {key: value for key, value in msg.items() if key != "message_thread_id"}
+    return msg
+
+
 class TelegramChannel(ChannelAdapter):
     #: H057: ``() -> (everyone's menu, (owner chat id, owner's menu) | None)``, set by the
     #: hub's wiring; None publishes nothing.
@@ -1820,7 +1846,7 @@ class TelegramChannel(ChannelAdapter):
             f"{self.api_base}/sendMessage",
             json={"chat_id": cid, "text": html_text, "parse_mode": "HTML", **self._topic_args(cid)},
         )
-        if resp.status_code == 400:
+        if resp.status_code == 400 and not _topic_is_gone(resp):
             logger.info("Telegram rejected the markup; resending the chunk as plain text")
             resp = await self._post(
                 f"{self.api_base}/sendMessage", json={"chat_id": cid, "text": plain, **self._topic_args(cid)},
@@ -2359,7 +2385,7 @@ class TelegramChannel(ChannelAdapter):
             self.group_policy,
             chat_type=chat.get("type", "private"),
             chat_id=chat.get("id"),
-            thread_id=msg.get("message_thread_id"),
+            thread_id=topic_id(msg),
             sender_id=uid,
             text=text,
             entities=msg.get("entities") or msg.get("caption_entities") or (),
@@ -2485,7 +2511,7 @@ class TelegramChannel(ChannelAdapter):
             from ..autonomy.inbox import shown_first
 
             data = shown_first(cb.get("data"))
-            cb = {**cb, "data": data}
+            cb = {**cb, "data": data, "message": _in_real_topic(cb.get("message"))}
             if type(data) is str and data.startswith("h067:"):
                 callback_id = cb.get("id")
                 hook = self.pending_callback_handler
@@ -2574,7 +2600,7 @@ class TelegramChannel(ChannelAdapter):
                     return
             await self._in_chat(chat, lambda: self._handle_callback(cb))
             return
-        msg = up.get("message") or up.get("edited_message")
+        msg = _in_real_topic(up.get("message") or up.get("edited_message"))
         if not msg:
             return
         msg = {**msg, "_update_id": up.get("update_id")}      # H081: what the keys of its replies are made of
@@ -2703,8 +2729,7 @@ class TelegramChannel(ChannelAdapter):
                 metadata = {}
                 if chat.get("type", "private") != "private":
                     metadata["chat_type"] = chat.get("type")
-                topic = msg.get("message_thread_id")
-                if type(topic) is int and topic > 0:
+                if (topic := topic_id(msg)) is not None:
                     metadata["message_thread_id"] = topic
                 try:
                     consumed = await self.pending_reply_handler(
@@ -2870,8 +2895,7 @@ class TelegramChannel(ChannelAdapter):
     async def _handle_message_content(
         self, msg, uid, chat_id, text, attachment, *, inline=False,
     ) -> None:
-        topic = msg.get("message_thread_id")
-        scope = _TurnScope(self, chat_id, topic if type(topic) is int and topic > 0 else None)
+        scope = _TurnScope(self, chat_id, topic_id(msg))
         token = _TOPIC_REPLY.set(scope)
         try:
             with self._keyed_turn(chat_id, uid, scope.message_thread_id, msg.get("_update_id"), scope="read"):
@@ -2891,8 +2915,8 @@ class TelegramChannel(ChannelAdapter):
             session_meta["pending_input_eligible"] = False
         if chat.get("type", "private") != "private":
             session_meta["chat_type"] = chat.get("type")
-        topic = msg.get("message_thread_id")
-        if type(topic) is int and topic > 0:
+        topic = topic_id(msg)
+        if topic is not None:
             session_meta["message_thread_id"] = topic
         # A caption is the sender's own words about what they sent,
         # so it is what the group gate must judge and what the turn
@@ -2931,8 +2955,7 @@ class TelegramChannel(ChannelAdapter):
         if callable(self.pre_turn_interrupt):
             self.pre_turn_interrupt(
                 channel="telegram", sender=str(uid), chat_id=chat_id,
-                message_thread_id=topic if type(topic) is int and topic > 0 else None,
-                text=decision.text, chat_type=chat.get("type", "private"))
+                message_thread_id=topic, text=decision.text, chat_type=chat.get("type", "private"))
         turn = decision.text
         if attachment is not None and self._held_sender(uid):
             # H059: the same ladder as text. The kind stands in for a missing caption, so the

@@ -451,7 +451,7 @@ async def test_a_reply_in_a_topic_goes_back_to_that_topic_and_only_while_the_roo
     async with Hub(root, api.port) as first:
         first.telegram.group_policy = GroupPolicy(require_mention=False)
         real, first.telegram._post = first.telegram._post, lambda *_a, **_k: asyncio.Event().wait()
-        api.says("ping", chat=room, sender=OWNER, message_thread_id=5)
+        api.says("ping", chat=room, sender=OWNER, message_thread_id=5, is_topic_message=True)
         await until(kept)
         first.telegram._post = real
     next_hub(monkeypatch)

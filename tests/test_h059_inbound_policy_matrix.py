@@ -105,8 +105,8 @@ CONTEXTS = {
                                     "user": {"id": BOT_ID}}]}, "Nerva, hello"),
     "ambient": ("supergroup", ROOM, "hello everyone", {}, "hello everyone"),
     "other_room": ("supergroup", OTHER_ROOM, "@nerva_bot hello", {}, "hello"),
-    "topic": ("supergroup", FORUM, "@nerva_bot hello", {"message_thread_id": 7}, "hello"),
-    "other_topic": ("supergroup", FORUM, "@nerva_bot hello", {"message_thread_id": 8}, "hello"),
+    "topic": ("supergroup", FORUM, "@nerva_bot hello", {"message_thread_id": 7, "is_topic_message": True}, "hello"),
+    "other_topic": ("supergroup", FORUM, "@nerva_bot hello", {"message_thread_id": 8, "is_topic_message": True}, "hello"),
     "unknown_type": ("something_new", ROOM, "@nerva_bot hello", {}, "hello"),
 }
 _PHOTO = {"photo": [{"file_id": "p1", "file_unique_id": "u1", "file_size": 9,
