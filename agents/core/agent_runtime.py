@@ -1296,7 +1296,7 @@ class AgentToolRuntime:
                     # reachable.
                     known_window = spent["window"] = spent["effective_window"] = window.working(model)
                     max_tokens = reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known_window)
-                    room = self._offer_ceiling(model, max_tokens, known_window)
+                    room = self._offer_ceiling(model, max_tokens, window.capacity(model).tokens)
                     less_room = room is not None and (offer_ceiling is None or room < offer_ceiling)
                     if known_window < disclosure_window or less_room:
                         disclosure_window = min(disclosure_window, known_window)
@@ -1797,7 +1797,9 @@ class AgentToolRuntime:
         if not window.valid:
             return False
         known = window.working(target.model)
-        room = self._offer_ceiling(target.model, reply_limit(owner_limit, known), known)
+        room = self._offer_ceiling(
+            target.model, reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known),
+            window.capacity(target.model).tokens)
         if known < offer_window or (room is not None and _specs_tokens(tools) > room):
             tools = self._disclose(metadata, known, room)[0]
         instructions = with_pruned_skill_notice(

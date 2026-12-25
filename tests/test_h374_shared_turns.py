@@ -11,8 +11,11 @@ import httpx
 import pytest
 
 from agents.core import cost_tracker, settings_db
+from agents.core.agent_runtime import _specs_tokens
+from agents.core.llm import effective_window
 from agents.core.llm.base import OllamaBackend
 from agents.core.llm.responses import ResponsesBackend
+from agents.core.llm.tool_protocol import ToolSpec
 from agents.core.turn_usage import turn_usage_scope
 from tests import test_h374_provider_chain as chain
 from tests.test_h374_provider_chain import (
@@ -80,6 +83,11 @@ def gemini_counted(text="gemini answer", stream=False):
             "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 4, "thoughtsTokenCount": 0,
                               "toolUsePromptTokenCount": 0, "totalTokenCount": 16}}
     return httpx.Response(200, text=f"data: {json.dumps(body)}\n\n") if stream else httpx.Response(200, json=body)
+
+
+def runtime_tokens(functions):
+    """What the tool loop counts these definitions as."""
+    return _specs_tokens([ToolSpec(row["name"], row["description"], row["parameters"]) for row in functions])
 
 
 def local_only(hub):
@@ -289,6 +297,34 @@ async def test_a_smaller_model_gets_the_tool_offer_its_own_window_allows(hub, mo
     then = {tool["function"]["name"] for tool in hub.sent[-1].body["tools"]}
     assert "mcp__shop__tool_0" in first and "mcp__shop__tool_0" not in then
     assert "tool_search" in then and "stamp" in then
+
+
+async def test_a_fallback_model_is_sent_the_tools_its_loaded_size_has_room_for(hub, monkeypatch):
+    """Its server reports no window, but said it loaded the model with 8K; the family has 32K (H664)."""
+    hub.tools([])
+    runtime = hub.orch.agents["steve"].tool_runtime
+
+    async def noop(args):
+        return {}
+
+    for index in range(25):
+        runtime._server.register_tool(f"extra_{index}", noop, description="word " * 200,
+                                      input_schema={"type": "object"})
+    monkeypatch.setattr(runtime, "_tool_search", lambda: {"mode": "auto"})
+    monkeypatch.setattr(effective_window, "_loaded", {})
+    monkeypatch.setattr(effective_window, "_asked", {})
+    effective_window.declare_loaded(OLLAMA, {"qwen3:8b": 8192})
+    order(local_row("qwen3:8b", "ollama", OLLAMA))
+    hub.answers = {"anthropic": 529, "ollama": lambda row: httpx.Response(200, json={
+        "message": {"content": "continued"}, "done": True, "done_reason": "stop"})}
+    payload = await hub.ask()
+    assert payload["said"] == "continued", payload
+    first = {tool["name"] for tool in hub.sent[0].body["tools"]}
+    then = {tool["function"]["name"]: tool["function"] for tool in hub.sent[-1].body["tools"]}
+    extra = {f"extra_{index}" for index in range(25)}
+    assert extra <= first and "tool_search" in then
+    assert runtime_tokens(then.values()) <= (8192 * 3 // 4 - 8192 // 4) * 3 // 4
+    assert all(name in then["tool_search"]["description"] for name in extra - set(then))
 
 
 # ── joining the answers ──────────────────────────────────────────────────────────
