@@ -1706,6 +1706,10 @@ class ChatRequest(BaseModel):
     # a file outside its folder). Attached like an @file: reference — fenced as content,
     # never the owner's words, and the turn is tainted.
     attachments: list[ChatAttachment] | None = Field(default=None, max_length=8)
+    # H522: files the owner attached in the app, by the ids POST /api/chat/attachments gave. Each is
+    # read for this turn; one longer than a turn carries is cut, and the model is told so.
+    attached_files: list[Annotated[str, Field(pattern=r"^at-[0-9a-f]{32}$")]] | None = Field(
+        default=None, min_length=1, max_length=8)
     # Require every supplied editor attachment to fit after @file expansion; an empty
     # attachment list or a slash command with this flag is a 422; a cut item is a 413.
     require_full_attachments: StrictBool = False
@@ -1725,7 +1729,7 @@ class ChatRequest(BaseModel):
     @property
     def plain(self) -> bool:
         """Text alone: what can wait in a paused chat."""
-        return not (self.attachments or self.history_reference or self.board_references
+        return not (self.attachments or self.attached_files or self.history_reference or self.board_references
                     or self.workshop_source or self.cloud_history)
 
     @model_validator(mode="after")
@@ -2416,17 +2420,17 @@ def _validate_strict_attachment_request(req: ChatRequest):
         from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
 
         if (not req.require_full_attachments or len(req.attachments or []) != 1
-                or req.history_reference or req.board_references or req.cloud_history
+                or req.attached_files or req.history_reference or req.board_references or req.cloud_history
                 or any(mark in req.message for mark in ("@file:", "@diff", "@url:"))
                 or preappend_command_name(req.message) or side_question_command_name(req.message)):
             raise HTTPException(status_code=422, detail="invalid_workshop_source")
         if req.agent not in LOCAL_ONLY_AGENTS and not req.allow_workshop_cloud:
             raise HTTPException(status_code=403, detail="workshop_cloud_disclosure_required")
     if req.require_full_attachments:
-        if not req.attachments:
+        if not req.attachments and not req.attached_files:
             raise HTTPException(status_code=422, detail="attachments_required")
-        if req.message.lstrip().startswith("/"):
-            raise HTTPException(status_code=422, detail="attachments_require_message")
+    if ((req.require_full_attachments or req.attached_files) and req.message.lstrip().startswith("/")):
+        raise HTTPException(status_code=422, detail="attachments_require_message")
 
 
 def _verify_workshop_passage(source: WorkshopChatSource, passage: ChatAttachment) -> None:
@@ -2456,6 +2460,37 @@ async def _expand_references(req: ChatRequest, request: Request):
     if _admin_configured() and _user_credential_required() and not _web_principal(request).admin:
         return context_refs.refuse_all(req.message)
     return await asyncio.to_thread(context_refs.expand, req.message)
+
+
+async def _attach_chat_files(req: ChatRequest, request: Request, expansion):
+    """H522: the text of the files the owner attached in the app, fenced as file content. One that is
+    not there, or for which this message has no room left, refuses the turn before anything is sent."""
+    if not req.attached_files:
+        return expansion
+    if not _web_principal(request).admin:
+        raise HTTPException(status_code=403, detail="attached_files_owner_required")
+    if expansion is None:
+        raise HTTPException(status_code=422, detail="attachments_require_message")
+    from agents.core import chat_files, context_refs
+
+    session = req.session_id or getattr(orch, "session_id", None) or ""
+    try:
+        files = await asyncio.to_thread(chat_files.ChatFiles().texts, session, req.agent, req.attached_files)
+    except chat_files.FileRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.code) from None
+    before = len(expansion.attached)
+    expansion = context_refs.attach_editor_content(
+        expansion, req.message, [{"name": name, "text": reading.text} for name, reading in files])
+    added = expansion.attached[before:]
+    # The app said how much of each file goes along: no less may (3: a letter is never cut in half).
+    if len(added) != len(files) or any(
+            record["bytes"] < min(record["size"], context_refs.MAX_REF_BYTES) - 3 for record in added):
+        raise HTTPException(status_code=413, detail="attachment_limit")
+    for record, (name, reading) in zip(added, files, strict=True):
+        record["kind"] = "file"
+        expansion.warnings += [f"{name} — {note}" for note in reading.notes]
+    expansion.compose()
+    return expansion
 
 
 async def _attach_editor_attachments(req: ChatRequest, expansion):
@@ -2534,6 +2569,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # or prefixed to it.
         checkpoint_command = preappend_command_name(req.message) is not None
         expansion = None if checkpoint_command else await _expand_references(req, request)
+        expansion = await _attach_chat_files(req, request, expansion)
         expansion = await _attach_editor_attachments(req, expansion)
         if expansion is not None:
             expansion = _attach_history_source(req, expansion, verified_history)
@@ -3162,6 +3198,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     checkpoint_command = preappend_command_name(req.message) is not None   # see /chat
     expansion = (None if checkpoint_command or refused is not None
                  else await _expand_references(req, request))
+    expansion = await _attach_chat_files(req, request, expansion)
     expansion = await _attach_editor_attachments(req, expansion)
     if expansion is not None:
         expansion = _attach_history_source(req, expansion, verified_history)
@@ -3187,7 +3224,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     from agents.core.memory.interrupted import copy_mode
     keeps = copy_mode(orch, request.headers.get("x-nerva-save-partial"), _web_principal(request).admin)     # H678
     if keeps == "asked" and not (expansion is not None and not expansion.block and not req.message.lstrip().startswith("/")
-                                 and not (req.attachments or req.history_reference or req.board_references
+                                 and not (req.attachments or req.attached_files or req.history_reference or req.board_references
                                           or req.workshop_source or req.cloud_history)):
         keeps = copy_mode(orch, None, _web_principal(request).admin)    # asked by name: ordinary typed text only
     stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,

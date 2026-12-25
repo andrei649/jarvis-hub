@@ -1,8 +1,9 @@
 import { SAFE_MODE_OFF } from './safe-mode-banner';
 import { usePower } from './power-chip';
 import { usePressure } from './pressure-banner';
-import {describeImages,isSavedQuestion,keptVisionAnswer,restoreVisionTurn,visionRequest} from './vision-turn';
+import {describeImages,descriptionFor,isSavedQuestion,keptVisionAnswer,restoreVisionTurn,visionRequest} from './vision-turn';
 import type {VisionDraft} from './composer-images';
+import type {FileReference} from './composer-files';
 import type { components } from './api/schema.gen';
 import { useAppearance, type AppearanceKey } from './appearance';
 import { AppearanceProvider, type AppearanceApi } from './theme/appearance-context';
@@ -88,7 +89,9 @@ import { pageForRoute, type RoutePage } from './nav/routes';
 import { refreshPolled } from './signals/poll';
 import type { HubSnapshot, TabTurn } from './signals/types';
 
-type ChatAttachment = components['schemas']['ChatAttachment'];
+type ChatAttachment = components['schemas']['ChatAttachment'] | FileReference;
+const passages = (items?: ChatAttachment[]) => items?.filter(item => 'text' in item) ?? [];
+const keptFiles = (items?: ChatAttachment[]) => items?.flatMap(item => 'kept' in item ? [item.kept] : []) ?? [];
 type HistorySend = { reference: HistoryReference; role: 'user' | 'assistant'; onResult: (ok: boolean, reason?: string) => void };
 type BoardSend = { boardReferences: BoardReference[]; allowBoardCloud: boolean };
 
@@ -838,7 +841,7 @@ function App({ floating = false }: {
   }, [showSavedReplies]);
   const runTurn = useCallback((text:string, origin:'typed'|'voice'|HeldFollowup='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
     board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false,
-    resumed?: { reply: LiveReply; row?: any; take?: boolean; earlier?: Promise<unknown> }, vision?: VisionDraft, turnModel?: TurnModel) => new Promise<string>((resolve) => {
+    resumed?: { reply: LiveReply; row?: any; take?: boolean; earlier?: Promise<unknown> }, vision?: VisionDraft, turnModel?: TurnModel, drawn = false) => new Promise<string>((resolve) => {
     const released = typeof origin === 'object' ? origin : null;
     const source = origin === 'voice' ? 'voice' : 'typed';
     const refuse = (why: string) => { if (source === 'voice') voiceRef.current?.refuse?.(why); resolve(''); };
@@ -934,7 +937,7 @@ function App({ floating = false }: {
     setInflight(list => [...list, { turnId: id, agent: turnAgent, askedAt }]);
     const saved = resumed?.row ? visibleTurns([resumed.row])[0] : undefined;
     setMessages((m) => [...m,
-      { role: 'user', text, ...(saved ? { ...saved, interruptedReply: undefined } : {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
+      ...(drawn ? [] : [{ role: 'user', text, ...(saved ? { ...saved, interruptedReply: undefined } : {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) }]),
       { role: 'agent', who: turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
     setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', route: null });
@@ -963,7 +966,8 @@ function App({ floating = false }: {
     const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true,
       ...(released?.hub ? { held_id: released.hub } : {}),
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
-      ...(excerpts?.length ? { attachments: excerpts } : {}),
+      ...(passages(excerpts).length ? { attachments: passages(excerpts) } : {}),
+      ...(keptFiles(excerpts).length ? { attached_files: keptFiles(excerpts) } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
       ...(cardSource ? { workshop_source: { board_id: cardSource.boardId, card_id: cardSource.cardId, version: cardSource.version },
         allow_workshop_cloud: allowWorkshopCloud } : {}),
@@ -1234,9 +1238,16 @@ function App({ floating = false }: {
       // text already streamed into the bubble stays, no error notice — and the
       // server's disconnect path guarantees no partial is persisted to memory.
       if (err && err.name === 'AbortError') { settle(streamed); return; }
+      if (onAdmitted && err?.body?.detail === 'attachment_not_kept') {
+        setMessages(m => [...m, { role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()),
+          text: lang === 'ro' ? 'Un fișier ales nu mai este păstrat, așa că mesajul nu a fost trimis. Atașează fișierul din nou.'
+            : 'A chosen file is no longer kept, so the message was not sent. Attach the file again.' }]);
+        settle(''); return;
+      }
       if (onAdmitted && err?.status === 413 && err?.body?.detail === 'attachment_limit') {
         setMessages(m => [...m, { role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()),
-          text: lang === 'ro' ? 'Pasajele depășesc limita pentru atașamente. Scurtează selecția sau elimină o referință @file și retrimite.'
+          text: keptFiles(excerpts).length ? (lang === 'ro' ? 'Textul fișierelor depășește ce duce un mesaj, așa că nu s-a trimis nimic. Scoate un fișier sau o referință @file și retrimite.'
+            : 'The text of the files is more than one message carries, so nothing was sent. Leave out a file or an @file reference and send again.') : lang === 'ro' ? 'Pasajele depășesc limita pentru atașamente. Scurtează selecția sau elimină o referință @file și retrimite.'
             : 'The passages exceed the attachment limit. Shorten a selection or remove an @file reference and send again.' }]);
         settle(''); return;
       }
@@ -1384,6 +1395,31 @@ function App({ floating = false }: {
       if(epoch===turnEpoch.current){turnBusy.current=false;abortRef.current=null;setThinking(null);}
     }
   },[thinking,demo,reconnectChat,runTurn]);
+  /** H522: a vision model describes the pictures, then the agent answers from that text. */
+  const runDescribed=useCallback(async(text:string,draft:VisionDraft,directReply:boolean)=>{
+    if(turnBusy.current||thinking||textTurns.current.size>0)return;
+    turnBusy.current=true;
+    setSwitchDropped(null);setCurrentOutcome(null);
+    const epoch=++turnEpoch.current,chat=sessionId.current,controller=new AbortController();abortRef.current=controller;
+    const say=(message:object)=>setMessages(messages=>[...messages,{...message,ts:fmtTimeShort(new Date())}]);
+    say({role:'user',text,imageNames:[...draft.names]});
+    setThinking({label:'Vision analysis',route:null});
+    let seen:Awaited<ReturnType<typeof describeImages>>|null=null;
+    try { seen=await describeImages(text,draft,controller.signal); }
+    catch(error){
+      if(epoch===turnEpoch.current&&!controller.signal.aborted)say({role:'agent',who:'system',text:`Vision analysis failed: ${(error as Error).message}`});
+    }
+    if(epoch!==turnEpoch.current)return;
+    turnBusy.current=false;abortRef.current=null;setThinking(null);
+    if(!seen||controller.signal.aborted)return;
+    if(chat!==sessionId.current){
+      say({role:'agent',who:'system',text:lang==='ro'?'Ai deschis altă conversație cât timp se descriau imaginile, așa că întrebarea nu a ajuns la agent.'
+        :'Another chat was opened while the images were described, so the question did not reach the agent.'});
+      return;
+    }
+    say({role:'vision',...seen});
+    void runTurn(text,'typed',[descriptionFor(draft.names,seen)],directReply,undefined,undefined,undefined,undefined,undefined,false,undefined,undefined,undefined,true);
+  },[thinking,runTurn,lang]);
   const stopTurn=useCallback(()=>{
     questionTurn.current=null;setQuestion(null);
     turnEpoch.current++;
@@ -1567,7 +1603,8 @@ function App({ floating = false }: {
       cloud.cloudHistory.agent !== activeId || cloud.cloudHistory.session_id !== sessionId.current ||
       cloud.reviewedMessage !== text)) return false;
     // runVision and runTurn end the line about a dropped change of recipient once they send
-    if(vision)void runVision(text,vision);
+    if(vision?.described)void runDescribed(text,vision,directReply);
+    else if(vision)void runVision(text,vision);
     else {
       const now=Date.now();
       if(lastTypedSubmit.current.text===text && now-lastTypedSubmit.current.at<500)return false;
@@ -1612,7 +1649,7 @@ function App({ floating = false }: {
       void runTurn(text, releasing ?? 'typed', excerpts, directReply, history);
     }
     return true;
-  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
+  },[runTurn,runVision,runDescribed,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
   const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
     const item = heldNow.current.find(entry => entry.id === id);
     if (!item || item.guidance || releasingHeld.current) return false;

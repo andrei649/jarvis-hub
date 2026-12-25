@@ -7,7 +7,8 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const submission = vi.hoisted(() => ({ images: ['data:image/png;base64,AAAA'] }));
-vi.mock('../../composer-images', () => ({
+vi.mock('../../composer-images', async importOriginal => ({
+  ...await importOriginal<typeof import('../../composer-images')>(),
   ComposerImages: () => null,
   useComposerImages: () => ({
     enabled: true, ready: true, note: '', activeState: 'idle', xaiUnsupported: false,

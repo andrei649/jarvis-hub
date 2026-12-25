@@ -2,6 +2,9 @@ import {startsNewChat, windowCommand} from './chat-window';
 import { appUrl } from './base-path';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,IMAGE_ACCEPT,useComposerImages} from './composer-images';
+import { ChatFiles, ChatFilesInput, useChatFiles } from './composer-files';
+import { ImageMentions } from './image-mentions';
+import { seedWords, takeLearnSeed, type LearnSeed } from './composer-seed';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
 import { ComposerModel, turnModelWords, type TurnModel } from './composer-model';
 import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
@@ -515,12 +518,15 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   useLayoutEffect(() => { setOwnDropped(null); }, [sentCount, agent, demo]);
   const dropped = switchKept ? recipientSwitchDropped ?? null : ownDropped;
   const dismissDropped = () => { if (switchKept) onRecipientSwitchDropped?.(); else setOwnDropped(null); };
-  const draft=useComposerImages(val.trim(),agent,sessionId,selectedTurn);
+  const draft=useComposerImages(val.trim(),agent,sessionId,selectedTurn,lang==='ro');
   const vault = useVaultNotes(val.trim(), agent, sessionId, selectedTurn && !draft.enabled);
   const command = val.trim().startsWith('/');
   const office = useOfficeDocument(agent, sessionId, demo, draft.enabled || vault.open || command, lang);
   const [officeSending, setOfficeSending] = useState(false);
-  const officeActive = !!office.file || !!office.status || office.attachments.length > 0;
+  const passageActive = !!office.file || !!office.status || office.attachments.length > 0;
+  const files = useChatFiles(agent, sessionId, !selectedTurn || demo || draft.enabled || vault.open || command || passageActive, lang);
+  // A passage, or whole files: whatever else a message can carry waits for either in the same way.
+  const officeActive = passageActive || files.active;
   const officeReady = office.attachments.length > 0 && !office.busy && (!office.expanded || !!office.attachment);
   const [historyReference, setHistoryReference] = useState<{ reference: HistoryReference; role: 'user' | 'assistant'; scope: string } | null>(null);
   const historyScope = JSON.stringify([agent, sessionId, historyOwnerKey()]);
@@ -533,7 +539,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const taskInUse = boardResult.active || boardResult.reviewing || boardResult.busy;
   const boardInUse = !!workshopCard || taskInUse;
   // What the encrypted copy of the draft names as lost after a reload: it never holds the contents.
-  const attachedNames = [...office.attachments.map(item => item.name), ...(draft.images || []).map(image => image.name), ...vault.selected,
+  const attachedNames = [...office.attachments.map(item => item.name), ...files.chosen.map(item => item.name), ...(draft.images || []).map(image => image.name), ...vault.selected,
     ...(workshopCard || currentHistory || boardResult.active ? [lang === 'ro' ? 'Un pasaj din Workshop sau dintr-o conversație salvată' : 'A passage from Workshop or a saved chat'] : [])];
   const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff') && !val.includes('@url:');
   // A strictly local agent (signals/agents-policy.ts, the hub's LOCAL_ONLY_AGENTS) never sends
@@ -598,6 +604,26 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     onBoardResultReviewed?.();
   }, [boardResultForChat, canStartAttachment, workshopCard]);
   const fileInput=useRef<HTMLInputElement>(null);
+  // H139: a link may bring a learning request. It is a draft here; only the owner sends it.
+  const [taken, setTaken] = useState<(LearnSeed & { before: number }) | null>(null);
+  const seed = taken?.before === sentCount ? taken : null;
+  useEffect(() => {
+    if (!selectedTurn && !demo) return;
+    const found = takeLearnSeed();
+    if (!found) return;
+    setTaken({ ...found, before: sentCount });
+    setVal(current => current.trim() ? current : found.text);
+  }, [selectedTurn, demo]);
+  const learn = seedWords(lang);
+  // What is dropped or pasted: images to their review, any other file to the whole files.
+  const takeTransfer = (event: React.DragEvent | React.ClipboardEvent, data: DataTransfer) => {
+    const given = Array.from(data.files || []).filter(file => !file.type.startsWith('image/'));
+    if (!given.length || !selectedTurn || demo) return false;
+    event.preventDefault();
+    if (draft.enabled || Array.from(data.files).length > given.length) files.say(files.words.images);
+    else if (!files.blocked) void files.add(given);
+    return true;
+  };
   const refs=useContextRefs(val);   // H579: @file: completion
   /* What the hub would receive, counted as it counts (code points): a chat message takes 4,096, an
      image question 4,000 (the routes images go to). Text over the limit stays in the field — a
@@ -742,6 +768,22 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         }
         return true;
       });
+      return;
+    }
+    if (files.active) {
+      if (files.why || files.blocked) return;
+      const sentEdit = draftEdit.current;
+      const message = val.trim() || (lang === 'ro' ? 'Rezumă fișierele atașate.' : 'Summarize the attached files.');
+      setOfficeSending(true);
+      const finish = (accepted?: boolean) => {
+        setOfficeSending(false);
+        if (latestDraft.current.scope !== historyScope) return;
+        if (accepted === false) { void files.show(false); return; }     // one of them may be gone
+        files.clear();
+        if (latestDraft.current.val !== val || draftEdit.current !== sentEdit) return;
+        setDirectReplyScope(''); setVal(current => current === val ? '' : current); setSentCount(n => n + 1);
+      };
+      void Promise.resolve(onSubmit(message, undefined, files.references(), directReply, { awaitAdmission: true })).then(finish, () => finish(false));
       return;
     }
     if (officeActive) {
@@ -895,7 +937,9 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     [blenderBlocked, blenderWhy, val.trim() && blenderAlertShown ? blenderAlertId : null],
     [!!currentHistory && !val.trim(), s.whyHistoryText, null],
     [draft.enabled && !draft.ready, s.whyImages, null],
-    [officeActive && !officeReady, s.whyOffice, null],
+    [passageActive && !officeReady, s.whyOffice, null],
+    [!!files.why, files.why, null],
+    [files.active && command, files.words.command, null],
     [tooLong, plural(lang, s.whyTooLong, typedLength - limit,
       { n: (typedLength - limit).toLocaleString(locale), max: limit.toLocaleString(locale) }), null],
   ];
@@ -941,7 +985,11 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const chevron = <svg className="n-composer__chev-sm" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6l4.5 4.5L12.5 6" /></svg>;
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
-      style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
+      style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || passageActive ? undefined : event => { if (!takeTransfer(event, event.clipboardData) && !files.active) draft.onPaste(event); }} onDrop={boardInUse || currentHistory || passageActive ? event => event.preventDefault() : event => {
+        if (takeTransfer(event, event.dataTransfer)) return;
+        if (!files.active) draft.onDrop(event);
+        else if (event.dataTransfer.files.length) { event.preventDefault(); files.say(files.words.images); }
+      }} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
       {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []} attached={attachedNames}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
@@ -1032,6 +1080,15 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         </div>
       </div>}
       {showImages && <ComposerImages draft={draft} disabled={!!currentHistory} ro={lang === 'ro'}/>}
+      {seed && <div className="n-composer__staged" data-staged="learn-seed">
+        <p role="status">{val.trim() === seed.text || !val.trim() ? learn.from : learn.waits}{seed.cut && ` ${learn.cut}`}</p>
+        {val !== seed.text && <><pre>{seed.text}</pre>
+          <button type="button" className="tool-btn" disabled={!!val.trim()} onClick={() => { draftEdit.current++; setVal(seed.text); composerInput.current?.focus(); }}>{learn.use}</button>{' '}</>}
+        <button type="button" className="tool-btn" onClick={() => { setVal(current => current === seed.text ? '' : current); setTaken(null); }}>{learn.drop}</button>
+      </div>}
+      {selectedTurn && !demo && <ImageMentions text={val} draft={draft} scope={historyScope} ro={lang === 'ro'}
+        disabled={command || officeActive || boardInUse || !!currentHistory || vault.open || blenderMode}/>}
+      <ChatFiles draft={files} lang={lang}/>
       {officeSending
         ? <p role="status" id={officeSendingId}>{lang === 'ro' ? 'Se trimit pasajele selectate…' : 'Sending selected passages…'}</p>
         : <><OfficeReview draft={office}/><OfficeAttached draft={office}/></>}
@@ -1096,6 +1153,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         </div>
       )}
       <input ref={fileInput} type="file" accept={IMAGE_ACCEPT} multiple aria-label="Attach images" style={{display:'none'}} onChange={event=>{if(!currentHistory)draft.addFiles(Array.from(event.target.files||[]));event.target.value='';}}/>
+      <ChatFilesInput draft={files}/>
       <div className="n-composer" data-composer-frame="" aria-label={recipientName ? fmt(s.composerLabel, { agent: recipientName }) : undefined} role="group">
         <div className="n-composer__head">
           <RecipientPicker agent={agent} agents={agents} demo={demo} recipientStatus={recipientStatus}
@@ -1159,8 +1217,12 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
               onClick={() => { closeAttach(); fileInput.current?.click(); }}>{s.images}</button>
             <button type="button" className="n-tmenu__item" disabled={previousImageDisabled}
               onClick={() => { closeAttach(); void draft.loadActiveImages(); }}>{s.usePreviousImage}</button>
+            {selectedTurn && !demo && <button type="button" className="n-tmenu__item" disabled={files.blocked || boardInUse || !!currentHistory || officeSending}
+              onClick={() => { closeAttach(); files.input.current?.click(); }}>{files.words.whole}</button>}
+            {selectedTurn && !demo && <button type="button" className="n-tmenu__item" disabled={files.blocked || boardInUse || !!currentHistory || officeSending}
+              onClick={() => { closeAttach(); void files.show(); }}>{files.words.saved}</button>}
             <div className="n-tmenu__item n-tmenu__item--embed" data-embed="office">
-              <OfficeButton draft={office} disabled={officeSending || demo || draft.enabled || vault.open || command || boardInUse || !!currentHistory}/>
+              <OfficeButton draft={office} disabled={officeSending || files.active || demo || draft.enabled || vault.open || command || boardInUse || !!currentHistory}/>
             </div>
             {selectedTurn && !draft.enabled && <button className="n-tmenu__item" type="button"
               aria-label="Find vault notes" title="Find Obsidian notes for this message" aria-expanded={vault.open}

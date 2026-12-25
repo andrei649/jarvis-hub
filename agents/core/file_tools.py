@@ -2731,6 +2731,10 @@ class DocumentCache:
                 self._entries.move_to_end(key)
             return value
 
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
     def put(self, key: tuple[str, str], value: _ParsedDocument) -> None:
         if len(value.text) > self.max_text_bytes:
             return

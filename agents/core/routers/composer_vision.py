@@ -26,6 +26,18 @@ from agents.core.routers._deps import admin_guard, owner_web_principal, user_gua
 from agents.core.web_helpers import nocache_json
 
 
+def _too_long_an_image(errors):
+    """The refusal of a picture whose text form already is longer than a whole one may be, in the
+    words of any other picture that is too large (H139); None for another refusal."""
+    first = errors[0] if errors and isinstance(errors[0], dict) else {}
+    where = first.get("loc") or ()
+    if first.get("type") != "string_too_long" or where[1:2] != ("images",) or len(where) < 3:
+        return None
+    return image_source.ImageRefused(
+        "image_too_large", f"image {where[2] + 1} exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB",
+        max_image_bytes=MAX_IMAGE_BYTES)
+
+
 class _BoundedValidationRoute(APIRoute):
     """A refused body is answered with its first reason, never FastAPI's default 422,
     which echoes every rejected image back (megabytes) and hides the reason under
@@ -41,6 +53,9 @@ class _BoundedValidationRoute(APIRoute):
                 errors = exc.errors()
                 first = errors[0].get("msg", "") if errors and isinstance(errors[0], dict) else ""
                 reason = str(first).removeprefix("Value error, ")[:200] or "invalid request"
+                too_large = _too_long_an_image(errors)
+                if too_large is not None:
+                    return _not_admitted(too_large)
                 return nocache_json({"error": reason, "reason": "vlm_invalid_request"},
                                     status_code=422)
 
@@ -240,6 +255,32 @@ class PreparedComposerVisionBody(ComposerVisionBody):
         return self
 
 
+INPUT_MODES = ("auto", "native", "described")
+_DESCRIBE = ("Describe the attached images for another assistant, which cannot see them and will answer the "
+             "question below. Copy the text in them word for word and say what they show that matters for the "
+             "question. Do not answer the question itself. The question: ")
+
+
+def _input_mode() -> str:
+    """How a picture of the composer reaches the agent (``llm.image_input_mode``, H522).
+
+    ``native``: the agent's own model gets the picture, or the question is refused. ``described``:
+    a vision model writes a description and the agent answers from that text. ``auto``: the first
+    for a model in Ollama, and for any with the vision role on ``auto``, when it reads images; else the
+    vision model answers in the agent's place."""
+    from agents.core import settings_db
+
+    mode = settings_db.get_value("llm", "image_input_mode", "auto")
+    return mode if mode in INPUT_MODES else "auto"
+
+
+def _reaches(mode: str, config) -> str:
+    """What this route does with the pictures, as the composer says it before Send."""
+    if config.route_source == "auto:main":
+        return "native"
+    return "described" if mode == "described" else "separate"
+
+
 async def _prepare_config(*, refresh_catalog: bool = False, main_config=None):
     from agents.core.env_config import env_str
     from agents.core.llm.auxiliary_routes import vision_env
@@ -276,17 +317,19 @@ async def _selected_config(*, prompt: str, agent: str, session_id: str | None,
         # displayed. A reset/resume cannot silently send an older session.
         raise VLMNotConfigured("vlm_session_changed")
     turn = await prepare_selected_image_turn(orch, question=prompt, agent_id=agent, session_id=sid)
-    main = None
-    if env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower() == "auto":
+    main, mode = None, _input_mode()
+    if mode == "native" or mode == "auto" and env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower() == "auto":
         from agents.core.llm.vision_capability import prepare_local_model_vision
         from agents.core.llm.vision_catalog import prepare_catalog_vision
 
         await prepare_local_model_vision(turn.backend, turn.model)
         await prepare_catalog_vision(turn.backend, turn.model, turn.route)
         main = _main_candidate(turn.backend, turn.model, turn.route)
+        if main is None and mode == "native":
+            raise VLMNotConfigured("vlm_main_not_image_capable")
         if main is None and agent in LOCAL_ONLY_AGENTS:
             raise VLMNotConfigured("vlm_local_only_unavailable")
-    config = await _prepare_config(refresh_catalog=refresh_catalog, main_config=main)
+    config = replace(main, route_source="auto:main") if mode == "native" else await _prepare_config(refresh_catalog=refresh_catalog, main_config=main)
     if agent in LOCAL_ONLY_AGENTS and not config.is_local:
         raise VLMNotConfigured("vlm_local_only_unavailable")
     return turn, config
@@ -326,7 +369,7 @@ def _main_candidate(backend, model, route):
 
 def _review_route(config, turn=None):
     route = config.route_source or f"explicit:{config.backend}"
-    return f"turn:{turn.prompt_digest}:{route}" if turn is not None else route
+    return f"turn:{turn.prompt_digest}:{_input_mode()}:{route}" if turn is not None else route
 
 
 def _review_binding(identity, *, turn=None, image_digests=None, active_signature=None):
@@ -355,7 +398,7 @@ def _active_history(orch, session_id, agent_id, handles):
     return turns, (instance, tuple(handles), digests)
 
 
-def _selected_resolver(turn, *, active_check=None, sent=False):
+def _selected_resolver(turn, *, mode, active_check=None, sent=False):
     """Synchronous config check used by the final physical-request guard.
 
     Nothing is sent for a conversation the owner has left. Once *sent*, choosing another chat no
@@ -370,14 +413,21 @@ def _selected_resolver(turn, *, active_check=None, sent=False):
     if (orch is None or (orch.session_id != turn.session_id and not sent)
             or history_fingerprint(orch, turn.session_id) != turn.history_digest):
         raise ValueError("image history changed")
+    if _input_mode() != mode:
+        raise ValueError("image input mode changed")
     if active_check is not None:
         active_check(orch)
     with session_runtime.peek(orch, channel="web", session=turn.session_id):
         backend, model, route = orch.llm_router.select_backend(turn.agent_id, turn.prompt)
     if backend is not turn.backend or model != turn.model or route != turn.route:
         raise ValueError("image selected route changed")
+    if mode == "native":
+        main = _main_candidate(backend, model, route)
+        if main is None:
+            raise ValueError("image selected route changed")
+        return replace(main, route_source="auto:main")
     if env_str("JARVIS_ROLE_VISION_PROVIDER", "").strip().lower() == "auto":
-        return resolve_auto(main_config=_main_candidate(backend, model, route))
+        return resolve_auto(main_config=None if mode == "described" else _main_candidate(backend, model, route))
     return resolve_vlm_config()
 
 
@@ -457,7 +507,8 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
         return nocache_json(dict(configured=True, reachable=None,
                                  review_token=token,
                                  **({"active_image_count": active_count} if active_signature else {}),
-                                 **({"session_id": turn.session_id, "selected_turn": True}
+                                 **({"session_id": turn.session_id, "selected_turn": True,
+                                     "input_mode": _reaches(_input_mode(), config)}
                                     if turn is not None else {}),
                                  **public))
     except VisionReviewRefused as exc:
@@ -466,7 +517,10 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
     except ActiveImageUnavailable:
         return nocache_json({"error": "Active image unavailable; select it again",
                              "reason": "vlm_active_image_unavailable"}, status_code=409)
-    except (VLMNotConfigured, ValueError, VisionPolicyUnavailable, sqlite3.Error, OSError):
+    except (VLMNotConfigured, ValueError, VisionPolicyUnavailable, sqlite3.Error, OSError) as exc:
+        if getattr(exc, "reason", "") == "vlm_main_not_image_capable":
+            return nocache_json({"error": "The agent's own model does not read images",
+                                 "reason": "vlm_main_not_image_capable"}, status_code=503)
         return nocache_json({"error": "Vision model unavailable",
                              "reason": "vlm_not_configured"}, status_code=503)
 
@@ -499,9 +553,12 @@ async def _composer_describe_prepared(body: PreparedComposerVisionBody, images, 
         return nocache_json({"error": "Vision destination changed; review it again",
                              "reason": "vlm_destination_changed"}, status_code=409)
     if turn is not None:
+        mode = _input_mode()
+        # A description is for the agent, which has the conversation: the vision model gets the question alone.
         return await _composer_describe_with_config(
-            body, config, resolve_config=lambda: _selected_resolver(turn, sent=asked.sent),
-            image_prompt=turn.prompt, asked=asked, images=images,
+            body, config, resolve_config=lambda: _selected_resolver(turn, mode=mode, sent=asked.sent),
+            image_prompt=_DESCRIBE + body.prompt if mode == "described" else turn.prompt,
+            asked=asked, images=images, input_mode=_reaches(mode, config),
         )
     return await _describe_standalone(body, images)
 
@@ -598,6 +655,7 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, images, aske
         try:
             turn, config, active_turns, active_check = await _consume_prepared_review(
                 body, require_main=True)
+            mode = _input_mode()
         except VisionReviewRefused as exc:
             return nocache_json({"error": "Vision review changed; review it again",
                                  "reason": exc.reason}, status_code=409)
@@ -633,7 +691,7 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, images, aske
 
         return await _composer_describe_with_config(
             body, config, resolve_config=lambda: _selected_resolver(
-                turn, active_check=active_check, sent=asked.sent),
+                turn, mode=mode, active_check=active_check, sent=asked.sent),
             image_prompt=turn.prompt, on_success=commit, asked=asked,
             disconnected=asked.disconnected,
             history_turns=active_turns or None, images=images,
@@ -683,7 +741,7 @@ async def _await_image_or_disconnect(operation_factory, disconnected):
 
 async def _composer_describe_with_config(body, config, *, resolve_config, image_prompt=None,
                                          on_success=None, disconnected=None,
-                                         history_turns=None, asked=None, images):
+                                         history_turns=None, asked=None, images, input_mode=None):
     from agents.core.commands import Principal
     from agents.core.llm import selection_guards as sg
     from agents.core.llm.vision_policy import (
@@ -764,6 +822,7 @@ async def _composer_describe_with_config(body, config, *, resolve_config, image_
         return nocache_json(
             dict(ok=True, response=answer,
                  **({"committed": True} if on_success is not None else {}),
+                 **({"input_mode": input_mode} if input_mode is not None else {}),
                  **({"size_notice": image_source.SMALLER_NOTICE}
                     if getattr(backend, "sent_smaller", False) else {}),
                  **{k: v for k, v in public.items() if k != "binding"})
@@ -894,12 +953,30 @@ def _active_selection(orch, session_id, agent_id, handles):
 async def _selected_turn(orch, body):
     from agents.core.llm.vision_turn import prepare_selected_image_turn
 
+    if _input_mode() == "described":            # this route hands the picture to the agent's own model
+        raise VisionReviewRefused("vlm_destination_changed")
     try:
         turn = await prepare_selected_image_turn(
             orch, question=body.prompt, agent_id=body.agent, session_id=body.session_id)
-        return turn, _selected_destination(turn)
+        destination = _selected_destination(turn)
     except ValueError:
         raise VisionReviewRefused("vlm_destination_changed") from None
+    if not await _reads_images(turn):
+        raise VisionReviewRefused("vlm_main_not_image_capable")
+    return turn, destination
+
+
+async def _reads_images(turn) -> bool:
+    """False when the server, or the owner, says that the agent's model reads no images. It would
+    answer without having seen the picture; what is not known is left to the server to refuse."""
+    from agents.core.llm.vision_capability import prepare_local_model_vision
+    from agents.core.llm.vlm import VLMNotConfigured
+
+    await prepare_local_model_vision(turn.backend, turn.model)
+    try:
+        return _main_candidate(turn.backend, turn.model, turn.route) is not None
+    except (ValueError, VLMNotConfigured):
+        return True
 
 
 def _selected_binding(turn, origin, image_digests, active_signature):
@@ -1025,7 +1102,7 @@ async def composer_selected_prepare(body: SelectedImagePrepare,
             principal=profile)
         return nocache_json({"configured": True, "reachable": None, "review_token": token,
                              "session_id": body.session_id, "destination": destination,
-                             "model": turn.model, "backend": "ollama", "local": True,
+                             "model": turn.model, "backend": "ollama", "local": True, "input_mode": "native",
                              "active_image_count": count - len(body.image_digests)})
     except (ValueError, VisionReviewRefused):
         return nocache_json({"error": "Selected Ollama vision unavailable",

@@ -227,6 +227,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # Pasted, dropped and named pictures, a kept file and a learning link in the composer, over a hub
+      # that is restarted twice (H139, H522; playwright.composer-live.config.ts). Chromium only, once per run;
+      # about a minute and a half.
+      - name: Pictures and files in the composer (real hub, restarted, loopback models)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.composer-live.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -357,6 +357,10 @@ IN_HANDLER_TIER_SITES = {
         "test_a_guest_cannot_open_continue_name_clear_or_speak_in_the_owners_conversation",),
     "agents/web.py:_web_principal": (
         "tests/test_commands_catalog.py::test_bad_owner_token_and_query_flag_cannot_reveal_owner_commands",),
+    # H522: a message that names files the owner attached is refused for a guest.
+    "agents/web.py:_attach_chat_files": (
+        "tests/test_h139_h522_composer_attachments.py::"
+        "test_a_guest_neither_keeps_nor_lists_nor_names_nor_sends_a_file",),
     "agents/web.py:_message_model": (
         "tests/test_h364_message_model.py::"
         "test_a_message_that_cannot_have_its_model_is_refused_before_anything_is_kept_or_sent",),

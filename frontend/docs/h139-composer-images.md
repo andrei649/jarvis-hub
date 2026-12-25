@@ -139,3 +139,12 @@ regenerated with the existing cached 7.13.0 generator from an isolated no-lifesp
 app schema. Root integration already has the H135 entries and will retain them.
 The nonce stability test also launches a separate Python worker against the same
 isolated metadata DB, proving the revision has no process-local signing dependency.
+
+## Since this plan
+
+The plan above is the first increment, of September. Added on 2026-12-25 (H139, H522): `?learn=` and `#learn=`
+seeds (`composer-seed.ts`), pictures a message names (`image-mentions.tsx`), whole files that are kept
+(`composer-files.tsx`), and the setting that decides whether a picture goes to the agent's model or as a
+description. Pictures of an answered question are kept for seven days (F52). How they behave for the
+owner is in [Files and voice notes](../../docs/INBOUND_MEDIA.md#pictures-and-files-you-give-nerva-in-the-app);
+`e2e/composer-live.spec.ts` exercises them in a browser over a real hub that is restarted.

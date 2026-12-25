@@ -680,7 +680,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
     forget_skill_loads(session_id)
     from agents.core import reply_attachments
 
-    await reply_attachments.forget(reply_attachments.session_source(session_id))     # H580
+    await reply_attachments.forget(reply_attachments.session_source(session_id), below=True)     # H580, H522
     if session_id.startswith("acp_"):
         # H542 review: a deleted editor conversation leaves the editors' list too.
         from agents.core.acp import sessions as acp_sessions

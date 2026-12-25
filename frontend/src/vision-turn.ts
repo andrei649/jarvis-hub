@@ -4,7 +4,7 @@ export type VisionMessage={role:'vision';text:string;model:string;backend:string
 type VisionAnswer=Omit<VisionMessage,'role'|'ts'>;
 /** The route and body of one reviewed image question. */
 export function visionRequest(prompt:string,draft:VisionDraft){
-  const {names,selected_main,selected_ollama,...request}=draft;
+  const {names,selected_main,selected_ollama,described,...request}=draft;
   if(draft.active_image_handles?.length&&!selected_main&&!selected_ollama)throw new Error('Active image history requires a selected main route');
   const ollamaReview=selected_ollama||(!draft.selected_turn&&!!draft.review_token);
   const path=ollamaReview?'/api/vlm/composer/selected-chat':selected_main?'/api/vlm/composer/chat-prepared':'/api/vlm/composer/describe-prepared';
@@ -50,4 +50,12 @@ export function restoreVisionTurn(turn:unknown,ts:string):VisionMessage|null{
     typeof value.model!=='string'||!value.model||value.model.length>512||/[\x00-\x20\x7f]/.test(value.model)||
     typeof value.backend!=='string'||!/^[a-z][a-z0-9_-]{0,63}$/.test(value.backend)||typeof value.local!=='boolean')return null;
   return {role:'vision',text:row.content,model:value.model,backend:value.backend,destination:'',local:value.local,ts};
+}
+
+/** The description of the pictures as the text an agent gets with the question (H522). */
+export function descriptionFor(names:string[],answer:Pick<VisionMessage,'text'|'model'>):{name:string;text:string}{
+  let text=answer.text;
+  // One attached text may hold 64,000 bytes.
+  while(new TextEncoder().encode(text).length>60_000)text=Array.from(text).slice(0,Math.floor(Array.from(text).length*0.9)).join('');
+  return {name:`Description of ${names.join(', ')} by ${answer.model}`.slice(0,200),text:text===answer.text?text:text+'\n[The description was longer; the rest is not here.]'};
 }

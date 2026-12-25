@@ -85,6 +85,9 @@ When you can say what the skill should do, or have just done it in a chat, the l
 
 - **Console → Build → Skills → learn a skill**, or **Teach skill** under a reply in a chat: say what it should learn, choose steps to follow or facts to rely on, and press **Draft it for me**. In a chat, **Also use this conversation** is on. The draft fills the form; change any line, then propose it.
 - `/learn` in any of your chats, also `/learn why a service is slow` or `/learn for pepper: how we sort the mail`. The reply shows the whole draft.
+- A link `/v2/chat?learn=how we file invoices` (or `#learn=…`) opens the desktop chat with `/learn how we file
+  invoices` written, and says that it came from a link. Nothing is sent before you press **Send**, and a
+  message you had begun stays.
 - `nerva skills learn "why a service is slow"` in a terminal opens the draft in your editor. `--session ID` reads a conversation too, `--facts` asks for facts, and `--blank` gives you the same rules without a draft.
 
 Nothing uses the skill until you approve it under **Pending Skills**. While it waits you can still change its words there with **edit**, or with `nerva skills learn --edit "NAME"`. After an edit you approve the text as it is now; an approval of the text before it is refused. A skill with code or other files of its own is read there, not edited.

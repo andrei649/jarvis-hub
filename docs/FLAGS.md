@@ -1181,6 +1181,13 @@ remain independent. Auto selection is unavailable to inherited video and does
 not make local-only consumers send images to a remote provider. This is a bounded
 image-composer slice, not complete H277 parity.
 
+The setting `llm.image_input_mode` (Settings, **Images attached in the app**) decides for a picture
+attached in the desktop chat. `auto` is the behavior described here. `native` sends it to the agent's own
+model, whatever `JARVIS_ROLE_VISION_PROVIDER` says, or refuses. `described` never uses the agent's model for
+the picture: the vision role writes a description, and the agent answers from that text
+([details](INBOUND_MEDIA.md#pictures-and-files-you-give-nerva-in-the-app)). A strictly local agent refuses a
+remote vision model in all three.
+
 **Video understanding** requires `JARVIS_VIDEO_ANALYSIS=1` and a valid resolved video
 route. When both video provider and base URL are unset, a configured vision route
 supplies its actual native endpoint; a nonblank, non-`auto` video model overrides its

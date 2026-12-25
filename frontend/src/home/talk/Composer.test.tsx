@@ -168,7 +168,8 @@ describe('the fixed visible set', () => {
       cfg={{ mode: 'hands-free', tts: 'server', lang: 'auto' }} onCfg={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'Choose images' })).toBeNull();
     const attach = openComposerMenu('attach');
-    expect(names(within(attach).getAllByRole('button')).slice(1)).toEqual(['Images…', 'Use previous image', 'Files', 'Vault notes · type a message first', 'Board result']);
+    expect(names(within(attach).getAllByRole('button')).slice(1)).toEqual(['Images…', 'Use previous image',
+      'Whole file (PDF, Office, text)', 'Files kept in this chat', 'Files', 'Vault notes · type a message first', 'Board result']);
     expect(within(attach).getByRole('button', { name: 'Choose images' })).toBeTruthy();
     expect(within(attach).getByRole('button', { name: 'Attach document' })).toBeTruthy();
     expect((within(attach).getByRole('button', { name: 'Find vault notes' }) as HTMLButtonElement).disabled).toBe(true);

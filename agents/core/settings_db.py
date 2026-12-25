@@ -319,6 +319,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="compatible_reasoning_enabled", value=False, label="Compatible endpoint explicitly supports reasoning effort", kind="toggle"),
     dict(category="llm", key="compatible_effort_declarations", value="", label='Compatible effort vocabularies: JSON {"exact-model": ["low", "high"]}', kind="text"),
     dict(category="llm", key="vision_model_capabilities", value=[], label="Selected image model capability declarations: JSON rows with backend, base_url, model and supports_vision", kind="json"),
+    # H522 - read by routers/composer_vision.py. auto is what the hub did before the setting. described: a second
+    # model gets the text of the picture, so it is a choice.
+    dict(category="llm", key="image_input_mode", value="auto", label="Images attached in the app (auto = the agent's own model when it runs in Ollama or the vision role is auto, and it reads images, else the vision model answers; native = only the agent's own model; described = a vision model writes a description and the agent answers from it)", kind="select", opts=["auto", "native", "described"]),
     dict(category="llm",     key="reasoning_effort_overrides", value="",          label="Reasoning-effort overrides — JSON {\"model-prefix\": [\"low\",\"high\"]}; an empty list silences the parameter for that model", kind="text"),
     dict(category="llm",     key="control_enabled",  value=True,                  label="LM Studio control (start/load/unload)", kind="toggle"),
     dict(category="llm",     key="chat_control",     value=True,                  label="LM Studio control via chat",            kind="toggle"),

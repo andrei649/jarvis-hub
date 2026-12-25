@@ -1,4 +1,5 @@
-/* Starts, stops and restarts the memory map lane's hub (memory_graph_hub.py) on one home. */
+/* Starts, stops and restarts a lane's hub on one home: the memory map's (memory_graph_hub.py), or
+   the one a lane names. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,11 +11,11 @@ const python = process.env.E2E_PYTHON || (process.platform === 'win32' ? '.venv\
 export class MemoryGraphHub {
   private child: ChildProcess | null = null;
   private log = '';
-  private readonly home = mkdtempSync(join(tmpdir(), 'nerva-memory-graph-'));
-  constructor(private readonly port: number) {}
+  readonly home = mkdtempSync(join(tmpdir(), 'nerva-memory-graph-'));
+  constructor(private readonly port: number, private readonly script = 'memory_graph_hub.py') {}
 
   async start(): Promise<void> {
-    const child = spawn(python, ['frontend/e2e/support/memory_graph_hub.py', String(this.port), this.home],
+    const child = spawn(python, [`frontend/e2e/support/${this.script}`, String(this.port), this.home],
       { cwd: resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), stdio: ['ignore', 'pipe', 'pipe'] });
     this.child = child;
     const keep = (chunk: Buffer) => { this.log = (this.log + chunk.toString('utf-8')).slice(-8000); };
@@ -27,7 +28,7 @@ export class MemoryGraphHub {
       await new Promise(r => setTimeout(r, 300));
     }
     await this.stop();
-    throw new Error('the memory map hub did not start:\n' + this.log);
+    throw new Error(`${this.script} did not start:\n` + this.log);
   }
 
   async stop(): Promise<void> {

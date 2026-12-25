@@ -753,6 +753,11 @@ on disk, inside databases and archives too. An ordinary note's text has to be fo
 search. `E2E_PYTHON=python npx playwright test -c playwright.private-vault.config.ts`, also after a
 build.
 
+`frontend/e2e/composer-live.spec.ts` attaches pictures and a file on such a hub: a pasted and a dropped
+picture, one of more than 4 MiB, the same pictures and the file after the hub was restarted, a picture that
+the message names, and a learning request from a link (`/v2/chat?learn=…`). It reads what the model server was
+asked. `E2E_PYTHON=python npx playwright test -c playwright.composer-live.config.ts`, also after a build.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.

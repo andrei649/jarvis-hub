@@ -78,6 +78,44 @@ cannot go as a voice note, these are tried in order:
    file, and as a plain file if that is refused too.
 3. Without a speech engine, only the text is sent.
 
+## Pictures and files you give Nerva in the app
+
+In the desktop chat, **Attach** takes pictures and whole files; both can also be dropped on the message, and
+pasted. Only the owner can attach anything.
+
+**A picture** is read on your click. When your message names one, as a path or as an http(s) address that
+ends in a picture's file type, the app offers **Attach** beside it. The page finds the name by itself:
+nothing is opened, downloaded or told to the hub before the click. A path is a file on the computer Nerva
+runs on, inside `JARVIS_FILE_ROOTS`; an address is downloaded by the hub, which refuses private addresses.
+Then the picture goes through the same review as a chosen one, with its destination and your consent.
+
+**How the agent gets it** is the setting **Images attached in the app** (`llm.image_input_mode`), and the
+app says it before you send:
+
+- `auto` (the default): the agent's own model gets the picture when it reads images and either runs in Ollama
+  or the vision role is set to `auto`. Otherwise the vision model answers in the agent's place.
+- `native`: only the agent's own model. When it does not read images the question is not sent, and the app
+  says so.
+- `described`: the vision model gets the picture and your question, and writes a description. The agent then
+  answers from that text, and never sees the picture. The description goes to whatever model the agent
+  uses, also one in a cloud, which is why this is not the default.
+
+A question answered by the agent's own model keeps its pictures for seven days, over a restart too:
+**Use previous image** sends one again, and **Delete** removes it. A picture that a vision model read is not
+kept.
+`nerva chat --image` always asks the vision model alone.
+
+**A whole file** is a PDF, a Word, Excel, PowerPoint, OpenDocument, EPUB, RTF or notebook file, or text in
+UTF-8, up to 10 MiB. A file whose text cannot be read (a scan, an archive, a program) is refused with the
+reason and not kept. The agent gets the file's text, marked as content and not as your words. One message
+carries up to eight files, 64,000 bytes of text from each and 128,000 together; when a file is cut, or holds
+pictures the text leaves out, the app says so before you send and the model is told too.
+
+The copy belongs to one chat and one agent. It is there after a restart under **Files kept in this chat**,
+where you can send it again or delete it. It goes with the chat, and after 30 days at the latest; it shares
+the folder and the limits of the files Nerva sends, described below. A file you want to discuss passage by
+passage goes through **Files** instead, which keeps nothing.
+
 ## Files Nerva sends
 
 In your own private chat a reply can carry up to four files. Nerva is told how in that turn, and

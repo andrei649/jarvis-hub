@@ -28,7 +28,7 @@ import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 WORKERS = 2
 _POOL = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="image-decode")
@@ -340,6 +340,58 @@ async def _fetched(address: str, limits: Limits, client_factory=None) -> bytes:
     finally:
         with contextlib.suppress(Exception):
             await client.close()
+
+
+_NOT_READ = {
+    "outside_scope": "this picture is outside the folders Nerva may read (JARVIS_FILE_ROOTS): attach it with "
+                     "Attach image",
+    "symlink_escape": "this is a link that leads outside the folders Nerva may read: attach the picture itself "
+                      "with Attach image",
+    "secret_path": "Nerva does not open this place: attach the picture with Attach image",  # nosec B105 - words for the owner
+}
+
+
+def _file_named(path: str, limits: Limits) -> tuple[str, bytes]:
+    """The name and the bytes of a picture in the owner's file folders."""
+    from .file_tools import FileScope, FileScopeError
+
+    missing = ImageRefused("image_not_found", "there is no picture with this name on Nerva's computer")
+    try:
+        target = FileScope.from_env().resolve(path)
+    except FileScopeError as refused:
+        raise (ImageRefused(f"image_{refused.reason}", _NOT_READ[refused.reason])
+               if refused.reason in _NOT_READ else missing) from None
+    except (OSError, RuntimeError, ValueError):
+        raise missing from None
+    try:
+        if not target.is_file():            # never a device or a pipe, which a read could wait on
+            raise missing
+        with target.open("rb") as stream:
+            data = stream.read(limits.max_bytes + 1)
+    except OSError:
+        raise ImageRefused("image_unreadable", "the picture could not be read") from None
+    return target.name, data
+
+
+async def named(reference: str, limits: Limits = VISION, *, client_factory=None) -> tuple[str, SourceImage]:
+    """The picture a person wrote down in a question and then chose to attach: an http(s) address,
+    or a file in the folders the file tools may read (H522). Its name and the picture.
+
+    The one place where text opens a file, so only an owner's click may call it."""
+    if urlsplit(reference).scheme.lower() in ("http", "https"):
+        from .tool_rpc import ToolRPCValidationError
+        from .web_tools import _clean_url
+
+        try:
+            address = _clean_url(reference)
+        except ToolRPCValidationError:
+            raise ImageRefused("image_address_refused", "Nerva does not read this address (http or https, no "
+                                                        "sign-in in it)") from None
+        last = unquote(urlsplit(address).path.rpartition("/")[2])
+        return last or "image", await resolve(address, limits, client_factory=client_factory)
+    path = unquote(reference[7:]) if reference.lower().startswith("file:///") else reference
+    name, data = await asyncio.to_thread(_file_named, path, limits)
+    return name, await admit(data, limits)
 
 
 async def resolve_all(sources, limits: Limits = VISION) -> list[SourceImage]:

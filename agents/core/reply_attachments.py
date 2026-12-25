@@ -10,6 +10,8 @@ chat of the console, ``nerva chat``, and the run of a scheduled question.
 * **What was judged is what is handed over.** Those bytes are kept here as a copy with a random
   id, so a file that changes, moves or goes away afterwards changes nothing in the chat. The copy
   leaves only through ``GET /api/chat/attachments/{id}``, to the owner.
+* **Also here.** The files the owner attaches to a question (:mod:`agents.core.chat_files`, H522)
+  share the folder, the index and the limits below.
 * **How long.** :data:`KEEP_DAYS` days, and the newest :data:`MAX_TOTAL` bytes: what is older goes
   first. A chat that is deleted, and a job that is deleted, takes its copies along. Forgetting
   everything empties the folder and the index, as it does every store of the data folder.
@@ -134,6 +136,9 @@ class Store:
             conn.execute("CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, reply INTEGER NOT NULL, "
                          "place INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, "
                          "sha256 TEXT NOT NULL, path TEXT NOT NULL)")
+            # H522: what the text of a file the owner attached to a question is (chat_files.py).
+            conn.execute("CREATE TABLE IF NOT EXISTS uploads (file TEXT PRIMARY KEY, text_bytes INTEGER NOT NULL, "
+                         "notes TEXT NOT NULL)")
             yield conn
             conn.execute("COMMIT")
             for name in self._dropped:
@@ -151,6 +156,7 @@ class Store:
     def _drop(self, conn: sqlite3.Connection, replies: Iterable[int]) -> None:
         for reply in replies:
             self._dropped += [row["id"] for row in conn.execute("SELECT id FROM files WHERE reply=?", (reply,)).fetchall()]
+            conn.execute("DELETE FROM uploads WHERE file IN (SELECT id FROM files WHERE reply=?)", (reply,))
             conn.execute("DELETE FROM files WHERE reply=?", (reply,))
             conn.execute("DELETE FROM replies WHERE id=?", (reply,))
 
@@ -171,8 +177,9 @@ class Store:
                               if path.name not in known and (path.is_symlink() or path.is_file())]
 
     def keep(self, source: str, reply: str, items: Sequence[tuple[str, media_delivery.DeliverableFile]],
-             problems: Sequence[str], *, now: float | None = None) -> list[dict[str, Any]]:
-        """Copy the judged files of one reply; all of them or, when one cannot be written, none."""
+             problems: Sequence[str], *, now: float | None = None, beside=None) -> list[dict[str, Any]]:
+        """Copy the judged files of one reply; all of them or, when one cannot be written, none.
+        *beside* writes what else belongs to them, in the same transaction."""
         now = time.time() if now is None else now
         written: list[Path] = []
         rows = []
@@ -195,6 +202,8 @@ class Store:
                     conn.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?)",
                                  (row["id"], number, place, item.name, item.mime, row["size"], item.sha256, path))
                     rows.append(row)
+                if beside is not None:
+                    beside(conn, rows)
         except BaseException:
             for copy in written:
                 copy.unlink(missing_ok=True)

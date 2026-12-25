@@ -187,6 +187,16 @@ export async function apiPostBlenderPreview(file: File, signal: AbortSignal): Pr
   });
 }
 
+/** One file the owner attaches to a question, as raw bytes (H522). */
+export async function apiPostChatFile(path: string, file: File, signal: AbortSignal): Promise<Response> {
+  if (needsOwnerSession('POST')) await loadOwnerSession();
+  await profileReading('POST');
+  const headers = buildHeaders(true, 'POST');
+  headers['Content-Type'] = 'application/octet-stream';
+  return fetch(appUrl(path), { method: 'POST', headers, body: file, signal, redirect: 'error',
+    credentials: 'same-origin', cache: 'no-store' });
+}
+
 let _prompted = false;
 
 type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number; headers?: Record<string, string> };
