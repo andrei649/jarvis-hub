@@ -19880,6 +19880,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/permissions/voices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Voice Consents State
+         * @description Every voice this hub knows: what it is, whether it may be spoken, and the consents so far.
+         */
+        get: operations["voice_consents_state_api_permissions_voices_get"];
+        put?: never;
+        /**
+         * Voice Consents Request
+         * @description File the card that asks for one voice. It is not spoken until the owner approves the card.
+         */
+        post: operations["voice_consents_request_api_permissions_voices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/permissions/{grant_id}/revoke": {
         parameters: {
             query?: never;
@@ -28883,7 +28907,7 @@ export interface components {
         /** TrialBody */
         TrialBody: {
             /** Steps */
-            steps?: ("addressed-send" | "media" | "rich" | "menu" | "reconnect" | "pause" | "topics")[] | null;
+            steps?: ("addressed-send" | "media" | "rich" | "menu" | "reconnect" | "pause" | "topics" | "voice")[] | null;
             /** Topic Chat */
             topic_chat?: number | null;
             /** Topic Id */
@@ -29367,6 +29391,13 @@ export interface components {
             data_base64: string;
             /** Expires At */
             expires_at?: number | null;
+        };
+        /** VoiceConsentBody */
+        VoiceConsentBody: {
+            /** Voice */
+            voice: string;
+            /** Key */
+            key: string;
         };
         /** Watch */
         Watch: {
@@ -60485,6 +60516,70 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CommandRuleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_consents_state_api_permissions_voices_get: {
+        parameters: {
+            query?: {
+                voice?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_consents_request_api_permissions_voices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceConsentBody"];
             };
         };
         responses: {

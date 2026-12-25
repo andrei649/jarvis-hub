@@ -994,14 +994,18 @@ def _remind(ctx: CommandContext) -> str:
 
 
 def _voice_not_used() -> str:
-    """Why the voice asked for last was replaced by a stock one, when it was (H525)."""
-    from .voice.tts import last_persona_consent_status
+    """Why the voice in Settings is replaced by a stock one now, when it is (H525). Blocking."""
+    from .voice import voice_consent
 
-    last = last_persona_consent_status() or {}
-    return f" A stock voice speaks for now: {last['message']}" if last.get("allowed") is False and last.get("message") else ""
+    _name, found, answer = voice_consent.configured()
+    if answer.allowed:
+        return ""
+    # A named command that is gone is not replaced (H517): the reply stays text.
+    gone = found.backend == "provider" and answer.reason == "unusable"
+    return f" {'Nothing is spoken' if gone else 'A stock voice speaks'} for now: {answer.message}"
 
 
-def _voice(ctx: CommandContext) -> str:
+async def _voice(ctx: CommandContext) -> str:
     """Per-chat voice mode (Hermes ``/voice``): off, voice-for-voice, or always.
 
     Set by the chat, for the chat, off by default — speaking a reply hands its
@@ -1024,7 +1028,7 @@ def _voice(ctx: CommandContext) -> str:
         else "No text-to-speech engine is installed on this host yet, so replies stay text "
         "until one is (pip install edge-tts, or pip install piper-tts for a fully local voice "
         "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md)."
-    ) + _voice_not_used()
+    ) + await asyncio.to_thread(_voice_not_used)
     usage = "Usage: /voice off | voice | always."
     store = voice_mode.default_store()
     wanted = (ctx.args or "").strip().lower()

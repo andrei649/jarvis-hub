@@ -15,7 +15,7 @@ names: an engine without a row cannot be reached. The row says what the voice is
 
 Everything that is not ``stock`` needs recorded consent (``voice_consent.py``). The consent is for one
 voice: :func:`terms` names it with the digest of what makes it that voice (the recording, the model file, the
-approved program), so another recording under the same name needs its own.
+approved program and the files its command line names), so another recording under the same name needs its own.
 
 A stock name is taken at its word: a file the owner puts in the model folder under a published name counts
 as that voice.
@@ -30,7 +30,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +69,8 @@ class Capability:
     source: str = ""
     #: The digest of that thing, computed only when a consent is asked for or looked up.
     mark: Callable[[], str | None] = lambda: None
+    #: The name it was asked for by. ``voice`` can say more: which reference a bare ``fish`` stands for.
+    asked: str = ""
 
     @property
     def needs_consent(self) -> bool:
@@ -220,6 +222,15 @@ def command_capability(argv: Any, declared: Any, *, name: str = "") -> tuple[str
     return UNCLASSIFIED, "nobody has said whether it speaks in a stock voice or copies a person"
 
 
+def _files_named(argv: list[Any], bound: list[Any]) -> list[Path]:
+    """The files an approved argv names (``/x/me.wav``, ``--speaker=/x/me.wav``) besides the program and its
+    script: a recording, a model. A command runs in an empty folder of its own, so only whole paths count."""
+    seen = {str(item.get("path")) for item in bound if isinstance(item, dict)}
+    named = [Path(part) for item in argv[1:] if isinstance(item, str)
+             for part in (item, item.partition("=")[2]) if os.path.isabs(part) and os.path.isfile(part)]
+    return [path for path in named if os.path.realpath(path) not in seen]
+
+
 def _command(voice: str, provider_id: str | None = None) -> Capability:
     from . import local_providers
 
@@ -237,8 +248,11 @@ def _command(voice: str, provider_id: str | None = None) -> Capability:
     bound = [item.get("sha256") for item in record.get("bound") or [] if isinstance(item, dict)]
     exe = record.get("exe") if isinstance(record.get("exe"), dict) else {}
     program = str(bound and (record["bound"][-1].get("path")) or exe.get("path") or argv[0])
-    return Capability(label, backend, kind, why, f"the approved program {program}",
-                      lambda: _digest(argv, bound) if bound and None not in bound else None)
+    named = _files_named(argv, record.get("bound") or [])
+    given = f" with the file {named[0].name}" if len(named) == 1 else f" with {len(named)} files" if named else ""
+    return Capability(label, backend, kind, why, f"the approved program {program}{given}",
+                      lambda: _digest(argv, bound, [_file_digest(path) for path in named])
+                      if bound and None not in bound else None)
 
 
 def _provider(voice: str) -> Capability:
@@ -275,8 +289,8 @@ def classify(voice: Any) -> Capability:
     backend = backend_of(voice)
     text = voice.strip() if isinstance(voice, str) else ""
     if backend is None:
-        return Capability(text, None, UNCLASSIFIED, "no engine here has a voice by that name")
-    return BACKENDS[backend](text)
+        return Capability(text, None, UNCLASSIFIED, "no engine here has a voice by that name", asked=text)
+    return replace(BACKENDS[backend](text), asked=text)
 
 
 def terms(found: Capability) -> dict[str, str] | None:

@@ -100,7 +100,7 @@ def _ledger(orch: Any = None) -> PermissionLedger | None:
 
 
 def _no(found: Capability, reason: str) -> Answer:
-    return Answer(False, reason, BLOCKED[reason].format(voice=found.voice or "This voice", why=found.why))
+    return Answer(False, reason, BLOCKED[reason].format(voice=found.asked or "This voice", why=found.why))
 
 
 def check(found: Capability) -> Answer:
@@ -118,13 +118,22 @@ def check(found: Capability) -> Answer:
     try:
         terms = voice_capability.terms(found)
         if terms is None:
-            return Answer(False, "unusable", f"{found.voice} is not used: its file or its approval cannot be read.")
+            return Answer(False, "unusable", f"{found.asked} is not used: its file or its approval cannot be read.")
         key = terms_key(terms)
         allowed = any(grant.key == key for grant in ledger.persona_voices())
     except Exception:
         logger.warning("voice: the consent records could not be read; the voice is not used", exc_info=True)
         return _no(found, "ledger")
     return Answer(True) if allowed else _no(found, "not_recorded")
+
+
+def configured() -> tuple[str, Capability, Answer]:
+    """The voice in Settings, what it is, and whether it may be spoken now. Blocking."""
+    from agents.core.settings_db import get_value
+
+    voice = str(get_value("voice", "tts_voice", "en-GB-RyanNeural") or "")
+    found = voice_capability.classify(voice)
+    return voice, found, check(found)
 
 
 # ── asking for one, and showing them ─────────────────────────────────────────────────
@@ -230,5 +239,5 @@ def state(orch: Any, also: str = "") -> dict[str, Any]:
     return {"switch": switch_on(), "setting": ".".join(SWITCH), "voices": voices, "history": history}
 
 
-__all__ = ["Answer", "BLOCKED", "ConsentRefused", "REFUSALS", "SWITCH", "check", "prepare", "request", "state",
+__all__ = ["Answer", "BLOCKED", "ConsentRefused", "REFUSALS", "SWITCH", "check", "configured", "prepare", "request", "state",
            "switch_on", "title", "waiting"]

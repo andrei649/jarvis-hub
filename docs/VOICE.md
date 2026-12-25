@@ -194,7 +194,9 @@ in the Decision Inbox; the voice is spoken after you approve it. **revoke** ends
 keeps every consent with who gave and ended it and when.
 
 A consent is for one voice as it is now: the digest of the XTTS recording, the Piper model, Kokoro's voices file or
-the approved program is part of it, so a changed file asks again. Of a hosted voice only its id is known. A published
+the approved program and every file its command line names is part of it, so a changed file asks again. What a program
+finds by itself, or in a folder it is given, is not seen: name the recording or the model file in the command, and no file
+that changes with every run. Of a hosted voice only its id is known. A published
 name is taken at its word: a model you put in the folder under the name of a published one counts as that one.
 
 **After an update** a cloned voice, a Piper model of your own and an approved TTS command are not spoken until you do

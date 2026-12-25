@@ -468,12 +468,9 @@ def _local_providers_state(has_whisper: bool = False) -> dict:
 def _configured_voice() -> dict:
     """What ``voice.tts_voice`` is and whether it may be spoken now (H525). This read is open: it names
     no file, program or reference."""
-    from agents.core.settings_db import get_value
-    from agents.core.voice import voice_capability, voice_consent
+    from agents.core.voice import voice_consent
 
-    voice = str(get_value("voice", "tts_voice", "en-GB-RyanNeural") or "")
-    found = voice_capability.classify(voice)
-    answer = voice_consent.check(found)
+    voice, found, answer = voice_consent.configured()
     return {"voice": voice, "capability": found.capability, "allowed": answer.allowed, "reason": answer.reason or None,
             "message": answer.message}
 

@@ -384,6 +384,7 @@ class TTSEngine:
                     res = await named.synthesize(spoken, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang,
                                                  still_allowed=lambda: self._may_speak(found.voice))
                 except local_providers.SpeechApprovalChanged:
+                    await self._checked(v, lang)        # when it was the consent that ended, say so
                     return None
             elif backend == "kokoro":
                 tried_kokoro = True

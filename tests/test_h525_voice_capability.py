@@ -98,12 +98,12 @@ class World:
             self.client.portal.call(tick)
         return self.queue.get(task_id)
 
-    def command(self, name, clip=MINE, *, file="say.py", **said):
-        """An approved command provider called *name*."""
+    def command(self, name, clip=MINE, *, file="say.py", more=(), **said):
+        """An approved command provider called *name*; *more* is what else its argv says."""
         script = self.root / "opt" / file
         program(script, "--out", clip, self.ran_file)
         asked = self.client.post(COMMANDS, json={"side": "tts", "provider_id": name, **said,
-                                                 "argv": [os.path.realpath(sys.executable), str(script), "--out", "{output}"]})
+                                                 "argv": [os.path.realpath(sys.executable), str(script), "--out", "{output}", *more]})
         assert asked.status_code == 202, asked.text
         done = self.decide(asked.json()["pending"])
         assert done.status == "done", done.result
@@ -221,6 +221,52 @@ def test_a_consent_does_not_cover_what_the_command_becomes(hub):
     assert hub.tts("provider:mine") == STOCK and hub.last()["reason"] == "not_recorded"
     hub.consent("provider:mine")
     assert hub.tts("provider:mine") == OTHER
+
+
+@helper_program_posix
+def test_a_consent_does_not_cover_another_recording_given_to_the_same_command(hub):
+    recording = hub.root / "opt" / "me.wav"
+    recording.write_bytes(b"my voice")
+    hub.command("mine", more=["--speaker", str(recording)], voice_capability="cloning")
+    assert hub.row("provider:mine")["source"].endswith("say.py with the file me.wav"), "the card says which"
+    hub.consent("provider:mine")
+    assert hub.tts("provider:mine") == MINE
+    before = hub.ran("say.py")
+    recording.write_bytes(b"somebody else")
+    assert hub.tts("provider:mine") == STOCK and hub.last()["reason"] == "not_recorded"
+    assert hub.ran("say.py") == before
+
+
+@helper_program_posix
+def test_the_voice_command_speaks_of_the_voice_in_settings_as_it_stands_now(hub):
+    def said():
+        """The whole answer: a long one grows in place, with a cursor at its end until it is complete."""
+        def whole(calls):
+            texts = [str(fields.get("text", "")) for _method, fields, _files in calls]
+            return any("Voice mode here" in text and "\u258d" not in text for text in texts)
+        return words(hub.api.send({"text": "/voice"}, whole))
+
+    hub.command("mine")
+    hub.tts("provider:mine")                                    # asked for by name; Settings holds a stock voice
+    assert "A stock voice speaks for now" not in said()
+    settings_db.put_category("voice", {"tts_voice": "provider:mine"})
+    assert "A stock voice speaks for now: provider:mine needs recorded owner consent" in said()     # nothing spoken yet
+    hub.consent("provider:mine")
+    assert "A stock voice speaks for now" not in said()         # nor since the consent
+    settings_db.put_category("voice", {"tts_voice": "provider:gone"})
+    assert "Nothing is spoken for now: provider:gone is not used" in said()
+    assert hub.client.post("/tts", json={"text": "Bună ziua.", "lang": "ro"}).status_code == 503
+    settings_db.put_category("voice", {"tts_voice": "somebody"})
+    assert "A stock voice speaks for now: somebody is not used" in said() and hub.tts() == STOCK
+
+
+def test_the_open_read_names_no_reference_the_voice_does_not_name(hub, monkeypatch):
+    monkeypatch.setenv("FISH_AUDIO_VOICE_ID", "reference-of-somebody")
+    settings_db.put_category("voice", {"tts_voice": "fish"})
+    hub.tts("fish")
+    told = hub.client.get("/api/voice/capabilities").text
+    assert "fish needs recorded owner consent" in told and "reference-of-somebody" not in told
+    assert "reference-of-somebody" in hub.row("fish")["source"]             # the owner's page does
 
 
 @helper_program_posix
@@ -371,6 +417,7 @@ def test_a_consent_that_ends_while_the_reply_waits_its_turn_stops_it(hub, monkey
         return await speaking
 
     assert hub.client.portal.call(wait_and_revoke) is None and hub.ran("say.py") == before
+    assert tts.last_persona_consent_status()["reason"] == "not_recorded", "and the reason is written down"
 
 
 # ── fail closed ──────────────────────────────────────────────────────────────
@@ -447,6 +494,25 @@ def test_a_voice_is_what_its_engine_can_do_not_what_it_is_called(monkeypatch, vo
     monkeypatch.setattr(lp, "stored_command", lambda side, *, provider_id=None: {})
     found = voice_capability.classify(voice)
     assert (found.backend, found.capability) == (backend, capability)
+
+
+@pytest.mark.parametrize("shape", [["--speaker", "{}"], ["--speaker={}"], ["{}"]])
+def test_every_file_a_command_line_names_is_part_of_the_consent(monkeypatch, tmp_path, shape):
+    script, model = tmp_path / "say.py", tmp_path / "me.onnx"
+    model.write_bytes(b"one")
+    argv = [sys.executable, str(script), *(item.format(model) for item in shape), "--log", str(tmp_path), "{output}"]
+    monkeypatch.setattr(lp, "stored_command", lambda side, *, provider_id=None: {
+        "argv": argv, "bound": [{"path": sys.executable, "sha256": "a"}, {"path": str(script), "sha256": "b"}]})
+
+    def mark():
+        return voice_capability.terms(voice_capability.classify("command"))["mark"]
+
+    first = mark()
+    assert mark() == first
+    model.write_bytes(b"another")
+    second = mark()
+    model.unlink()
+    assert len({first, second, mark()}) == 3
 
 
 def test_kokoro_never_falls_back_to_a_voice_nobody_published():
