@@ -2937,9 +2937,11 @@ class Orchestrator:
                 outcome = await self._dispatch_command(text)
                 response = outcome.reply if outcome is not None else "Restart command unavailable; nothing queued."
                 decision = self._delivery_router.resolve(source, text=response)
+                if outcome is not None:
+                    turn_sign.command_ended(outcome.status)
                 if decision.send and decision.target:
-                    await self.channel_manager.send(
-                        decision.target.channel, response, **{**kwargs, "voice": False, "plain": True})
+                    turn_sign.delivered(await self.channel_manager.send(
+                        decision.target.channel, response, **{**kwargs, "voice": False, "plain": True}))
                 return response
             if not observe_only:
                 pending_scope.enter_context(turn_runtime.speaking(self, text))
@@ -2950,7 +2952,7 @@ class Orchestrator:
                                if kwargs.get("pending_input_eligible", True) is True else None)
                 if intercepted is not None:
                     if intercepted:
-                        await self.channel_manager.send(channel, intercepted, **kwargs)
+                        turn_sign.delivered(await self.channel_manager.send(channel, intercepted, **kwargs))
                     return intercepted
             # H058, the busy path: while a turn holds this route's session, a command this
             # sender may not run here is answered at once — before the conversation-change
@@ -2964,8 +2966,8 @@ class Orchestrator:
                 if command_reply is not None:
                     delivery = {key: kwargs[key] for key in ("chat_id", "message_thread_id")
                                 if key in kwargs}
-                    await self.channel_manager.send(channel, command_reply, **delivery,
-                                                    voice=False, plain=True)
+                    turn_sign.delivered(await self.channel_manager.send(channel, command_reply, **delivery,
+                                                                        voice=False, plain=True))
                     return command_reply
             # H3.3: cross-channel context is opt-in. When enabled, every channel
             # shares self.session_id (web<->telegram continuity). When off (default),

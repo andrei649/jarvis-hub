@@ -80,6 +80,14 @@ class ListeningState:
                     logger.debug("listening subscriber failed", exc_info=True)
         return True
 
+    def refresh(self, source: str, state: str) -> bool:
+        """*source* is still in *state*. False, and nothing changes, when it has said something else since."""
+        with self._lock:
+            if self._sources.get(source, ("off", 0.0))[0] != state:
+                return False
+            self._sources[source] = (state, self._clock())
+            return True
+
     def _expire_locked(self) -> None:
         now = self._clock()
         stale = [s for s, (state, at) in self._sources.items()
@@ -127,11 +135,12 @@ def set_state(source: str, state: str) -> bool:
 @contextlib.asynccontextmanager
 async def holding(source: str, state: str) -> AsyncIterator[None]:
     """*source* is in *state* for as long as the block runs, also past :data:`STALE_SECONDS` (H105:
-    a long answer is still being thought about). The caller sets what comes after it."""
+    a long answer is still being thought about), or until the source says something else: a microphone
+    let go, armed again or hearing the next words is not talked over. The caller sets what comes after it."""
     async def again() -> None:
-        while True:
+        await asyncio.sleep(REFRESH_SECONDS)
+        while STATE.refresh(source, state):
             await asyncio.sleep(REFRESH_SECONDS)
-            set_state(source, state)
 
     set_state(source, state)
     refresh = asyncio.create_task(again(), name="listening-state")

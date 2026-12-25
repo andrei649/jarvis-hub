@@ -8,9 +8,11 @@ are the hub's; Telegram's side of the wire keeps every request in order.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -194,6 +196,20 @@ async def test_an_answer_that_did_not_get_through_is_not_called_done(chat, monke
         return "It is Tuesday."
 
     assert chat.signs(await chat.arrives(answer)) == [SEEN, last]
+
+
+@pytest.mark.parametrize("text", ["/restart", "the asked answer", "/a command of a question"])
+async def test_a_reply_sent_beside_the_model_that_does_not_arrive_is_not_called_done(chat, monkeypatch, text):
+    """/restart, an answer to a waiting question and that question's own commands reply by themselves."""
+    async def command(_source, said, _options):
+        return "Skipped." if said.startswith("/a ") else None
+
+    waiting = SimpleNamespace(bind=lambda *_: contextlib.nullcontext(), command=command,
+                              intercept=lambda _source, said: "Noted." if said == "the asked answer" else None)
+    monkeypatch.setattr(chat.orch, "_pending_input_service", lambda: waiting)
+    chat.wire.answers["sendMessage"] = [403] * 3
+    assert chat.signs(await chat.arrives(text=text)) == [NOT_DONE]
+    assert chat.order().count("sendMessage") == 1
 
 
 async def test_a_turn_that_is_cut_off_takes_its_sign_back(chat):
@@ -381,3 +397,14 @@ async def test_the_microphone_channel_shows_thinking_for_the_whole_of_a_long_tur
     assert shown == ["listening", "thinking", "speaking", "armed"]
     await asyncio.sleep(0.03)
     assert state.snapshot()["state"] == "armed"
+
+
+@pytest.mark.parametrize("said, mic_open", [("off", False), ("armed", True), ("listening", True)])
+async def test_a_long_turn_does_not_talk_over_what_the_microphone_says_meanwhile(monkeypatch, said, mic_open):
+    """It was let go, armed again or hears the next words while the answer is still thought about."""
+    monkeypatch.setattr(listening, "STATE", state := listening.ListeningState())
+    monkeypatch.setattr(listening, "REFRESH_SECONDS", 0.005)
+    async with listening.holding(listening.HUB, "thinking"):
+        listening.set_state(listening.HUB, said)
+        await asyncio.sleep(0.04)
+        assert (state.snapshot()["state"], state.snapshot()["mic_open"]) == (said, mic_open)

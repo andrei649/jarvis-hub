@@ -571,12 +571,14 @@ Your own message is marked too, with a reaction that Nerva sets on it:
 | 👎 | it was refused, failed, was stopped, was answered only in part, or the answer was not accepted |
 
 A message answered at once is not marked; its answer stands below it. Any other end is marked
-always. When Nerva cannot say how it ended (the hub closed, Telegram did not confirm the answer, or
-the answer will be sent again) it takes 👀 back. A reaction says how the turn ended and does not
-change afterwards: 🙏 stays when you have approved. It approves nothing itself, and putting one on
-a message of Nerva does nothing. `channels.turn_reactions` in Settings has `private` (as shipped:
-only in private chats), `everywhere` (also the group messages Nerva answers) and `off`. Telegram
-gives a bot no way to mark a message as read.
+always. A command built into Nerva, such as `/restart` or `/goal`, counts as answered once it
+replied: its words say whether it was refused by a rule of its own or waits for your approval. When
+Nerva cannot say how it ended (the hub closed, Telegram did not confirm the answer, or the answer
+will be sent again) it takes 👀 back. A reaction says how the turn ended and does not change
+afterwards: 🙏 stays when you have approved. It approves nothing itself, and putting one on a message
+of Nerva does nothing. `channels.turn_reactions` in Settings has `private` (as shipped: only in
+private chats), `everywhere` (also the group messages Nerva answers) and `off`. Telegram gives a bot
+no way to mark a message as read.
 
 With `tools` the line comes at the first tool and lists the last six. Only names and "running",
 "done" or "failed" are shown, never what a tool was given or found. They are shown while the
