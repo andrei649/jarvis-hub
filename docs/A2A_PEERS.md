@@ -13,8 +13,9 @@ Telegram. **Console → A2A approval inbox** shows the same tasks, with the whol
   memory, and has only the tools you name in `llm.guest_tools`. Its answer goes to the peer. You can
   stop it while it writes. Several tasks of one conversation go on in one conversation here.
 - **Answer it myself** puts the task into a new chat of yours, where you work on it with your own
-  tools and approvals. It stands there as text from outside. The peer gets nothing until you press
-  **send this answer**; what your agent wrote last is filled in, and you can change it.
+  tools and approvals, except for shell commands (see below). It stands there as text from outside.
+  The peer gets nothing until you press **send this answer**; what your agent wrote last is filled in,
+  and you can change it.
 - **✕ refuses.** A card that runs out of time is refused too.
 
 If the hub stops while an agent answers, the task has failed. It is not answered by itself later:
@@ -55,8 +56,12 @@ request: leave out the id of your hub there.
 An agent that answers a peer is a guest: it has no browser of yours, no files and no memory. Take such a
 task into a chat of your own (**answer it myself**, or `nerva peers take <task>`) and let your agent there propose
 a plan for a browser you attached (`nerva browser attach`, [Playwright operator](PLAYWRIGHT_OPERATOR.md)).
-You approve the plan, take the browser over for a sign-in or a question it cannot answer, and hand it
-back. What the page said stays with you; the peer gets the answer you send, and nothing else.
+The card says that this chat has read text from outside, because it holds the peer's words: read the steps, since those
+words may have shaped them. You approve the plan, take the browser over for a sign-in or a question it cannot answer,
+and hand it back. The peer gets the answer you send, and nothing else: not the plan, and not what the page said.
+
+A shell command (`terminal_run`) that an agent proposes in such a chat does not run, also when you approve it: the result
+says `kernel_queued`. Ask for it in a chat that holds nothing from outside.
 
 ## In the terminal
 

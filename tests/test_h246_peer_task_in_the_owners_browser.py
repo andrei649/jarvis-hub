@@ -1,8 +1,9 @@
 """H246 — a task of another hub is completed with a step in the owner's own browser, which changes hands on the way.
 
-Both halves on one hub: the A2A routes, the inbox and the signed questions of ``test_h246_peer_tasks.py``, and the plan,
-queue, worker, kernel and broker of ``test_h246_attached_browser.py``. The browser is a stand-in, and where Playwright and
-Chrome are installed also the real program with a real Chromium.
+One hub, all the way: the signed task over the A2A routes, the chat the owner takes it into, a turn of that chat over
+``/chat`` in which the model calls ``browser_run``, the card, the queue, worker, kernel and broker, and the answer to the
+peer. The model's words are scripted. The browser is a stand-in, and where Playwright and Chrome are installed also the
+real program with a real Chromium (``.github/workflows/h246-chromium-native.yml``).
 """
 from __future__ import annotations
 
@@ -15,17 +16,19 @@ import pytest
 import agents.core.routers.a2a as a2a_router
 import agents.web as web
 from agents.core import http_client as hc
-from agents.core import idempotency
+from agents.core import idempotency, settings_db
 from agents.core.a2a import A2ARegistry, signed_headers
 from agents.core.a2a_outbound import A2AOutbound
 from agents.core.a2a_tasks import KIND, A2ATasks
+from agents.core.browser_kernel import OUTSIDE_NOTE
 from agents.core.checkpoint import CheckpointManager
 from agents.core.http_client import PluginHTTPClient
+from agents.core.llm.tool_protocol import ToolCall, ToolTurn
 from agents.core.memory import conversation, persistence
-from agents.core.memory.manager import MemoryManager
 from agents.core.resilience import CircuitBreaker
 from agents.core.routers import _deps
 from agents.core.security.secret_broker import SecretBroker
+from tests.golden_harness import make_golden_orchestrator
 from tests.support.attached_browser import (
     ACCOUNT,
     BROKER,
@@ -66,17 +69,33 @@ async def hub(tmp_path, monkeypatch, site):
     monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
     monkeypatch.setattr(conversation, "MEMORY_DIR", tmp_path)
     monkeypatch.setattr(idempotency, "_store", idempotency.IdempotencyStore(tmp_path / "idem.db"))
+    for name, value in {"DB_PATH": tmp_path / "settings.db", "_initialized": False, "_wal_set": False}.items():
+        monkeypatch.setattr(settings_db, name, value)
+    orch, model = await make_golden_orchestrator(monkeypatch, tmp_path)
+    orch.checkpoints.close()                    # its default path was bound at import
+    orch.checkpoints = CheckpointManager(str(tmp_path / "cp.db"))
+    orch.checkpoints.initialize()
+    orch.memory.set_checkpoint_manager(orch.checkpoints)
+    settings_db.put_category("llm", {"tool_loop_enabled": True})
+    orch.load_runtime_settings()
     hc.set_egress_kernel_hook(None)
-    async with browser_hub(tmp_path, monkeypatch, site.origin) as made:
-        orch, registry = made.orch, A2ARegistry(path=str(tmp_path / "a2a.json"))
-        orch.checkpoints, orch.memory, orch.audit = CheckpointManager(str(tmp_path / "cp.db")), MemoryManager(), None
-        orch.checkpoints.initialize()
-        orch.memory.set_checkpoint_manager(orch.checkpoints)
-        orch.agents = {"jarvis": object()}
+    async with browser_hub(tmp_path, monkeypatch, site.origin, orch=orch) as made:
+        registry = A2ARegistry(path=str(tmp_path / "a2a.json"))
         orch.a2a_tasks = A2ATasks(lambda: orch, lambda: registry, enqueue=orch.autonomy.govern_enqueue)
         made.worker.executor.__self__.register(KIND, orch.a2a_tasks.execute)
         monkeypatch.setattr(a2a_router, "_a2a_registry", registry)
-        made.registry = registry
+
+        async def say(session_id: str, message: str, step: str | dict) -> dict:
+            """The owner writes in a chat, and the model answers with these words or this call of the browser tool."""
+            async def turn(**request):
+                made.read = str(request["messages"])
+                return (ToolTurn(content=step, finish_reason="stop") if isinstance(step, str) else ToolTurn(
+                    finish_reason="tool_calls", tool_calls=(ToolCall(id="call", name="browser_run", arguments=step),)))
+
+            model.supports_tools, model.generate_tool_turn = True, turn
+            return await made.owner("POST", "/chat", {"message": message, "session_id": session_id})
+
+        made.registry, made.say, made.read = registry, say, ""
         yield made
         orch.checkpoints.close()
 
@@ -136,21 +155,30 @@ async def test_a_peers_task_is_completed_in_the_browser_the_owner_took_over_and_
     said = await laptop.out.run("a2a_call", {"agent": "home", "message": "What is on your account?"})
     assert said["ok"], said
     (task,) = (await hub.owner("GET", "/api/a2a/inbox"))["inbox"]
-    taken = await hub.owner("POST", f"/api/a2a/inbox/{task['id']}/take")         # the owner takes it into a chat of their own
-    assert taken["session_id"] and await laptop.hears() == ("working", "")
+    chat = (await hub.owner("POST", f"/api/a2a/inbox/{task['id']}/take"))["session_id"]    # into a chat of their own
+    assert await laptop.hears() == ("working", "")
 
-    # The agent of that chat proposes a plan; nothing reaches the browser before the owner has approved it.
+    # The agent of that chat proposes a plan. It has read the peer's words, and the card says so; nothing reaches the
+    # browser before the owner has approved it.
     plan = [{"action": "navigate", "url": site.origin + "/account"}, {"action": "wait", "selector": "#balance", "timeout_ms": 15000},
-            {"action": "extract", "selector": "#balance"}]
-    asked = await hub.ask(plan, browser="work")
-    assert asked["reason"] == "approval_required" and not any("/account" in line for line in site.seen), asked
-    running = await hub.accept(asked["task_id"])
+            {"action": "extract", "selector": "#balance"}, {"action": "click", "selector": "#count"}]
+    said = await hub.say(chat, "Look it up for them", {"steps": plan, "browser": "work"})
+    assert "What is on your account?" in hub.read and said["session_id"] == chat
+    (card,) = said["pending_approvals"]
+    asked = hub.queue.get(card)
+    assert asked.origin == "recall:untrusted" and asked.payload["args"]["steps"] == plan
+    assert asked.payload["privacy_note"].startswith(OUTSIDE_NOTE)
+    assert not any("/account" in line for line in site.seen)
+    running = await hub.accept(card)
 
     # It stands before a sign-in. The owner takes the browser over, signs in, and hands it back.
-    await browser.signed_out()
+    signed_out = asyncio.create_task(browser.signed_out())
+    await asyncio.wait({signed_out, running}, return_when=asyncio.FIRST_COMPLETED)
+    assert not running.done(), running.result()
+    await signed_out
     await hub.owner("POST", f"{browser.path}/takeover", {"ttl_s": 60})
     row = (await hub.browsers())[0]
-    assert row["plan"]["state"] == "waiting_for_owner" and row["plan"]["task_id"] == asked["task_id"]
+    assert row["plan"]["state"] == "waiting_for_owner" and row["plan"]["task_id"] == card
     await browser.signs_in()
     await asyncio.sleep(0.3)
     assert not running.done() and await laptop.hears() == ("working", "")        # the peer hears nothing of it
@@ -160,8 +188,10 @@ async def test_a_peers_task_is_completed_in_the_browser_the_owner_took_over_and_
     assert result["handback_notes"] == ["I signed in"]
 
     # What the page says is the owner's. The peer gets the answer the owner sends, and only that.
+    await hub.say(chat, "What do we tell them?", "A little over a thousand.")
     assert await laptop.hears() == ("working", "")
-    await hub.owner("POST", f"/api/a2a/inbox/{task['id']}/answer", {"text": "A little over a thousand."})
+    (task,) = (await hub.owner("GET", "/api/a2a/inbox"))["inbox"]
+    await hub.owner("POST", f"/api/a2a/inbox/{task['id']}/answer", {"text": task["draft"]})
     assert await laptop.hears() == ("done", "A little over a thousand.")
     assert ACCOUNT not in str(laptop.out.sent.rows())
 

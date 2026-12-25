@@ -258,6 +258,8 @@ def authorize(action: Action,
     label_door, turn_door = unattended_door(action.origin), bound_door()
     refused = next((found for found in (label_door, turn_door)
                     if found is not None and found.disposition != _UNATTENDED_QUEUE), None)
+    # Whether a person approved this exact action knowing that its turn had read text from outside (3b).
+    outside_approved = False
     if refused is not None:
         decision = Decision(Verdict.DENY, reason=refused.reason, tier=tier)
     elif pdec.outcome in (ACT, NOTIFY) and label_door is not None:
@@ -371,6 +373,10 @@ def authorize(action: Action,
                            "sealed_hermes_approval")
             decision = Decision(Verdict.GRANT, reason=f"{seal_reason}; {pdec.reason}", tier=tier,
                                 task_id=approved_task_id if task_receipt else None)
+            if sealed_browser_step:
+                from ..browser_kernel import browser_receipt_covers_outside_text
+                with contextlib.suppress(Exception):
+                    outside_approved = browser_receipt_covers_outside_text(action) is True
         else:
             card = preview_task({"kind": action.kind, "title": action.title,
                                  "payload": action.payload, "risk_tier": tier})
@@ -384,7 +390,9 @@ def authorize(action: Action,
     #     (an in-house action) is trusted, so normal actions are unaffected. Origin is the
     #     honest provenance signal: taint can't be propagated *through* an LLM (it launders
     #     content), so the kernel trusts the caller's declared origin rather than guessing.
-    if decision.verdict is Verdict.GRANT and (
+    #     One receipt already is that approval: a browser step of a card which said that its turn
+    #     had read outside text, and which a person accepted (``browser_receipt_covers_outside_text``).
+    if decision.verdict is Verdict.GRANT and not outside_approved and (
             is_tainted(action.payload) or is_untrusted_source(action.origin)):
         why = "tainted payload" if is_tainted(action.payload) else f"untrusted origin '{action.origin}'"
         card = preview_task({"kind": action.kind, "title": action.title,

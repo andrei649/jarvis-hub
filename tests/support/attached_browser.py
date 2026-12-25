@@ -149,8 +149,9 @@ class BrowserHub:
 
 
 @contextlib.asynccontextmanager
-async def browser_hub(tmp_path: Path, monkeypatch, origin: str, *, serve: bool = True):
-    """The product's browser tool, queue, worker, kernel and routes; with *serve* on a real port."""
+async def browser_hub(tmp_path: Path, monkeypatch, origin: str, *, serve: bool = True, orch=None):
+    """The product's browser tool, queue, worker, kernel and routes; with *serve* on a real port. *orch* is a real
+    ``Orchestrator`` whose chats get that tool; without one there is no chat."""
     from agents import web
     from agents.core import browser_runtime, estop
     from agents.core.autonomy.executor import TaskExecutor
@@ -174,10 +175,12 @@ async def browser_hub(tmp_path: Path, monkeypatch, origin: str, *, serve: bool =
     queue = TaskQueue(str(path), mediation_mode="enforce", mediation_signer=_signer(),
                       mediation_head_anchor=_head_anchor(path), mediation_scope="global").initialize()
     worker = AutonomyWorker(queue, policy=AutonomyPolicy())
-    orch = SimpleNamespace(agents={}, autonomy=worker, autonomy_queue=queue, intent_log=None,
-                           kill_switch=KillSwitch(tmp_path / "kill.json"), capabilities=None,
-                           budget_ledger=None, loop_detector=None, permission_gate=None,
-                           browser_broker=BrowserControlBroker())
+    orch = orch or SimpleNamespace(agents={})
+    for part, value in {"autonomy": worker, "autonomy_queue": queue, "intent_log": None,
+                        "kill_switch": KillSwitch(tmp_path / "kill.json"), "capabilities": None,
+                        "budget_ledger": None, "loop_detector": None, "permission_gate": None,
+                        "browser_broker": BrowserControlBroker()}.items():
+        setattr(orch, part, value)
     worker.bind_mediation(make_action_kernel(orch), _signer())
     coordinator = AutonomyCoordinator(orch)
     coordinator._wire_agent_tool_runtime(action_kernel=worker.kernel_gate, _browser_fixture_origin=origin)

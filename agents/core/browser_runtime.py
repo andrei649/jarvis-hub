@@ -586,13 +586,29 @@ class BrowserRuntime:
         if reason:
             raise BrowserPlanRefused(reason)
 
+    @staticmethod
+    def _plan_note(args) -> str:
+        """What the card of this plan says about people, '' for a plan that keeps and shows nothing of theirs."""
+        if args.get('record') is True:
+            return browser_recording.PRIVACY_NOTE
+        return browser_attached.card_note(args['browser']) if args.get('browser') else ''
+
+    def _card_said(self, task, args) -> bool:
+        """The card the owner accepted had that note, alone or after the words about outside text."""
+        from .browser_kernel import OUTSIDE_NOTE
+
+        note = self._plan_note(args)
+        return not note or task.payload.get('privacy_note') in (note, f'{OUTSIDE_NOTE} {note}')
+
     def intake(self, agent, args):
         from .action_origin import current_action_origin
         from .approval_outcomes import tool_approval_scope
         from .autonomy.approval_grouping import model_request_scope
         from .autonomy.consent_registration import trusted_registration_key
+        from .browser_kernel import OUTSIDE_NOTE
         from .kernel import Action, Decision, Verdict
-        from .security.taint import mark_if_untrusted
+        from .kernel.unattended import bound_door
+        from .security.taint import TAINTED_RECALL_ORIGIN, mark_if_untrusted
         from .subagents import delegated_title
         from .tool_rpc import ToolRPCValidationError
 
@@ -607,11 +623,14 @@ class BrowserRuntime:
         origin = current_action_origin()
         request, title = {'tool': TOOL, 'args': args, 'target': TOOL}, TITLE
         if args.get('record') is True:
-            request['privacy_note'] = browser_recording.PRIVACY_NOTE
             title = browser_recording.TITLE
         elif args.get('browser'):
-            request['privacy_note'] = browser_attached.card_note(args['browser'])
             title = browser_attached.TITLE.format(name=args['browser'])
+        # An outside caller's plan gets no such words, and so no step of it: it waits, as before.
+        door = bound_door()
+        notes = [OUTSIDE_NOTE] if origin == TAINTED_RECALL_ORIGIN and (door is None or door.own_work) else []
+        if notes := [*notes, *filter(None, [self._plan_note(args)])]:
+            request['privacy_note'] = ' '.join(notes)
         payload = mark_if_untrusted(request, origin)
         title = delegated_title(title)
         action = Action(kind=KIND, agent=agent, title=title, payload=payload, origin=origin)
@@ -634,6 +653,8 @@ class BrowserRuntime:
         return task_id
 
     def _current(self, task, args):
+        from .browser_kernel import accepted_by_a_person
+
         try:
             if task is None or self.queue is None or getattr(self.queue, 'mediation_mode', None) != 'enforce':
                 return False
@@ -641,8 +662,7 @@ class BrowserRuntime:
             fingerprint = self.queue.execution_fingerprint(task)
             return bool(
                 live is not None and live.status == 'running' and live.kind == KIND
-                and live.autonomy_level == 'ask' and live.decision == 'accept'
-                and live.decided_by and str(live.decided_by).lower() not in {'policy', 'smart_approval'}
+                and live.autonomy_level == 'ask' and accepted_by_a_person(live)
                 and live.payload == task.payload and live.payload.get('args') == args
                 and fingerprint and self.queue.execution_fingerprint(live) == fingerprint
                 and self.queue.validate_mediated_execution(task, fingerprint)
@@ -683,8 +703,8 @@ class BrowserRuntime:
             if not self._current(task, args):
                 raise BrowserPlanRefused('browser_approval_invalid')
             plan = self._approved_plan(args)
-            if plan.video and task.payload.get('privacy_note') != browser_recording.PRIVACY_NOTE:
-                raise BrowserPlanRefused('browser_approval_invalid')    # its card did not show it
+            if not self._card_said(task, args):      # a video, or whose browser this is
+                raise BrowserPlanRefused('browser_approval_invalid')
             if plan.browser:
                 return await self._execute_attached(task, args, plan)
             if self.fixture_origin:
@@ -790,8 +810,6 @@ class BrowserRuntime:
         from .browser_agent import BrowserPolicy, FixtureBrowserPolicy
         from .browser_kernel import BrowserActionExecutor
 
-        if task.payload.get('privacy_note') != browser_attached.card_note(plan.browser):
-            raise BrowserPlanRefused('browser_approval_invalid')        # its card did not name the browser
         policy = (FixtureBrowserPolicy(self.fixture_origin) if self.fixture_origin
                   else BrowserPolicy(list(_server_domains())))
 

@@ -166,6 +166,10 @@ hub's: then `NERVA_HUB_URL` must be an https address.
 **What a plan does.** While a browser is attached, the agent may name it (`"browser": "work"`). The card says
 which browser it is and that it is signed in to your accounts. The approval is for these steps in this browser
 as it is attached now: when it is gone, or was attached anew since, the plan is refused and needs a new card.
+When the chat that asks has read text from outside, such as a web page or a task of another hub, the card says that
+too, for a plan in a fresh browser as well. Read every step then. It runs only when a person accepted that card; a plan
+that an outside caller asked for itself, such as a message in a channel, does not run and ends with
+`browser_kernel_refused`.
 The page stays between plans, so a plan need not begin with `navigate`. There is no session (`mode`) and no
 video in an attached browser, and one plan at a time.
 
@@ -199,6 +203,7 @@ nerva browser detach work
 | Reason | What happened |
 |---|---|
 | `browser_plan_stopped`, `browser_emergency_stop` | You stopped it, or the emergency stop did. |
+| `browser_kernel_refused` | The Action Kernel refused a step, for example because the plan came from an outside caller. |
 | `browser_approval_invalid` | The approval no longer holds, for example because Approval mode is off. |
 | `attached_browser_detached`, `attached_browser_lease_expired` | The browser was detached, or its program gave no sign for 30 seconds. |
 | `attached_browser_unavailable`, `attached_browser_changed`, `attached_browser_busy` | No such browser, attached anew since the card, or another plan has it. |
