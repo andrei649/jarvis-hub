@@ -302,31 +302,55 @@ class A2ATasks:
         return self._row(ident)
 
     async def take(self, ident: str) -> dict:
-        """Put the task into a chat of the owner's, to work on it there."""
+        """Put the task into a chat of the owner's, to work on it there. The chat is stored before anything else
+        changes: a task whose chat cannot be stored still waits."""
         from .foreign_history import ForeignHistoryRefused
-        from .room_peers import withdraw_queued_task
         from .session_import import restore_transcript
 
         row = self._row(ident)
-        if row.get("taken") or self.outcome(row)["state"] not in ("waiting", "failed"):
+        if not self._free(row):
             raise A2ATaskError("already_decided")
-        orch = self._orch()
-        if self._card(row) is not None and row["status"] == INBOUND_PENDING and not withdraw_queued_task(
-                orch.autonomy_queue, row["card"], "the owner answers it"):
-            raise A2ATaskError("already_decided")
-        now = datetime.now(UTC).isoformat()
+        store = self._orch().checkpoints
+        # The time it came, not the time it is taken: the same task twice is then the same chat.
+        came = datetime.fromtimestamp(row["received_at"], UTC).isoformat()
         raw = json.dumps({"schema_version": 2, "session_id": f"a2a-{ident}", "scope": "retained_current_history",
                           "redacted": True, "turn_count": 1,
-                          "turns": [{"role": "user", "content": row["view"], "agent_id": None, "timestamp": now}],
+                          "turns": [{"role": "user", "content": row["view"], "agent_id": None, "timestamp": came}],
                           "placement": {"title": f"Task from {self._registry().peer_name(row['peer_id'])}"[:100],
                                         "pinned": False, "archived": False}}, ensure_ascii=False)
         try:
-            stored = await asyncio.to_thread(restore_transcript, orch.checkpoints, raw,
-                                             hashlib.sha256(raw.encode()).hexdigest())
+            chat = await asyncio.to_thread(restore_transcript, store, raw, hashlib.sha256(raw.encode()).hexdigest())
         except ForeignHistoryRefused as exc:
             raise A2ATaskError(exc.reason, exc.status) from None
-        return self._registry().note(ident, status=INBOUND_APPROVED, taken=stored["session_id"], work=None,
-                                     told_at=None, decided_at=self._clock())
+        row = self._registry().row(ident)                # as it is now: somebody may have decided meanwhile
+        if row is not None and self._free(row) and (taken := self._hand_over(row, chat["session_id"])):
+            return taken
+        if not chat["existing"] and (row is None or row.get("taken") != chat["session_id"]):
+            await asyncio.to_thread(store.delete_session_rows, chat["session_id"])
+        raise A2ATaskError("already_decided")
+
+    def _free(self, row: dict) -> bool:
+        return not row.get("taken") and self.outcome(row)["state"] in ("waiting", "failed")
+
+    def _hand_over(self, row: dict, session_id: str) -> dict | None:
+        """Write that the task is in this chat and withdraw its card. None, and nothing changed, when the card was
+        decided first."""
+        from .autonomy.queue import TaskQueueError
+        from .room_peers import withdraw_queued_task
+
+        ident, registry = row["id"], self._registry()
+        waits = row["status"] == INBOUND_PENDING and self._card(row) is not None
+        taken = registry.note(ident, status=INBOUND_APPROVED, taken=session_id, work=None, told_at=None,
+                              decided_at=self._clock())
+        done = not waits
+        try:
+            done = done or withdraw_queued_task(self._orch().autonomy_queue, row["card"], "the owner answers it")
+        except TaskQueueError:
+            pass                                         # decided between the look and the withdrawal
+        finally:
+            if not done:
+                registry.note(ident, **{key: row.get(key) for key in ("status", "taken", "work", "told_at", "decided_at")})
+        return taken if done else None
 
     def answer(self, ident: str, text: str) -> dict:
         """Send the owner's own answer to a task that was taken."""

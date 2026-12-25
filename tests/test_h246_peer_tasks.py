@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -18,8 +19,8 @@ from agents.core import a2a, a2a_sent, estop, idempotency, tool_rpc
 from agents.core import http_client as hc
 from agents.core.a2a import A2ARegistry, signed_headers
 from agents.core.a2a_outbound import A2AOutbound
-from agents.core.a2a_tasks import KIND, A2ATasks
-from agents.core.autonomy.queue import TaskQueue
+from agents.core.a2a_tasks import KIND, A2ATaskError, A2ATasks
+from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.checkpoint import CheckpointManager
 from agents.core.http_client import PluginHTTPClient
@@ -303,6 +304,92 @@ async def test_the_owner_answers_in_a_chat_of_their_own(two):
     await two.home.a2a_tasks.take(ident)
     await two.home.a2a_tasks.decide(ident, False)
     assert (await look(two))["state"] == "refused"
+
+
+def chats(two) -> list[str]:
+    """The chats here that hold something from outside."""
+    return [sid for (sid,) in two.home.checkpoints._conn.execute("SELECT session_id FROM session_imports")]
+
+
+@pytest.mark.parametrize("before", ["waiting", "failed"])
+async def test_a_task_taken_twice_at_once_is_in_one_chat(two, before):
+    await ask(two)
+    ident = two.home.a2a_tasks.inbox()[0]["id"]
+    if before == "failed":
+        two.home.reply = "The agent could not answer."
+        await two.home.a2a_tasks.decide(ident, True)
+        await two.home.worked()
+        two.home.registry.note(ident, work={"state": "failed", "why": "failed", "at": 1.0})
+    assert two.home.a2a_tasks.inbox()[0]["outcome"]["state"] == before
+    both = await asyncio.gather(two.home.a2a_tasks.take(ident), two.home.a2a_tasks.take(ident), return_exceptions=True)
+    (taken,) = [one for one in both if isinstance(one, dict)]
+    (late,) = [one for one in both if not isinstance(one, dict)]
+    assert late.reason == "already_decided"
+    assert chats(two) == [taken["taken"]] == [two.home.a2a_tasks.inbox()[0]["taken"]]
+
+
+async def test_a_task_whose_chat_cannot_be_stored_still_waits(two, monkeypatch):
+    from agents.core import session_import
+    from agents.core.foreign_history import ForeignHistoryRefused
+
+    def refused(*_args, **_kwargs):
+        raise ForeignHistoryRefused()
+
+    await ask(two)
+    (row,) = two.home.a2a_tasks.inbox()
+    with monkeypatch.context() as patch:
+        patch.setattr(session_import, "restore_transcript", refused)
+        assert await owner(two, "POST", f"/api/a2a/inbox/{row['id']}/take") == (
+            503, {"error": "foreign_history_unavailable", "reason": "foreign_history_unavailable"})
+    assert two.home.autonomy_queue.get(row["card"]).status == "blocked" and (await look(two))["state"] == "waiting"
+    # It can still be taken, and still be approved.
+    assert (await owner(two, "POST", f"/api/a2a/inbox/{row['id']}/take"))[0] == 200
+    await ask(two, "And in June?")
+    await two.home.a2a_tasks.decide(two.home.a2a_tasks.inbox()[0]["id"], True)
+    await two.home.worked()
+    assert two.home.a2a_tasks.inbox()[0]["outcome"]["state"] == "done"
+
+
+@pytest.mark.parametrize("meanwhile", ["the peer takes it back", "the owner refuses it", "the worker begins it"])
+async def test_what_was_decided_while_the_chat_was_stored_stands_and_leaves_no_chat(two, monkeypatch, meanwhile):
+    from agents.core import session_import
+
+    await ask(two)
+    (row,) = two.home.a2a_tasks.inbox()
+    real, stored, go_on = session_import.restore_transcript, threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        made = real(*args, **kwargs)
+        stored.set()
+        assert go_on.wait(10)
+        return made
+
+    monkeypatch.setattr(session_import, "restore_transcript", slow)
+    taking = asyncio.create_task(two.home.a2a_tasks.take(row["id"]))
+    assert await asyncio.to_thread(stored.wait, 10)
+    if meanwhile == "the peer takes it back":
+        two.home.a2a_tasks.cancel("laptop", [row["id"]])
+    else:
+        await two.home.a2a_tasks.decide(row["id"], meanwhile == "the worker begins it")
+        await two.home.worked()
+    go_on.set()
+    with pytest.raises(A2ATaskError, match="already_decided"):
+        await taking
+    state = {"the peer takes it back": "cancelled", "the owner refuses it": "refused", "the worker begins it": "done"}[meanwhile]
+    after = two.home.a2a_tasks.inbox()[0]
+    assert after["outcome"]["state"] == state and "taken" not in after
+    assert chats(two) == []
+
+
+async def test_a_card_that_runs_already_is_not_taken_from_its_agent(two):
+    await ask(two)
+    (row,) = two.home.a2a_tasks.inbox()
+    await two.home.autonomy.apply_decision(row["card"], "accept", decided_by="owner")
+    two.home.autonomy_queue.transition(row["card"], TaskStatus.RUNNING)
+    before = two.home.registry.row(row["id"])
+    with pytest.raises(A2ATaskError, match="already_decided"):
+        await two.home.a2a_tasks.take(row["id"])
+    assert two.home.registry.row(row["id"]) == before and chats(two) == []
 
 
 async def test_a_task_is_there_once_whatever_gets_lost(two):
