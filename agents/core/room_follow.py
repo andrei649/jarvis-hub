@@ -9,7 +9,8 @@ receives what was said since. The way back is the same step on the other hub.
 * **One holder.** Every claim has an epoch, one higher than the last. A page, a claim or a hand-over from
   an older epoch is refused wherever it arrives, also when it arrives twice.
 * **Nothing said is lost.** A hub that was gone may have entries nobody copied. They are moved into a room
-  of their own there (``RoomStore.set_aside``) before the new holder's log is taken.
+  of their own there (``RoomStore.set_aside``) before the new holder's log is taken. When the two logs have
+  no entry in common any more, that is everything it has of the room.
 * **A room keeps its newest entries**, about 800 messages. A copy that was away for longer goes on where the
   holder's log now begins; the holder does not have the ones between either.
 * **Two holders at the same epoch** (both hubs were promoted from the same copy) are not settled by
@@ -30,7 +31,7 @@ from typing import Any
 
 from .autonomy import mode as approval_mode
 from .room_peers import RoomPeerError
-from .rooms import RoomAuthorityError
+from .rooms import NOTHING_SHARED, RoomAuthorityError
 
 logger = logging.getLogger("jarvis.room_follow")
 
@@ -259,6 +260,9 @@ class RoomFollow:
                 return
             try:
                 taken = await take_page(self._orch(), store, room_id, page, catch_up=True)
+                if taken["authority_role"] == "fenced" != theirs.get("authority_role") and not page.get("entries") and (
+                        taken["last_digest"] != theirs.get("last_digest")):
+                    raise RoomAuthorityError("log_divergence")      # nothing new, and yet not the same log
             except RoomAuthorityError as exc:
                 if exc.reason not in _PARTED or mine is None or mine["authority_role"] != "fenced":
                     raise
@@ -270,21 +274,25 @@ class RoomFollow:
         raise RoomPeerError("more_to_copy")          # the next round goes on from here
 
     async def _shared(self, link_id: str, room_id: str) -> tuple[int, str]:
-        """The last entry both logs have: ``(seq, digest)``, from the start of the shorter memory on."""
+        """The last entry both logs have: ``(seq, digest)``, from the start of the shorter memory on, or
+        ``NOTHING_SHARED``."""
         here = {entry["seq"]: entry for entry in self._store().export_log_page(room_id, after_seq=0, limit=0)["entries"]}
         after = min(here, default=1) - 1
-        shared = (after, here[after + 1]["prev_digest"]) if here else (0, "")
+        shared, met = (after, here[after + 1]["prev_digest"]) if here else NOTHING_SHARED, False
         for _ in range(MAX_PAGES * 4):
             entries = (await self._ask(link_id, "room_page", after_seq=shared[0]))["page"]["entries"]
-            if not entries or entries[0]["prev_digest"] != shared[1]:
+            if not entries:
                 break
+            if not met and entries[0]["seq"] > shared[0] + 1:                   # its log begins later than this one
+                shared = (entries[0]["seq"] - 1, (here.get(entries[0]["seq"] - 1) or {}).get("digest"))
+            if entries[0]["prev_digest"] != shared[1]:
+                break
+            met = True
             for entry in entries:
                 if (here.get(entry["seq"]) or {}).get("digest") != entry["digest"]:
                     return shared
                 shared = (entry["seq"], entry["digest"])
-        if shared[0] == after:
-            raise RoomPeerError("log_divergence", 409)
-        return shared
+        return shared if met else NOTHING_SHARED
 
     @staticmethod
     def _renamed(room: dict, page: dict) -> bool:
@@ -297,7 +305,10 @@ class RoomFollow:
         if page is None or (not page["entries"] and theirs.get("authority_role") == "replica"):
             return False
         answer = await self._ask(link_id, "room_push", page=page)
-        return bool(page["entries"]) and (answer.get("state") or {}).get("last_seq", 0) < page["last_seq"]
+        state = answer.get("state") or {}
+        if not page["entries"] and state.get("authority_role") == "fenced" and state.get("last_digest") != page["last_digest"]:
+            raise RoomPeerError("log_divergence")                   # nothing to add, and yet not the same log
+        return bool(page["entries"]) and state.get("last_seq", 0) < page["last_seq"]
 
     def soon(self) -> None:
         """Do the next round now: this hub just took a room over, or a link was turned on."""

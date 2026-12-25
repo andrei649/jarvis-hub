@@ -2041,7 +2041,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Pairing List */
+        /**
+         * Pairing List
+         * @description The senders and what the owner decided about each; of one *channel* when it is named (H201).
+         *
+         *     ``heard`` says whether a message of theirs is answered now. That is not always the status: the
+         *     channel's list of the owner's own ids is asked first.
+         */
         get: operations["pairing_list_api_channels_pairing_get"];
         put?: never;
         post?: never;
@@ -2062,7 +2068,8 @@ export interface paths {
         put?: never;
         /**
          * Pairing Decide
-         * @description Owner decision on a sender: approve / reject / block / unpair.
+         * @description Owner decision on a sender: approve / reject / block / unpair. Audited (H201), without
+         *     the sender's id. ``heard`` says whether the channel answers them after it.
          */
         post: operations["pairing_decide_api_channels_pairing_decide_post"];
         delete?: never;
@@ -20442,6 +20449,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/{channel_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Channel Deactivate */
+        post: operations["channel_deactivate_api_admin_channels__channel_id__deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateways": {
         parameters: {
             query?: never;
@@ -27295,6 +27319,10 @@ export interface components {
              * @default 0
              */
             after_seq: number;
+            /** Base Seq */
+            base_seq?: number | null;
+            /** Base Digest */
+            base_digest?: string | null;
             /** Entries */
             entries?: {
                 [key: string]: unknown;
@@ -32819,6 +32847,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: string | null;
+                channel?: string | null;
             };
             header?: never;
             path?: never;
@@ -61008,6 +61037,37 @@ export interface operations {
         };
     };
     channel_activate_api_admin_channels__channel_id__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_deactivate_api_admin_channels__channel_id__deactivate_post: {
         parameters: {
             query?: never;
             header?: never;

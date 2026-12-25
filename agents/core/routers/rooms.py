@@ -32,6 +32,8 @@ class RoomReplicateBody(BaseModel):
     authority_epoch: int | None = None
     authority_host: str | None = None
     after_seq: int = 0
+    base_seq: int | None = None
+    base_digest: str | None = None
     entries: list[dict[str, Any]] | None = None
 
 

@@ -45,6 +45,7 @@ DEFAULT_PATH = data_path("rooms.json")
 _MENTION = re.compile(r"@([A-Za-z0-9_\-]+)")
 _EVENT_LOG_CAP = max(int(_HISTORY_CAP) * 4, 500)
 _GENESIS_DIGEST = "genesis"
+NOTHING_SHARED = (0, _GENESIS_DIGEST)      # the cursor of an empty log
 _HOST_ID_CHARS = 80
 _TOOL_KIND = "tool_result"
 _LATEST = 1e12            # seconds; a time in a page beyond this is none
@@ -633,7 +634,7 @@ class RoomStore(JsonStore):
                 ) from exc
             if seq < 1:
                 raise RoomAuthorityError("sequence_gap", status=409, detail="seq must be >= 1")
-            if entry_epoch < highest_seen_epoch:
+            if entry_epoch < highest_seen_epoch and seq > last_seq:
                 raise RoomAuthorityError(
                     "epoch_regression",
                     status=409,
@@ -702,8 +703,8 @@ class RoomStore(JsonStore):
     @staticmethod
     def _holds_nothing_else(room: dict[str, Any]) -> bool:
         """A copy, or a fenced room whose own later entries were set aside: all of its log is the holder's too."""
-        if room["authority_role"] == "replica":
-            return True
+        if room["authority_role"] == "replica" or not room["event_log"]:
+            return room["authority_role"] != "owner"
         fence, (seq, digest) = room.get("fenced_by") or {}, RoomStore._tail_cursor(room)
         return room["authority_role"] == "fenced" and (seq + 1, digest) == (fence.get("seq"), fence.get("prev_digest"))
 
@@ -1008,7 +1009,8 @@ class RoomStore(JsonStore):
         The new holder went on from the entry its claim is chained to. Whatever stands after that here is
         in no other hub, and in the way of the entries that follow the claim. ``None`` when there is nothing.
         When both hosts had gone on, the claim is chained to an entry only the other has: *shared* then names
-        the last one both have, ``(seq, digest)``."""
+        the last one both have, ``(seq, digest)``. That is :data:`NOTHING_SHARED` when the two logs have no entry
+        in common any more: then all that is here goes there, and the copy starts from nothing."""
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None or room.get("authority_role") != "fenced":
@@ -1022,7 +1024,8 @@ class RoomStore(JsonStore):
             if not at or not tail or str(tail[0]["digest"]) == str(fence.get("proof_digest") or ""):
                 return None
             before = [entry for entry in log if int(entry["seq"]) < at]
-            last = str(before[-1]["digest"]) if before else str(room.get("base_digest", _GENESIS_DIGEST))
+            anew = shared == NOTHING_SHARED
+            last = str(before[-1]["digest"]) if before else str(NOTHING_SHARED[1] if anew else room["base_digest"])
             if not chained or not hmac.compare_digest(last, chained):
                 raise RoomAuthorityError("log_divergence", status=409,
                                          detail=f"this hub's log is not the one the claim at seq {at} went on from")
@@ -1033,7 +1036,7 @@ class RoomStore(JsonStore):
                 rid = uuid.uuid4().hex[:12]
                 aside = {
                     "id": rid, "name": f"{room['name']} (only here)"[:120],
-                    "description": f"What this hub alone had of the room “{room['name']}” when {host} took it over",
+                    "description": f"What this hub {'' if anew else 'alone '}had of the room “{room['name']}” when {host} took it over",
                     "agents": list(room["agents"]), "default_agent": room["default_agent"], "history": [],
                     "created_at": now, "authority_epoch": 1, "authority_role": "owner", "authority_host": self.host_id,
                     "fenced_by": None, "base_seq": 0, "base_digest": _GENESIS_DIGEST, "event_log": [],
@@ -1048,6 +1051,8 @@ class RoomStore(JsonStore):
                 aside["history"] = [{**row, "epoch": 1, "seq": placed[int(row["seq"])]} for row in room["history"]
                                     if int(row.get("seq") or 0) in placed]
             room["event_log"] = before
+            if anew:
+                room["base_seq"], room["base_digest"] = NOTHING_SHARED
             room["history"] = [row for row in room["history"] if int(row.get("seq") or 0) < at]
             self._save()
             return {"room_id": aside["id"], "name": aside["name"], "entries": len(placed)} if aside else None

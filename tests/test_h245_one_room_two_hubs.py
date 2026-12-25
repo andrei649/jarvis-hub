@@ -333,6 +333,87 @@ async def test_a_hub_that_was_away_for_more_than_the_log_keeps_becomes_a_copy_an
     assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == "" and role(hubs.laptop, room) == ("replica", 3)
 
 
+@pytest.mark.parametrize("story", ["held twice", "said more at home", "both promoted, more at home", "both said much"])
+async def test_a_hub_whose_log_has_nothing_in_common_with_the_holders_any_more_keeps_it_apart_and_copies_anew(hubs, story):
+    """The entry a claim is chained to is no longer in one of the two logs, or never was in the hub that lost the room."""
+    room, link = await join(hubs)
+    hubs.home.store.add_message(room, "user", "first")
+    await hubs.laptop.follow.follow(link, True)
+    hubs.laptop.store.promote(room, confirm=True)
+    if story == "both promoted, more at home":
+        hubs.home.store.promote(room, confirm=True)
+    hubs.home.store.add_message(room, "user", "only at home")
+    if "said" in story:
+        say_much(hubs.home, room)
+    if story in ("held twice", "both said much"):
+        say_much(hubs.laptop, room)
+    if story in ("held twice", "both promoted, more at home"):
+        hubs.laptop.store.promote(room, confirm=True)
+    if story == "both promoted, more at home":
+        for word in ("two", "three"):
+            hubs.home.store.add_message(room, "user", word)
+    only = said(hubs.home, room)
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == ""
+    epoch = hubs.laptop.store.replica_state(room)["authority_epoch"]
+    assert role(hubs.home, room) == ("replica", epoch) and said(hubs.home, room) == said(hubs.laptop, room)
+    (aside,) = [r["id"] for r in hubs.home.store.list() if r["id"] != room]
+    assert said(hubs.home, aside) == [word for word in only if word != "first" or story == "held twice"]
+    await hubs.laptop.follow.sync(link)
+    assert len(hubs.home.store.list()) == 2                                       # and that is the end of it
+    # The same from the other side: the hub that asks is the one that lost the room.
+    hubs.home.store.promote(room, confirm=True)
+    say_much(hubs.home, room)
+    hubs.home.store.promote(room, confirm=True)
+    hubs.laptop.store.add_message(room, "user", "only on the laptop")
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == ""
+    assert role(hubs.laptop, room) == ("replica", epoch + 2) and said(hubs.laptop, room) == said(hubs.home, room)
+    (aside,) = [r["id"] for r in hubs.laptop.store.list() if r["id"] != room]
+    assert said(hubs.laptop, aside)[-1] == "only on the laptop"
+
+
+@pytest.mark.parametrize("asks", ["the holder", "the hub that lost"])
+async def test_the_longer_log_of_the_hub_that_lost_is_cut_where_the_two_part_also_when_the_logs_begin_apart(hubs, asks):
+    """It has more entries than the holder, so there is nothing new for it, and that is not the same as being up to date."""
+    room, link = await join(hubs)
+    say_much(hubs.home, room)
+    await hubs.laptop.follow.follow(link, True)
+    for hub in (hubs.home, hubs.laptop):
+        hub.store.promote(room, confirm=True)
+    holds, lost = (hubs.laptop, hubs.home) if asks == "the holder" else (hubs.home, hubs.laptop)
+    own = [f"own {n}" for n in range(9)]
+    for word in own:
+        lost.store.add_message(room, "user", word)
+    holds.store.promote(room, confirm=True)
+    begins = [hub.store.export_log_page(room, limit=1)["entries"][0]["seq"] for hub in (lost, holds)]
+    assert begins[0] > begins[1]
+    assert (await hubs.laptop.follow.sync(link))["copy"]["problem"] == ""
+    assert role(lost, room) == ("replica", 3) and said(lost, room)[-1] == said(holds, room)[-1] == "804"
+    ends = [hub.store.replica_state(room)["last_digest"] for hub in (lost, holds)]
+    assert ends[0] == ends[1]
+    (aside,) = [r["id"] for r in lost.store.list() if r["id"] != room]
+    assert said(lost, aside) == own
+
+
+async def test_a_page_that_goes_back_before_a_takeover_may_come_twice_and_may_come_without_its_wrapper(desk):
+    """The console exports a room from its first entry on, so the second page repeats what was said under the old claim."""
+    desk.store.add_message(desk.room, "user", "one")
+    desk.store.promote(desk.room, confirm=True)
+    page = desk.store.export_log_page(desk.room)
+    desk.store.add_message(desk.room, "user", "two")
+    more = desk.store.export_log_page(desk.room)
+    say_much(desk, desk.room)
+    late = desk.store.export_log_page(desk.room)
+    assert late["base_seq"] > 0
+    desk.store.delete(desk.room)
+    got = [(await send(desk, {"page": one})).json() for one in (page, page, more)]
+    assert [(g.get("applied"), g.get("skipped_duplicates")) for g in got] == [(2, 0), (0, 2), (1, 2)]
+    (first, claim) = page["entries"]
+    old = signed(desk.room, first, seq=4, epoch=1, prev_digest=more["last_digest"])      # new words under the old claim
+    assert (await send(desk, {"page": {**more, "entries": [old]}})).json()["error"] == "epoch_regression"
+    desk.store.delete(desk.room)
+    assert (await send(desk, late)).json().get("applied") == 100
+
+
 async def test_a_new_name_and_a_stricter_floor_reach_the_copy(hubs):
     room, link = await join(hubs)
     hubs.home.store.add_message(room, "user", "one")

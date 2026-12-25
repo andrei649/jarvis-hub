@@ -37,6 +37,7 @@ One hub *holds* a room: only there can anybody write in it. The other keeps a co
   over when this hub is gone" in the invitation.
 - **When the first hub comes back** it is told at the next round. It stops writing in the room and gets what was said
   meanwhile. Anything only it had is moved into a room of its own, named "… (only here)", so nothing said is lost.
+  If the two logs no longer have one message in common, everything it had of the room goes there.
 - **Give it back.** The same step on the first hub, after it has caught up.
 - **A long absence.** A room keeps its newest messages, about 800. A copy that missed more goes on from the oldest one the
   holder still has.
