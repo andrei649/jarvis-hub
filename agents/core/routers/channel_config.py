@@ -27,7 +27,8 @@ in ``agents/core/channel_config.py``:
 * ``POST   /api/admin/channels/{channel_id}/trial`` — the delivery check (H018, H070): send a few
   labelled messages and two files to the owner through the running bot, and answer what Telegram
   confirmed (``channels/live_trial.py``). ``steps`` names other parts of it (H083, H092): formatting and
-  a button, the command menu, a cut line, a pause, and a topic of the group ``topic_chat``.
+  a button, the command menu, a cut line, a pause, and a topic of the group ``topic_chat``; ``voice`` is a
+  voice note there and back (H071).
   409 when it cannot start, with the reason.
 * ``GET    /api/admin/channels/rules`` and ``PUT`` of the same path (``{"place", "rule"}``, a rule
   of null removes it) — who is answered on a channel, in one chat or in one topic, and at what
@@ -331,8 +332,8 @@ async def channel_test(body: TestBody | None = None, channel_id: str = Path(...,
 class TrialBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     #: Which steps to run; absent, the two that send messages and files.
-    steps: list[Literal["addressed-send", "media", "rich", "menu", "reconnect", "pause", "topics"]] | None = Field(
-        default=None, min_length=1, max_length=8)
+    steps: list[Literal["addressed-send", "media", "rich", "menu", "reconnect", "pause", "topics",
+                        "voice"]] | None = Field(default=None, min_length=1, max_length=8)
     #: For ``topics``: the number of a group with topics, and of one of its topics (1 is General).
     topic_chat: int | None = Field(default=None, ge=-(2 ** 53), lt=0)
     topic_id: int | None = Field(default=None, ge=2, lt=2 ** 31)

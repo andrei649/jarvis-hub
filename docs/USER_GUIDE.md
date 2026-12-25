@@ -460,7 +460,7 @@ without a recorded price is counted after the turn, not before it.
   way. `nerva channels trial telegram` sends you a few test messages and two test files and says what
   arrived. With `--all` it also checks formatting, the command menu and a group's topics, and cuts the bot
   off from Telegram for about 20 seconds to see it come back by itself; you press two buttons and send one
-  command. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
+  command. With `--steps voice` it asks you for a voice note and follows it to the spoken answer. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
   a change. The same is in **Connect → Channels**: the Telegram card has the steps, the test, a switch, a link
   to pair a phone and the people who may write, whom you approve or revoke there. The browser and voice
   channels have cards of their own. A channel you switch off (`nerva channels deactivate telegram`, `web` or

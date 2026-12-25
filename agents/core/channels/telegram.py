@@ -3542,6 +3542,7 @@ class TelegramChannel(ChannelAdapter):
         if attachment.kind == KIND_VOICE:
             transcript = await self._read_voice(attachment)
             logger.info("Telegram voice read: %s", transcript.to_dict())
+            self.line.said("heard", chat_id, uid, transcript.to_dict())
             if not transcript.ok:
                 return "", _unread(transcript, voice_note)
             # The reply to this turn answers speech: `/voice voice` keys on the mark,
@@ -3650,7 +3651,8 @@ class TelegramChannel(ChannelAdapter):
             return Transcript(False, reason=VOICE_REASON_TOO_LARGE)
         if not data:
             return Transcript(False, reason=VOICE_REASON_DOWNLOAD)
-        return await reader(data)
+        # The language the owner set for every way of being heard, not a fixed one.
+        return await reader(data, language=str(get_value("voice", "stt_language", "ro") or "ro"))
 
     # ── the spoken half (H071) ──────────────────────────────────────────────
 
@@ -3684,6 +3686,7 @@ class TelegramChannel(ChannelAdapter):
         if scope is not None and scope.answers(self, chat_id):
             inbound_voice = chat_id in self._voice_turns
             self._voice_turns.discard(chat_id)
+            self.line.said("answered", chat_id, None, {"chars": len(text)})
         try:
             mode = self._voice_mode_store().get("telegram", chat_id)
         except Exception:
@@ -3694,10 +3697,13 @@ class TelegramChannel(ChannelAdapter):
         audio = await self._speak(chat_id, text)
         if not audio.ok:
             logger.info("Telegram spoken reply skipped: %s", audio.to_dict())
+            self.line.said("spoken", chat_id, None, audio.to_dict())
             return
-        if not await self._send_voice(chat_id, audio):
-            logger.info("Telegram spoken reply not delivered: %s",
-                        {**audio.to_dict(), "reason": REASON_SEND})
+        delivered = await self._send_voice(chat_id, audio)
+        report = audio.to_dict() if delivered else {**audio.to_dict(), "ok": False, "reason": REASON_SEND}
+        if not delivered:
+            logger.info("Telegram spoken reply not delivered: %s", report)
+        self.line.said("spoken", chat_id, None, report)
 
     async def _speak(self, chat_id, text: str) -> Audio:
         """Synthesize one reply. Refusals are Audio values, never raises."""

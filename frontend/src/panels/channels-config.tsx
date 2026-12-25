@@ -151,7 +151,8 @@ function Switch({ row, onDone }: { row: ChannelRow; onDone: (msg: string) => voi
   );
 }
 
-const LINE_STEPS = ['rich', 'menu', 'reconnect', 'pause'];
+type Trial = 'trial' | 'line' | 'voice';
+const STEPS_OF = { line: ['rich', 'menu', 'reconnect', 'pause'], voice: ['voice'] };
 
 function trialWords(report: any): string {
   const steps: any[] = Array.isArray(report?.steps) ? report.steps : [];
@@ -162,8 +163,8 @@ function trialWords(report: any): string {
 
 function Connect({ channel, running, onDone, onBot }:
   { channel: string; running: boolean; onDone: (msg: string) => void; onBot: (name: string) => void }) {
-  const [busy, setBusy] = useState<'test' | 'start' | 'trial' | 'line' | null>(null);
-  const [asked, setAsked] = useState<'trial' | 'line' | null>(null);
+  const [busy, setBusy] = useState<'test' | 'start' | Trial | null>(null);
+  const [asked, setAsked] = useState<Trial | null>(null);
   const run = (step: 'test' | 'start', ask: Promise<any>) => {
     setBusy(step);
     ask.then((reply) => {
@@ -174,12 +175,12 @@ function Connect({ channel, running, onDone, onBot }:
     }).catch((e: any) => onDone(`${step === 'test' ? 'Not tested' : 'Not connected'} · ${why(e)}`))
       .finally(() => setBusy(null));
   };
-  const trial = (which: 'trial' | 'line') => {
+  const trial = (which: Trial) => {
     if (asked !== which) { setAsked(which); return; }
     setAsked(null);
     setBusy(which);
-    apiPost(`/api/admin/channels/${channel}/trial`, which === 'line' ? { steps: LINE_STEPS } : {},
-      { admin: true, timeoutMs: which === 'line' ? 1_200_000 : 300_000 })
+    apiPost(`/api/admin/channels/${channel}/trial`, which === 'trial' ? {} : { steps: STEPS_OF[which] },
+      { admin: true, timeoutMs: which === 'trial' ? 300_000 : 1_200_000 })
       .then((report: any) => onDone(trialWords(report)))
       .catch((e: any) => onDone(`Delivery not checked · ${why(e)}`))
       .finally(() => setBusy(null));
@@ -197,6 +198,9 @@ function Connect({ channel, running, onDone, onBot }:
       {running && channel === 'telegram' && <button className="tool-btn" disabled={busy !== null} onClick={() => trial('line')}>
         {busy === 'line' ? 'open the chat and press the buttons the bot sends…'
           : asked === 'line' ? 'cut the bot off for half a minute now' : 'connection check'}</button>}
+      {running && channel === 'telegram' && <button className="tool-btn" disabled={busy !== null} onClick={() => trial('voice')}>
+        {busy === 'voice' ? 'record a voice note in the chat with the bot…'
+          : asked === 'voice' ? 'the bot asks me for a voice note now' : 'voice check'}</button>}
     </div>
   );
 }

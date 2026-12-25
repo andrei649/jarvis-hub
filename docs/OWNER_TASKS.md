@@ -225,6 +225,31 @@ Record: date, revision, the file `telegram-trial.json`, and yes or no for step 7
 
 Unblocks: the live half of H083 and H092, and the parts of P16, P20 and P22 below that this check covers: a command in a group, a long and badly formatted reply, and a reply that grows in place.
 
+<a id="step-telegram-voice"></a>
+### Telegram voice - a voice note is understood and answered aloud on the real bot
+
+About 5 minutes, after the [Telegram step](#step-telegram). Why this is yours: it needs your bot, your phone and your voice. The repository's tests run the same way against a stand-in for Telegram.
+
+1. A speech engine that listens and one that speaks must be set up: `python scripts/nerva.py doctor` names both in its `voice` row. [VOICE.md](VOICE.md#speech-to-text-faster-whisper) says how to install them. `edge-tts` speaks through a Microsoft service; a Piper voice stays on your computer.
+2. Send `/voice voice` to the bot.
+3. With the hub running and the phone in your hand, run:
+   ```powershell
+   python scripts/nerva.py channels trial telegram --steps voice --out telegram-voice.json
+   ```
+4. When the bot asks for it, record a voice note with one short question in the language you set for speech. You have two minutes.
+5. Read the answer and play the voice note that follows it. It must say what the answer says.
+6. To see it without a cloud voice, turn `voice.local_only` on in **Console**, **Settings**, **Voice**, with a Piper voice installed, and do steps 3 to 5 once more.
+
+It worked if the command prints `voice: passed`, says that the answer arrived as a voice note, and you heard it in step 5.
+
+If it prints `skipped`, the line under it says what is missing. If the line marked `NOT OK` says that the answer was not spoken, the words in the chat still stand; the hub's log says why the engine failed. A clip that arrives as an audio file instead of a voice note mostly means that `ffmpeg` is missing.
+
+To undo: send `/voice off`.
+
+Record: date, revision, the file `telegram-voice.json`, and yes or no for step 5. The file names your bot. It holds no words of the note or the answer, no path and no token.
+
+Unblocks: the live half of H071.
+
 <a id="step-nws-21"></a>
 ### NWS-21 - the pilot can be installed at a company from a version you approved
 

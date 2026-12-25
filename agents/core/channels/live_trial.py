@@ -1,5 +1,5 @@
 """live_trial.py — prove on the running bot what the tests prove with a stand-in for Telegram
-(H018, H070, H083, H092).
+(H018, H070, H071, H083, H092).
 
 ``nerva channels trial telegram`` (and *delivery check* in the Channels panel) sends a few labelled
 messages to the owner through the hub's own paths and judges each step by what went over the wire:
@@ -17,7 +17,8 @@ the requests this hub made to the Bot API and what Telegram answered (``telegram
 
 ``rich``, ``menu``, ``reconnect``, ``pause`` and ``topics`` are in :mod:`.live_trial_steps`. They run only
 when they are asked for: ``reconnect`` and ``pause`` cut the bot's line for a while, and four of them wait
-for the owner. ``complete`` is true when all seven passed in one run, live.
+for the owner. ``complete`` is true when all seven passed in one run, live. ``voice`` (H071, in
+:mod:`.live_trial_voice`) runs only when it is named, because it needs a speech engine for each way.
 
 The report holds the bot's name, counts, digests, message numbers and the end of the chat's number:
 no text, path, whole chat number or bot token. ``mode`` is ``live`` only when every answer came over TLS from a
@@ -45,7 +46,7 @@ from typing import Any
 
 from ..kernel import kernel_enabled
 from ..paths import data_path
-from . import live_trial_steps, outbound, turn_answers
+from . import live_trial_steps, live_trial_voice, outbound, turn_answers
 from .line import Watch
 from .live_check import Check, HubStops, Trial
 from .live_check import confirmed as _confirmed
@@ -58,6 +59,8 @@ logger = logging.getLogger("jarvis.channels.live_trial")
 #: What runs when no step is named: a few messages and files, and nothing for the owner to do.
 DEFAULT_STEPS = ("addressed-send", "media")
 STEPS = (*DEFAULT_STEPS, "rich", "menu", "reconnect", "pause", "topics")
+#: Only by name: no part of the whole check, which a hub without speech can pass.
+EXTRA_STEPS = ("voice",)
 CHANNELS = ("telegram",)
 PASSED, FAILED, SKIPPED = "passed", "failed", "skipped"
 #: One at a time: two trials at once would only tell the owner everything twice.
@@ -226,6 +229,7 @@ _STEPS: dict[str, Callable[[Trial], Awaitable[list[Check] | str]]] = {
     "reconnect": live_trial_steps.reconnect,
     "pause": live_trial_steps.pause,
     "topics": live_trial_steps.topics,
+    "voice": live_trial_voice.voice,
 }
 
 
@@ -282,7 +286,7 @@ async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = DEF
             raise Refused("no_answer", "Telegram did not answer who the bot is. nerva channels test telegram says why.")
         token, done, log = secrets.token_hex(4), [], []
         adapter.line.watch = watch = Watch()
-        for name in STEPS:
+        for name in (*STEPS, *EXTRA_STEPS):
             if name not in steps:
                 continue
             with wire_log(answers=name not in DEFAULT_STEPS) as calls:
@@ -291,7 +295,7 @@ async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = DEF
         answers = [call.over_tls for call in log if call.status is not None] + [tls for _at, tls in watch.polls]
         live = bool(answers) and all(answers)
         ok = all(step["status"] == PASSED for step in done)
-        return {"ok": ok, "complete": ok and live and len(done) == len(STEPS), "channel": channel, "run": token,
+        return {"ok": ok, "complete": ok and live and set(STEPS) <= set(steps), "channel": channel, "run": token,
                 "at": int(time.time()), "mode": "live" if live else "simulated",
                 "bot": str(bot.get("username") or ""), "steps": done}
     finally:
@@ -300,4 +304,4 @@ async def run(orch: Any, channel: str = "telegram", steps: tuple[str, ...] = DEF
         _running = False
 
 
-__all__ = ["CHANNELS", "DEFAULT_STEPS", "FAILED", "PASSED", "Refused", "SKIPPED", "STEPS", "run"]
+__all__ = ["CHANNELS", "DEFAULT_STEPS", "EXTRA_STEPS", "FAILED", "PASSED", "Refused", "SKIPPED", "STEPS", "run"]

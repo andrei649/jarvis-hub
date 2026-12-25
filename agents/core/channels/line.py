@@ -3,8 +3,8 @@
 Telegram's adapter keeps one :class:`Line`. In daily use it does one thing: it ends a poll that is
 still open after its deadline, so a server that trickles bytes for ever is a loss like any other.
 
-While :mod:`.live_trial` runs it does two more. It writes down when the hub asked, what came back and
-how long it said it would wait (:class:`Watch`). And it can be cut: the poll that is open is dropped
+While :mod:`.live_trial` runs it does two more. It writes down when the hub asked, what came back, how
+long it said it would wait, and what was heard and spoken (:class:`Watch`). And it can be cut: the poll that is open is dropped
 with its connection, and every later request fails before it leaves this computer. A cut ends by
 itself after ``MAX_CUT_S`` at most, when the trial ends and whenever the channel starts, so nothing
 but a running trial can hold a channel down. No route, setting or message cuts a line by itself.
@@ -78,6 +78,19 @@ def seen(update: Any) -> Seen | None:
                 source is not press and str(message.get("text") or "").startswith("/"))
 
 
+@dataclass(frozen=True)
+class Speech:
+    """A voice note as it was heard (``heard``), an answer whose words arrived (``answered``), or that
+    answer as it was said aloud (``spoken``). *facts* are sizes, lengths, digests and reasons: no words."""
+
+    kind: str
+    chat: int | None
+    sender: int | None
+    facts: dict[str, Any]
+    #: How many messages, files and edits the channel had sent by then.
+    after: int = 0
+
+
 @dataclass
 class Watch:
     """What happened on the line while a check looked at it."""
@@ -90,6 +103,7 @@ class Watch:
     updates: list[Seen] = field(default_factory=list)
     #: Every message, file and edit the channel sent, whoever asked for it (``telegram.WireCall``).
     calls: list[Any] = field(default_factory=list)
+    speech: list[Speech] = field(default_factory=list)
 
 
 class Line:
@@ -143,6 +157,10 @@ class Line:
     def answered(self, resp: Any) -> None:
         if self.watch is not None:
             self.watch.polls.append((self.clock(), over_tls(resp)))
+
+    def said(self, kind: str, chat: Any, sender: Any, facts: dict[str, Any]) -> None:
+        if self.watch is not None:
+            self.watch.speech.append(Speech(kind, _whole(chat), _whole(sender), facts, len(self.watch.calls)))
 
     def lost(self, kind: str, wait: float) -> None:
         if self.watch is not None:

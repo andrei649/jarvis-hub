@@ -34,11 +34,14 @@ TRIAL_SECONDS = 300.0
 TRIAL_ALL_SECONDS = 1200.0
 TRIAL_DEFAULT = ("addressed-send", "media")
 TRIAL_STEPS = (*TRIAL_DEFAULT, "rich", "menu", "reconnect", "pause", "topics")
+#: Only by name: ``--all`` does not run it.
+TRIAL_EXTRA = ("voice",)
 _TRIAL_NOTICE = {
     "rich": "You press a button in the chat with the bot.",
     "reconnect": "The bot is cut off from Telegram for about 20 seconds, comes back by itself, and asks you to press a button.",
     "pause": "The bot is cut off, paused and resumed, which takes a few seconds.",
-    "topics": "You send one command in the group's topic."}
+    "topics": "You send one command in the group's topic.",
+    "voice": "You record a voice note in the chat with the bot."}
 _ID = re.compile(r"[1-9][0-9]{0,19}")
 
 _STEPS = """Connect Nerva to a Telegram bot of your own.
@@ -85,13 +88,14 @@ def register(verbs: Any) -> None:
                     "formatting, a long text, an answer that grows in place and a button. menu compares the command "
                     "menu Telegram holds with the one Nerva published. reconnect cuts the bot's line to Telegram and "
                     "watches it come back by itself. pause cuts it again, and pauses and resumes the bot. topics needs "
-                    "--topic-chat: a message and an answer in a topic of that group. Have the chat open: rich, "
-                    "reconnect and topics each wait two minutes for you. The report has no text, path or whole chat "
+                    "--topic-chat: a message and an answer in a topic of that group. voice runs only when you "
+                    "name it: you record a voice note, and it follows it to the spoken answer. Have the chat open: "
+                    "rich, reconnect, topics and voice each wait two minutes for you. The report has no text, path or whole chat "
                     "number in it. Exit 0 every step passed, 1 one did not pass or could not run.")
     trial.add_argument("channel", choices=("telegram",))
     which = trial.add_mutually_exclusive_group()
-    which.add_argument("--steps", metavar="LIST", help=f"a comma-separated part of: {', '.join(TRIAL_STEPS)}")
-    which.add_argument("--all", action="store_true", help="every step, about five minutes with you at the phone")
+    which.add_argument("--steps", metavar="LIST", help=f"a comma-separated part of: {', '.join((*TRIAL_STEPS, *TRIAL_EXTRA))}")
+    which.add_argument("--all", action="store_true", help="every step but voice, about five minutes with you at the phone")
     trial.add_argument("--topic-chat", type=int, metavar="NUMBER",
                        help="the group for topics (a negative number); the bot opens a topic in it")
     trial.add_argument("--topic-id", type=int, metavar="NUMBER", help="use this topic of the group and open none")
@@ -319,8 +323,8 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
     from .nerva import EXIT_FAILED, EXIT_OK
 
     steps = [part.strip() for part in ns.steps.split(",")] if ns.steps is not None else None
-    if steps is not None and not set(steps) <= set(TRIAL_STEPS):
-        return _refused(ctx, f"--steps takes a comma-separated part of: {', '.join(TRIAL_STEPS)}")
+    if steps is not None and not set(steps) <= {*TRIAL_STEPS, *TRIAL_EXTRA}:
+        return _refused(ctx, f"--steps takes a comma-separated part of: {', '.join((*TRIAL_STEPS, *TRIAL_EXTRA))}")
     steps = list(TRIAL_STEPS) if ns.all else steps
     if ns.topic_chat is not None and ns.topic_chat >= 0:
         return _refused(ctx, "--topic-chat takes the number of a group, which is negative")

@@ -133,6 +133,20 @@ describe('Channels panel', () => {
     expect(sent[0].body).toEqual({ steps: ['rich', 'menu', 'reconnect', 'pause'] });
   });
 
+  it('asks for a voice note only after a second press and says which part of the way failed (H071)', async () => {
+    const report = { ok: false, mode: 'live', steps: [
+      { step: 'voice', status: 'failed', detail: 'The answer was not spoken: the speech engine failed. Its words stand.', checks: [] }] };
+    const calls = hub((_url, method) => ({ status: 200, body: method === 'POST' ? report : LISTING }));
+    render(<ChannelsConfigPanel />);
+    await screen.findByText('Telegram');
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    fireEvent.click(screen.getByText('voice check'));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    fireEvent.click(screen.getByText('the bot asks me for a voice note now'));
+    expect(await screen.findByText('voice: failed. The answer was not spoken: the speech engine failed. Its words stand.')).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'POST')[0].body).toEqual({ steps: ['voice'] });
+  });
+
   it('says in words what a conflict on the bot means (H100)', async () => {
     hub(() => ({ status: 200, body: { ...LISTING, channels: [{ ...LISTING.channels[0], health: { state: 'retrying', error: 'conflict' } }] } }));
     render(<ChannelsConfigPanel />);

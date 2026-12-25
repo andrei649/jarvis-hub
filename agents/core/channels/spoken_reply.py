@@ -77,11 +77,13 @@ class SpeechRefused(Exception):
 
 
 #: What the engines call themselves at the start of a clip's file name (``response_<engine>_…``).
-_CLIP_BACKENDS = {"kokoro": "kokoro (local)", "piper": "piper (local)"}
+_CLIP_BACKENDS = {"kokoro": "kokoro (local)", "piper": "piper (local)", "edge": "edge-tts (Microsoft, cloud)",
+                  "command": "your TTS command (locality not checked)", "xtts": "xtts (your XTTS server)",
+                  "eleven": "elevenlabs (cloud)", "fish": "fish audio (cloud)"}
 
 
 def _clip_backend(file: Path) -> str | None:
-    """The engine on this machine that wrote the clip, when its name says so. The prediction
+    """The engine that wrote the clip, when its name says so. The prediction
     (:meth:`SpokenReply.backend_label`) is wrong when the first engine failed and a later one spoke."""
     parts = file.name.split("_", 2)
     return _CLIP_BACKENDS.get(parts[1]) if len(parts) == 3 and parts[0] == "response" else None

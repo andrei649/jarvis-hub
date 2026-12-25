@@ -320,7 +320,7 @@ A third front-end for the same engines: the chat platform. Both halves are in
 
 | Direction | Module | What happens |
 |-----------|--------|--------------|
-| **In** — a voice note arrives | `inbound_voice.py` (`InboundVoiceReader`) | The local gate is asked *before* the download (no speech engine → the recording is never pulled), bytes are size-capped and handed to Whisper through `BytesIO` (never written to disk), the hallucination filter runs inside the engine, and the transcript becomes an ordinary turn — the sender's own words, not fenced. Every failure is one plain line back. |
+| **In** — a voice note arrives | `inbound_voice.py` (`InboundVoiceReader`) | The local gate is asked *before* the download (no speech engine → the recording is never pulled), bytes are size-capped and handed to Whisper through `BytesIO` (never written to disk; an approved STT command gets a file in a private folder that is deleted after the run), it is heard in the language of `voice.stt_language`, the hallucination filter runs inside the engine, and the transcript becomes an ordinary turn — the sender's own words, not fenced. Every failure is one plain line back. |
 | **Echo** | setting `voice.stt_echo_transcripts` (default off) | Hermes's `stt_echo_transcripts`: one service line, `🎙️ I heard: “…”`, before the answer, so a misheard note is caught by the person who sent it. Never spoken, never counted as the reply. |
 | **Out** — the reply is spoken | `voice_mode.py` + `spoken_reply.py` | `/voice off\|voice\|always` sets a **per-chat** mode (`voice` = a voice note back when you sent one; `always` = every reply). The text goes out first, on the ordinary path; the clip follows only from a delivery that succeeded (`TelegramChannel.send()` / the streaming draft's `finish()`), so a mode can never hand a chat as audio what the router withheld as text. Prose only — fenced code dropped, links become "link", markers stripped — cut at a sentence boundary inside 1,500 chars; the clip is read once and unlinked. Telegram's 400 on `sendVoice` is retried once as `sendAudio`. |
 
@@ -330,8 +330,24 @@ turns that on for anyone; `/voice` shows the current mode and says which engine 
 speak, calling cloud "cloud". A host with no engine records the wish and keeps
 answering in text until one is installed.
 
+**When a part fails.** The words always go first, so they stand whatever happens to the clip:
+
+| What fails | What the chat gets |
+|------------|--------------------|
+| no speech engine, a failed transcription, a recording that cannot be fetched | one line that says which, and no answer from a model |
+| speaking the answer | the answer in words |
+| Telegram refuses `sendVoice` | the same clip once as an audio file, then once as a plain file |
+
+**Check it on your own bot.** Send `/voice voice` to the bot, then run
+`nerva channels trial telegram --steps voice` (or press **voice check** in the Channels panel) and record a note
+when the bot asks for one. The report says how long the note was, how much text it became, which engine spoke the
+answer, how the clip arrived and its digest; it holds none of the words.
+
 **Not there yet:** the clip is synthesized after the whole reply (no clause-by-clause
 speaking while the model still generates — see §6), Discord live voice channels are
 deliberately out of scope, and Slack/Discord replies stay text through `channel.reply`.
-None of this has been run against a real Telegram voice message, a loaded Whisper model
-or a real `sendVoice`; the suites are hermetic.
+`tests/test_h071_voice_note_roundtrip.py` runs the whole way over TLS to a stand-in for Telegram, with speech
+programs as child processes. On 25 December 2026 the same way was run by hand with faster-whisper `base` and the
+Piper voices `en_US-amy-low` and `ro_RO-mihai-medium`, in English and Romanian; Whisper also read the answer back
+from the voice note that was sent. The run against the real Telegram service is the owner's
+([OWNER_TASKS](OWNER_TASKS.md#step-telegram-voice)).
