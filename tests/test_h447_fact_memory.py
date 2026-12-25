@@ -739,8 +739,8 @@ def test_a_retraction_is_audited_by_id_only(hub):
     fact = _one(hub, "Dana")
     done = _retract(hub, fact["id"])
     assert done.json()["audited"] is True
-    preview = json.loads(hub.orch.audit.events[-1].content_preview)
-    assert preview["fact_id"] == fact["id"] and "Dana" not in json.dumps(preview)
+    said = [event.content_preview for event in hub.orch.audit.events if '"fact_id"' in event.content_preview]
+    assert json.loads(said[-1])["fact_id"] == fact["id"] and "Dana" not in "".join(said)
 
 
 def test_a_halted_kernel_refuses_every_owner_write(hub, monkeypatch):

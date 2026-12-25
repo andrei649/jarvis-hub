@@ -135,7 +135,7 @@ async def test_a_reply_lost_before_its_last_token_is_there_once_after_compacting
     chat.restart()
     compacted = await chat.say("/compress --keep 2")
     session = compacted["session_id"]
-    assert session != SID and "Summarised" in compacted["reply"], compacted["reply"]
+    assert session != SID and "Compressed" in compacted["reply"], compacted["reply"]
     chat.restart()
     turns = await resumed(chat, session)
     assert cut(turns) == [(SLOW, PART.rstrip())]

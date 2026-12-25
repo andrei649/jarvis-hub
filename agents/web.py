@@ -4048,7 +4048,9 @@ def _mcp_identity_check(token: Optional[str]) -> bool:
         path checks it."""
     if not _user_credential_required():
         return True
-    return _user_credential_ok(user_supplied=token or "", admin_supplied=token or "")
+    if not isinstance(token, str):
+        return False                # nobody, or a program with a sign-in of its own: not that credential
+    return _user_credential_ok(user_supplied=token, admin_supplied=token)
 
 
 def _mcp_agent_identity_check(identity: object | None) -> bool:

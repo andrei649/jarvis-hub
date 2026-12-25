@@ -861,17 +861,25 @@ def test_a_reply_with_an_amount_is_not_kept_even_when_it_opens_like_a_failure(he
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_local_model_behind_a_proxy_is_refused_the_same_way(hub, monkeypatch, stream):
-    from agents.core.llm.base import BANK_FIGURES_ELSEWHERE_REPLY
+def test_a_proxy_of_the_computer_does_not_stand_before_its_own_model(hub, monkeypatch, stream):
+    """H281: what is at home is asked straight, so the figures still go to the model on this computer
+    and to no proxy."""
+    import httpx
+
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.setenv(name, "http://192.168.1.9:3128")
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
-    sent = _real_model(hub, monkeypatch, "http://127.0.0.1:1234")
-    reply, shown = _spoken(hub, "how much is in my account", stream=stream)
-    assert reply == BANK_FIGURES_ELSEWHERE_REPLY and shown in (None, reply)
-    # The page's title for a new chat is still asked for, from the question alone.
-    assert _figures(sent) == [] and hub.cloud.prompts == []
+    sent, ways = _real_model(hub, monkeypatch, "http://127.0.0.1:1234"), set()
+    deliver = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def seen(self, request):
+        ways.add((type(self._pool).__name__, request.url.host))
+        return await deliver(self, request)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", seen)
+    reply, _shown = _spoken(hub, "how much is in my account", stream=stream)
+    assert reply.startswith("⚠️ I can't reach the local LM Studio model")           # the stand-in is offline
+    assert _figures(sent) != [] and hub.cloud.prompts == [] and ways == {("AsyncConnectionPool", "127.0.0.1")}
 
 
 def test_the_request_itself_is_refused_when_the_choice_of_model_missed_it(hub, monkeypatch):

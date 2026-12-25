@@ -70,7 +70,7 @@ test('Settings open from the masthead and show the values the hub holds', { tag:
   const panel = settings.locator('[data-panel="settings"]');
   // LIVE is drawn only over an answer from the hub, never over sample or missing data
   await expect(panel.getByText('LIVE', { exact: true })).toBeVisible();
-  const row = panel.locator('.n-row').filter({ has: page.locator('[title="agent_timeout_seconds"]') });
+  const row = panel.locator('.n-row').filter({ has: page.locator('[title="agents.agent_timeout_seconds"]') });
   await expect(row.locator('input')).toHaveValue(/^\d+$/);
   expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
 });

@@ -205,6 +205,8 @@ def booted(tmp_path_factory):
         patch.setattr(session_index, "index_session", lambda *_a, **_k: None)
         with TestClient(web.app) as client:
             started = Hub(client, web.orch, root, model)
+            # A turn of the hub's own that starts in between would take the answer a test scripted.
+            client.portal.call(web.orch.heartbeat_scheduler.scheduler.pause)
             for name in ("chat-a", "chat-b"):
                 started.new_chat(name)
             yield started
@@ -221,6 +223,10 @@ def hub(booted):
     # Many tests in one minute are one hub's minute: neither limit is what they are about.
     booted.orch.loop_detector.reset()
     booted.last_task = max((task.id for task in booted.queue.list(limit=1)), default=0)
+    for name in ("chat-a", "chat-b"):
+        if booted.worker.chat_edits.refusal(name) is not None:      # a test before this one said more in it
+            booted.client.portal.call(booted.orch.memory.clear, name)
+            booted.new_chat(name)
     with booted.ledger._lock:
         booted.ledger._conn.execute("DELETE FROM grant_uses")
         booted.ledger._conn.commit()

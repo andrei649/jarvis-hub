@@ -1438,6 +1438,7 @@ def test_the_cli_lists_the_history_and_undoes_one_change_after_a_yes(hub):
 #: (which take any path) and in every other module that names a skills folder: those inside a
 #: recorded change, and those that never touch an installed skill, with what they do write.
 _RECORDED = {
+    ("transfer.py", "withdraw"),
     ("batch.py", "_swap"), ("batch.py", "_unswap"),
     ("curator.py", "SkillCurator._archive_skill"),
     ("curator_operations.py", "CuratorOperations._effect"), ("curator_operations.py", "CuratorOperations._rollback"),

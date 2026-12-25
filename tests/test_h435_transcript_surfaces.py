@@ -581,6 +581,23 @@ async def test_a_guest_finds_no_copy_of_the_owners_words_in_recall_or_traces(hub
     assert SECRET not in seen["guest"] and "where are the spare keys?" in seen["guest"]
 
 
+async def test_a_guest_finds_a_shared_fact_below_many_messages_of_the_owner(hub):
+    """What a guest may not read takes no place in what they are shown."""
+    from agents.core.memory import manager
+
+    async def embed(self, text):
+        return [1.0] * self.vectors.dimension                       # everything is as near as everything else
+
+    hub.monkeypatch.setattr(manager.MemoryManager, "embed", embed)
+    assert await hub.orch.memory.remember("the picnic starts at noon")
+    sid = (await say(OWNER, SECRET))["session_id"]
+    for n in range(40):
+        await remembered(hub, sid, f"{SECRET} {n}")
+    shown = {name: (await get(headers, "/api/memory/search", q="when does it start")).text
+             for name, headers in (("owner", OWNER), ("guest", GUEST))}
+    assert "the picnic starts at noon" in shown["guest"] and SECRET not in shown["guest"] and SECRET in shown["owner"]
+
+
 async def test_a_guest_reads_no_phone_chat_in_the_channel_inbox_and_cannot_answer_in_one(hub):
     inbox = ChannelInboxStore(hub.tmp / "inbox.json")
     hub.orch.channel_inbox = inbox

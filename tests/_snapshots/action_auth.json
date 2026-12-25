@@ -78,6 +78,7 @@
   "roompeer.invite": "kernel",
   "scan": "kernel",
   "search": "kernel",
+  "session.board_wake": "kernel",
   "session.loop_tick": "kernel",
   "session.purge": "kernel",
   "settings.retention": "kernel",

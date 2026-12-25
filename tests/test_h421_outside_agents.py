@@ -275,8 +275,10 @@ async def test_it_sees_nothing_of_the_owner_and_holds_no_key(world, tmp_path, mo
     assert "only for Nerva" not in said and f"cannot read {secret}: FileNotFoundError" in said
     assert f"cannot read {world.project}/notes.txt" in said and "cannot read /etc/shadow" in said
     # Of the owner's home it sees the way to its own folders, when they are in there.
-    assert f"cannot read {Path.home()}:" in said or json.loads(said.split(f"list {Path.home()}: ")[1].splitlines()[0].replace("'", '"')) == [
-        tmp_path.relative_to(Path.home()).parts[0]]
+    home = Path.home()
+    ways = {folder.relative_to(home).parts[0] for folder in (tmp_path, PROGRAM.parent) if folder.is_relative_to(home)}
+    assert f"cannot read {home}:" in said or set(
+        json.loads(said.split(f"list {home}: ")[1].splitlines()[0].replace("'", '"'))) == ways
     assert "ANTHROPIC" not in said and "NERVA_ADMIN" not in said and f"HOME='{world.home}'" in said
     assert "could not write .git" in said and "could not write /usr/share/x" in said and not (tmp_path / "outside.txt").exists()
     assert said.count("client -32601") == 2                 # the hub opens no file and no terminal for it

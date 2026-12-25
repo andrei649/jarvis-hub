@@ -24,12 +24,12 @@ queues an action prints no answer and exits 1, and the action waits for `nerva a
 ## In both
 
 `acp`, `approvals`, `auth`, `backup`, `browser`, `chat`, `checkpoints`, `completion`, `config`, `curator`, `desktop`,
-`doctor`, `hooks`, `import`, `journey`, `kanban`, `learning`, `logs`, `lsp`, `mcp`, `memory`, `memory-graph`,
-`moa`, `model`, `pairing`, `pets`, `profile`, `project`, `prompt-size`, `secrets`, `security`, `send`,
-`sessions`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
+`doctor`, `hooks`, `import`, `insights`, `journey`, `kanban`, `learning`, `logs`, `lsp`, `mcp`, `memory`,
+`memory-graph`, `moa`, `model`, `pairing`, `pets`, `portal`, `profile`, `project`, `prompt-size`, `secrets`,
+`security`, `send`, `sessions`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
 
 A shared name does not promise every action below it. `nerva FAMILY --help` lists what is there, and the
-[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Four of these names do
+[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Five of these names do
 another job:
 
 | Family | In Hermes | In Nerva | For the Hermes job |
@@ -37,6 +37,7 @@ another job:
 | `browser` | closes the owner's own browser and copies its signed-in profile | lends approved plans a browser with a profile of its own, or one you started for that | nothing: Nerva never opens your own profile |
 | `desktop` | opens the desktop app | shows and grants the permissions for controlling this desktop | open the Command Center in a browser, or start the [desktop host](../desktop/README.md) |
 | `import` | restores a backup archive | brings skills, persona, memory and tokens from another agent | `nerva backup restore BACKUP` |
+| `portal` | signs in to the provider and sends tools through its hosted gateway | lets your account there answer chats, where you chose it and after you agreed | nothing: no tool goes through a hosted gateway |
 | `tools` | switches tool groups per platform | shows what the tool loop just did | `nerva inspect jarvis --section tools` shows what an agent is offered; the setting `llm.platform_toolsets` chooses the tool groups of scheduled jobs |
 
 ## Not in Nerva
@@ -56,7 +57,6 @@ another job:
 | `gateway` | The hub runs the Telegram channel and the scheduler itself; there is no separate gateway process. | `python serve.py`, `nerva service install` to start it with the computer, `nerva pairing list` for who may write |
 | `gui` | A second name for the desktop app in Hermes. | See `desktop` above. |
 | `import-agent` | One command imports from every supported agent. | `nerva import plan --from claude-code` or `nerva import plan --from codex` |
-| `insights` | The totals are in the chat and in the HUD. | `/insights` in a chat |
 | `login` | Deprecated in Hermes too. | `nerva auth nous login`; keys of other providers go into **Integrations** in the HUD |
 | `logout` | It sits under the account it ends. | `nerva auth nous logout`; other keys are removed in **Integrations** in the HUD |
 | `migrate` | The commands sit under settings. | `nerva config migrate` |
@@ -64,7 +64,6 @@ another job:
 | `pause` | Another name. | `nerva estop engage` |
 | `peer` | Another name. The owner of the other hub decides about each task. | `nerva peers ask home "…"`; `nerva rooms status` for rooms shared by two hubs |
 | `plugins` | Another name, and other rules: the host never runs code of an extension in its own process. | `nerva extensions list` |
-| `portal` | Nerva signs in to the provider but routes no tools through its hosted gateway. | `nerva auth nous login` |
 | `proxy` | Nerva does not lend the owner's provider accounts to other programs. | Other programs can talk to Nerva: [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
 | `resume` | Another name. | `nerva estop resume` |
 | `serve` | The hub is started by its own script. | `python serve.py`, or `nerva profile start demo --port 8081` for a named profile |

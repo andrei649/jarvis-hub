@@ -50,8 +50,9 @@ class _RouteHub:
         self.calls.append(("GET", path, None))
         url = urlsplit(path)
         assert url.path == "/api/channels/pairing", path
-        status = parse_qs(url.query).get("status", [None])[0]
-        return self._answer(asyncio.run(self.routes.pairing_list(status=status)))
+        asked = parse_qs(url.query)
+        return self._answer(asyncio.run(self.routes.pairing_list(status=asked.get("status", [None])[0],
+                                                                 channel=asked.get("channel", [None])[0])))
 
     def post(self, path, body=None):
         body = body if body is not None else {}

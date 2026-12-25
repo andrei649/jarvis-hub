@@ -310,6 +310,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "plan", "loop", "proactive", "heartbeat", "bg", "agents",  # owner session commands
         "context", "compress",         # H412: the context meter, owner commands
         "topic", "retry", "branch", "open", "save", "insights",   # H064: conversation lifecycle, owner commands
+        "learn",                       # H417: a skill drafted from this conversation, an owner command
         "verify",                      # G5 (H023/H405): project verification, an owner command
         "worktree", "review", "delegations",   # G18 (H474, H404, H401): owner commands
         "pet", "hatch", "skin",        # H214/H238/H590/H052/H591: Petdex, Hatch-a-Pet & CLI skins (owner)

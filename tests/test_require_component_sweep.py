@@ -52,7 +52,7 @@ DELIBERATELY_UNCONVERTED = {
     ("commands.py", "command_catalog"),
     # What this one needs beside the component is wired when the hub starts, and its page shows
     # the sentence of the refusal ({"error": "not_ready", "detail": …}).
-    ("channel_config.py", "channel_activate"),
+    ("channel_config.py", "_switch"),
     ("analytics.py", "metrics_north_star"),
     ("analytics.py", "get_trace"),
     ("analytics.py", "clear_traces"),

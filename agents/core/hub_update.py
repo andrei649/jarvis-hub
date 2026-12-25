@@ -61,7 +61,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import getproxies
 
-from agents.core.env_config import env_str
+from agents.core.env_config import env_str, other_spelling
 
 logger = logging.getLogger("jarvis.hub_update")
 
@@ -267,7 +267,7 @@ def _way_in_the_files() -> dict[str, str]:
 def _one_answer(refused: tuple[str, ...], label: str, path: Path) -> None:
     """Both spellings of a variable with different values name no value (RB-2), and that is not "none declared"."""
     if name := next((name for name in _WAY_OUT if name in refused), None):
-        raise NoWayOut(f"{label} ({path}) sets {name.replace('JARVIS_', 'NERVA_', 1)} and {name} to different values: "
+        raise NoWayOut(f"{label} ({path}) sets {other_spelling(name)} and {name} to different values: "
                        "keep one of them, then run `nerva update repair`")
 
 

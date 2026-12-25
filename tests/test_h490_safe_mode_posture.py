@@ -246,6 +246,8 @@ _NUMBERS_NOT_FORCED = {
     "autonomy.night_start", "autonomy.night_end", "autonomy.calendar_lead_time",
     "autonomy.tech_scout_interval_hours", "ambient.generation", "ambient.quiet_hours_start",
     "ambient.quiet_hours_end",
+    # when the board says that a card waits, is late or goes round in circles; it starts and moves none
+    "llm.kanban_diag_blocked_hours", "llm.kanban_diag_ready_minutes", "llm.kanban_diag_block_cycles",
     # the owner's own alert thresholds
     "autonomy.finance_min_ron", "autonomy.finance_min_eur", "autonomy.health_min_sleep",
     "autonomy.health_min_hrv",

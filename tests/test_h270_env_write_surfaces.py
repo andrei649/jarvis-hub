@@ -307,6 +307,7 @@ ENV_WRITERS = {
     "agents/core/env_alias.py": "the second spelling of a variable the owner already set, and two fixed marks",
     "agents/core/env_provenance.py": "the owner's .env files and the administrator's pinned file, edited outside the hub",
     "agents/core/hermes_runtime/worker.py": "one fixed name, in the separate Hermes process",
+    "agents/core/hub_update.py": "the names of the declared way out alone, for the time of a repair, and put back after it",
     "agents/core/integration_keys.py": "a declared key or choice, checked against the policy",
     "agents/core/observability/reality_harness.py": "one fixed name, put back after the run",
     "serve.py": "fixed names, and values the owner's start already had, kept over a self-restart",

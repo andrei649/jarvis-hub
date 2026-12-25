@@ -4,7 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -249,3 +252,12 @@ def test_the_model_is_told_when_its_reply_is_read_in_a_terminal(chat_hub, monkey
     assert told == [True, False] and not session_runtime.in_terminal()
     assert "plain terminal" in build_operating_guidance(model="m", surface="cli")
     assert "plain terminal" not in build_operating_guidance(model="m", surface="web")
+
+
+def test_the_token_vocabulary_is_not_fetched_before_the_way_out_is_known(tmp_path):
+    """Importing the hub's modules reads no declaration of a proxy and asks the network for nothing."""
+    code = ("import agents.core.outbound as o; o.download = lambda *a, **k: print('FETCHED'); "
+            "import agents.core.orchestrator; from agents.core.llm import tokenizer; print(tokenizer._ENCODING is tokenizer._UNREAD)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "JARVIS_HOME": str(tmp_path / "data"), "TMPDIR": str(tmp_path)})
+    assert done.stdout.split() == ["True"], done.stderr[-2000:]

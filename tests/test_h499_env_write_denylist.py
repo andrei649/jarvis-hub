@@ -412,6 +412,7 @@ PLACES_IN_ENVIRON = {
     "agents/core/integration_keys.py": "asks the list at the write and again at the start",
     "agents/core/channel_config.py": "asks the list at the write and again at the start",
     "agents/core/env_provenance.py": "loads the .env files and the administrator's pins, which are set outside the hub",
+    "agents/core/hub_update.py": "the names of the declared way out alone, for the time of a repair, and put back after it",
     "agents/cli/nerva.py": "the profile this command was given, in its own process",
     "agents/core/hermes_runtime/worker.py": "a constant, in the worker's own process",
     "agents/core/observability/reality_harness.py": "a constant for one probe, put back after it",

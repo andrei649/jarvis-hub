@@ -45,7 +45,7 @@ def chat(tmp_path, monkeypatch):
     orch.memory.get_agent_context, orch.memory.get_history = empty, history
     orch.memory.conversation = SimpleNamespace(sessions={})
     async def prompt_history(*args, staged=False, **kwargs):
-        return SimpleNamespace(text="", publish=lambda: None) if staged else ""
+        return SimpleNamespace(text="", publish=lambda: None, after=empty) if staged else ""
     orch._history_for_prompt = prompt_history
     orch._build_agent_turn_text = Orchestrator._build_agent_turn_text.__get__(orch)
     orch._complete_llm_turn = Orchestrator._complete_llm_turn.__get__(orch)

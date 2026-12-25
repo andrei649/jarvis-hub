@@ -35,6 +35,7 @@ default list when it came in through a public door (:data:`PUBLIC_ROWS_SQL`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import sqlite3
@@ -312,6 +313,23 @@ def reader_hits(checkpoints: Any, hits: list) -> list:
     if _speaker() != GUEST:
         return hits
     return guest_hits(None, hits)
+
+
+#: How far down its list a search goes for a guest at most.
+DEEPEST = 2000
+
+
+async def reader_search(search: Any, checkpoints: Any, top_k: int) -> list:
+    """What *search* (``await search(k)``: the best k hits) finds for whoever the turn in flight speaks
+    for. When what they may not read fills the first *top_k* places it goes further down: a guest whose
+    question looks like many of the owner's messages still finds the shared facts below them."""
+    asked = top_k
+    while True:
+        hits = await search(asked)
+        kept = await asyncio.to_thread(reader_hits, checkpoints, hits)
+        if len(kept) >= top_k or len(kept) == len(hits) or len(hits) < asked or asked >= DEEPEST:
+            return kept[:max(0, top_k)]
+        asked = min(asked * 10, DEEPEST)
 
 
 def guest_hits(checkpoints: Any, hits: list) -> list:
@@ -637,5 +655,5 @@ async def outside_turn(orch: Any, text: str, *, channel: str, who: str, beside: 
 __all__ = ["GUEST_ROWS_SQL", "INTENT_WORDS", "OutsideRefused", "PUBLIC_ROWS_SQL", "SETTING", "STRANGERS_SQL", "bind_guest",
            "bind_person", "guest_hits", "guest_may_read", "guest_turn", "idle_public", "initialize", "isolation_on",
            "kept_apart", "may_see", "may_select", "move_guest", "newest_own", "outside_session", "outside_turn", "public_door", "public_session",
-           "reader_hits", "record", "request_principal", "shut_out", "signature", "speakers", "still_the_guests", "strangers_only",
+           "reader_hits", "reader_search", "record", "request_principal", "shut_out", "signature", "speakers", "still_the_guests", "strangers_only",
            "through", "without_words"]

@@ -332,7 +332,11 @@ def check_locks(root: Path) -> Check:
 
 def check_unfinished_update(root: Path, env=None) -> Check:
     """H695 — an update that was cut off, with the step it was at. The next start puts it right."""
-    record = update_repair.read_record(resolve_data_root(root, env) / "update" / "current.json")
+    try:
+        data = resolve_data_root(root, env)
+    except RuntimeError:         # which folder is meant is not known: data_root_writable says why
+        return Check("update_finished", WARN, "data_root_unknown", "not looked at: see the check of the data folder")
+    record = update_repair.read_record(data / "update" / "current.json")
     if record is None or not update_repair.is_cut_off(record):
         return _result("update_finished", True, "no_update_cut_off")
     if update_repair._working(record.get("runner")):

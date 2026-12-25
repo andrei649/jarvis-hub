@@ -158,7 +158,7 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "(test_the_model_setup_factory_refuses_every_non_loopback_destination)",
     ("agents/core/llm/tokenizer.py", "_vocabulary"):
         "GET of the token counter's public vocabulary, once per data folder, by the declared way out "
-        "(outbound.download, purpose download:token-vocabulary); refused in strict local mode; no prompt or image",
+        "(outbound.download, purpose download:vocabulary); refused in strict local mode; no prompt or image",
     ("agents/core/llm/tokenizer.py", "load_encoding"):
         "hands tiktoken the function above as its way to that vocabulary",
     # Every caller of a bare-client factory is checked too, not only the factory.

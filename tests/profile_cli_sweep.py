@@ -132,7 +132,7 @@ r skin show nerva-obsidian
 r skin render nerva-obsidian
 r skin validate skin.yaml
 r import sources --home old
-r import plan --from hermes --home old --only tokens --skills-dir old
+r import plan --from hermes --home old --only tokens --skills-dir old --overwrite-tokens
 w import apply --from hermes --home old --skills-dir old --only tokens --overwrite-tokens --update
 r import cleanup --from hermes --home old --archive-dir kept --apply --confirm
 r import preview-hermes --source-root @base/hermes --destination-root @base/nerva

@@ -1328,18 +1328,15 @@ class MemoryManager:
 
         H435: a remembered message is a copy of a conversation and has the same readers, so
         a guest's turn (its prompt or its ``search_memory`` call) gets none of the owner's."""
-        from ..session_access import reader_hits
+        from ..session_access import reader_search
 
         self._tidy()
         embedding = await self.embed(query_text)
         if embedding is not None and not self._fits(embedding):
             embedding = None                # the words and the facts still find what they can
-        hits = await self.hybrid_search(
-            embedding=embedding,
-            keyword=keyword if keyword is not None else query_text,
-            top_k=top_k,
-        )
-        return await asyncio.to_thread(reader_hits, getattr(self, "_checkpoint_mgr", None), hits)
+        words = keyword if keyword is not None else query_text
+        return await reader_search(lambda k: self.hybrid_search(embedding=embedding, keyword=words, top_k=k),
+                                   getattr(self, "_checkpoint_mgr", None), top_k)
 
     async def store_embedding(self, record_id: str, vector: list[float], metadata: dict = None, *,
                               generation: int | None = None, epoch: int | None = None) -> bool:

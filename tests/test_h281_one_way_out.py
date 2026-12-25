@@ -582,7 +582,7 @@ def test_the_words_of_the_token_counter_are_fetched_once_the_declared_way_and_ne
     copy.write_bytes(words)
     monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
     assert tokenizer._vocabulary(address, "a digest the library names") == words and len(declared.seen) == 3
-    assert "download:token-vocabulary" in json.dumps(EGRESS_MONITOR.snapshot(), default=str)
+    assert "download:vocabulary" in json.dumps(EGRESS_MONITOR.snapshot(), default=str)
 
 
 def test_a_client_that_is_new_takes_the_declared_way_or_says_why_not():

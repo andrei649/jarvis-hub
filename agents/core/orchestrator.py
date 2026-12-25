@@ -152,7 +152,6 @@ from datetime import UTC
 # Live-plugin classes + oauth helpers moved with the registry to PluginManager (CLN-2).
 
 logger = logging.getLogger("jarvis.orchestrator")
-load_encoding()   # while the hub starts: it can wait for the network, and a turn must not
 
 
 def _is_failed_agent_reply(agent_id: str | None, response: object) -> bool:
@@ -1041,6 +1040,9 @@ class Orchestrator:
         # Every hub entry point shares this constructor. Validate persisted
         # policy before constructing routers, services or provider clients.
         ensure_initialized()
+        # While the hub starts, because it can wait for the network and a turn must not; and not while
+        # this module is imported, because the .env files that name the way out are not read by then.
+        load_encoding()
         self.config = config
         self.agents: dict[str, Agent] = {}
         self.router = IntentRouter(config)
@@ -7904,6 +7906,7 @@ class Orchestrator:
 
         async def _summarize(prompt: str) -> str:
             from .llm.auxiliary_routes import generate_auxiliary
+            from .llm.job_selection import SelectionError
             max_tokens = int(self.get_setting(
                 "memory.compression_summary_max_tokens", 256) or 256)
             # H674: streamed, and cut after the inactivity deadline with nothing
@@ -7919,6 +7922,8 @@ class Orchestrator:
                     max_tokens=max_tokens, temperature=0.2,
                     summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)),
                     on_cloud=lambda: setattr(_summarize, "tier", "cloud-auxiliary"))
+            except SelectionError:
+                raise                       # the job's own model decides, and no other is looked for
             except RuntimeError as exc:
                 try:
                     there = router.local_backend is not None
@@ -7926,7 +7931,7 @@ class Orchestrator:
                     there = False
                 if not there:
                     from .compaction_hold import NoSummaryModel
-                    raise NoSummaryModel("no local model server") from exc
+                    raise NoSummaryModel(str(exc) or "no local model server") from exc
                 raise
 
         return _summarize

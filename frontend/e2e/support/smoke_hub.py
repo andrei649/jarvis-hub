@@ -31,6 +31,18 @@ sys.path.insert(0, str(REPO / "tests" / "support"))
 from fake_openai_server import FakeOpenAIServer  # noqa: E402 — found through the path above
 
 CLOSED = "http://127.0.0.1:9"
+#: What the model of this check always says (``e2e/smoke.spec.ts`` looks for it).
+ANSWER = "The smoke lamp is green."
+
+
+class OneAnswer(FakeOpenAIServer):
+    """The stand-in model, without its choice of an answer by the words of the prompt: what the hub
+    writes before the question changes with every release."""
+
+    def reply(self, system: str, prompt: str) -> str:
+        return ANSWER
+
+
 #: Beyond what the Workspace lane drops: any variable named like a key, and the machine's proxies.
 PRIVATE = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|PROXY", re.IGNORECASE)
 
@@ -73,7 +85,7 @@ def main(argv: list[str]) -> int:
     log = results / "smoke-hub.log"
     log.unlink(missing_ok=True)
     remove_old_runs()
-    with FakeOpenAIServer() as model, \
+    with OneAnswer() as model, \
             tempfile.TemporaryDirectory(prefix=RUN_PREFIX, ignore_cleanup_errors=True) as run_dir:
         return run_hub(hub_environment(Path(run_dir), port=port, model_url=model.url), log, "smoke_hub.py")
 

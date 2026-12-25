@@ -293,8 +293,11 @@ async def memory_consolidate(req: Request):
 async def _fused_recall(memory, q: str, top_k: int):
     """Embed *q* (when the manager can) and run fused recall; the vector arm
     degrades to keyword/graph-only when embedding fails or is absent."""
+    from agents.core.session_access import reader_search
+
     embedding = await memory.embed(q) if q and hasattr(memory, "embed") else None
-    return await _for_reader(await memory.hybrid_search(embedding=embedding, keyword=q or None, top_k=top_k))
+    return await reader_search(lambda k: memory.hybrid_search(embedding=embedding, keyword=q or None, top_k=k),
+                               getattr(get_orch(), "checkpoints", None), top_k)
 
 
 async def _for_reader(hits: list) -> list:

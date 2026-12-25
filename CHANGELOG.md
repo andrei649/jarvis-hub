@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `nerva doctor` runs again when a variable is set under both spellings with different values, which is one of the faults it is there to explain.
+- Somebody who uses your hub with their own sign-in finds the shared facts also when many of your own messages match the question better. Those were left out of the answer before, and nothing took their place.
+- The proxy that only your `.env` file names is used for the one file the hub fetches while it starts, the word list that counts tokens.
+- An example such as `https://user:API_KEY@example.com` is no longer taken for a sign-in and masked.
 - The HM rows of `BACKLOG.md` follow the closure record: `python scripts/hermes_closure.py build` ticks a family's row when nothing of it is left and otherwise names the requirements that are, and those that wait for the owner. `build --check` fails when a row says something else.
 - `scripts/backlog.py open --for agent|owner|decision` lists the open rows by who they wait for, `counts` gives the three numbers, and `tables list --for …` does the same for the tables. A row says it in its newest dated note; a row that waits for the owner links to its step in `docs/OWNER_TASKS.md`.
 - **Check on your own bot that a voice note is understood and answered aloud (H071).** `nerva channels trial telegram --steps voice`, or **voice check** in the Channels panel, asks you for a voice note and says how it was heard, which engine spoke the answer and how the clip arrived, or which part failed. A voice note is now heard in the language you set for speech (`voice.stt_language`); it was always taken for Romanian.

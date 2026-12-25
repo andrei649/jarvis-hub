@@ -384,7 +384,8 @@ async def test_a_finished_reply_is_never_kept_as_an_interrupted_answer(hub, case
         assert draft.instance
         with draft:
             turn = await _turn(hub, "stream", text, session=sid, on_token=draft.push, **how)
-        assert turn.reply and draft.size == 0 and notices == []
+        refused = ["context_refused"] if case == "a context that does not fit" else []         # H390: said beside it
+        assert turn.reply and draft.size == 0 and [notice["code"] for notice in notices] == refused
         with sqlite3.connect(tmp_path / "checkpoints.db") as db:
             assert db.execute("SELECT body FROM session_reply_fragments WHERE body != ''").fetchall() == []
     finally:
@@ -397,11 +398,11 @@ def _values(context):
     return {var.name: value for var, value in context.items()}
 
 
-#: Not scopes: a turn selects its conversation for the caller too (BUG-5), and leaves six notes
+#: Not scopes: a turn selects its conversation for the caller too (BUG-5), and leaves seven notes
 #: that the next turn replaces. Anything else still set after a turn is a scope left open.
 SELECTION = {orchestrator_module._active_session.name, orchestrator_module._session_is_shared.name}
 NOTES = {"jarvis_turn_named", "jarvis_turn_agents", "jarvis_turn_sources", "prompt_clock",
-         "nerva_history_exchange", "nerva_turn_refused_for_capacity"}
+         "nerva_history_exchange", "nerva_turn_refused_for_capacity", "nerva_prompt_parts"}
 
 
 @pytest.mark.asyncio(loop_scope="module")

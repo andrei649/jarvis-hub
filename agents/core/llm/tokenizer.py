@@ -40,7 +40,7 @@ def _vocabulary(address: str, _digest: str | None = None) -> bytes:
     if env_flag("JARVIS_STRICT_LOCAL", False):
         raise OSError("not fetched: everything stays local")
     words = b""
-    with outbound.download(address, "download:token-vocabulary", timeout=15.0) as body:
+    with outbound.download(address, "download:vocabulary", timeout=15.0) as body:
         for piece in body:
             words += piece
             if len(words) > _MAX_BYTES:

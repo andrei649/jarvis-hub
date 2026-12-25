@@ -466,8 +466,11 @@ class SecretScanner(BaseScanner):
         # `scheme://host/path` (no embedded creds) is no longer flagged.
         "db_connection_string": (r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^\s:/@]+:[^\s:/@]+@[^\s/]+", ThreatLevel.HIGH, "Database connection string"),
         # The sign-in of a web address, a proxy's above all (H281): https://name:VALUE@host. Not a
-        # placeholder such as name:password@ in a line that explains how to write one.
-        "url_login": (r"""(?<=://)[^\s:/@"'<>{}$*]{0,80}:(?!(?:password|passwd|parola|secret)@)[^\s:/@"'<>{}$*]{6,200}@(?=[^\s/@])""",
+        # placeholder such as name:password@ or name:API_KEY@ in a line that explains how to write one,
+        # and not a list that goes on behind a port of this computer (http://localhost:3000,me@example.com).
+        "url_login": (r"""(?<=://)(?!(?i:localhost|127(?:\.\d{1,3}){3}):\d{1,5}[,;])[^\s:/@"'<>{}$*]{0,80}:"""
+                      r"""(?!(?i:(?:my|your|the|user|db|api|auth|access)?[-_]?(?:pass|passwd|password|parola|secret|token|key))@)"""
+                      r"""[^\s:/@"'<>{}$*]{6,200}@(?=[^\s/@])""",
                       ThreatLevel.HIGH, "Sign-in in a web address"),
         "private_key": (r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", ThreatLevel.CRITICAL, "Private key"),
         "slack_token": (r"xox[bpors]-[A-Za-z0-9\-]{10,}", ThreatLevel.HIGH, "Slack token"),

@@ -12,9 +12,9 @@ test('a chat turn is answered by the hub and is still there after a reload', { t
   await page.locator('[data-composer-send]').first().click();
 
   const asked = page.locator('[data-turn="owner"]').filter({ hasText: question });
-  // the turn right after the question, with the loopback model's fixed answer (tests/support/fake_openai_server.py)
+  // the turn right after the question, with the loopback model's one answer (e2e/support/smoke_hub.py)
   const reply = asked.locator('xpath=following-sibling::*[1][@data-turn="reply"]').locator('[data-turn-body]')
-    .filter({ hasText: 'I could not find this in the company documents.' });
+    .filter({ hasText: 'The smoke lamp is green.' });
   await expect(asked).toBeVisible();
   await expect(reply).toBeVisible({ timeout: 30_000 });
 
