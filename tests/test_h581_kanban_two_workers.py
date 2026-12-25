@@ -15,8 +15,12 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,7 +28,8 @@ from fastapi.testclient import TestClient
 from agents.cli import kanban_watch
 from agents.cli.client import HubUnavailable
 from agents.cli.nerva import Context, main
-from agents.core.autonomy.queue import TaskStatus
+from agents.core import profile_endpoint
+from agents.core.autonomy.queue import TaskQueueError, TaskStatus
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore, register_file_tools
 from agents.core.kanban import dashboard_api
 from agents.core.kanban.context import KanbanContext, current_context, kanban_scope
@@ -159,6 +164,27 @@ async def test_a_card_that_cannot_start_keeps_no_other_card_waiting(house, work,
     said = await house.says("dispatch")
     assert f"{later}: blocked" in said and f"{asked}: not started." in said and "JARVIS_FILE_ROOTS" in said, said
     assert held(house, stale) == [], "only a card that a date let go on has it written down"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_question_and_a_review_without_its_agent_are_written_on_the_card_too(house, monkeypatch):
+    refused, reviewed = await house.add("sweep"), await house.add("mop")
+    await house.says("schedule", refused, "--ids", reviewed, "--at", "+1h")
+    with kanban_scope(KanbanContext(house.controller.home, "owner", can_mutate=True)), kb.connect_closing() as conn:
+        kb._append_event(conn, reviewed, "blocked", {"source_status": "review"})     # it was parked out of its review
+        conn.execute("UPDATE tasks SET assignee = 'gone' WHERE id = ?", (reviewed,))
+        conn.commit()
+
+    def refuse(**_kwargs):
+        raise TaskQueueError("kernel denied classified task: not this agent")
+
+    monkeypatch.setattr(house.orch.autonomy, "govern_enqueue", refuse)
+    house.ahead = 3700
+    for _ in range(3):
+        await house.controller.tick()
+    assert house.status(reviewed) == "review" and house.queue.list() == []
+    assert (held(house, refused), held(house, reviewed)) == (["kernel_or_policy_refused"], ["unknown_profile"])
+    assert f"{refused}: not started. Nerva's rules for actions refused" in await house.says("dispatch")
 
 
 @pytest.mark.asyncio
@@ -426,6 +452,59 @@ def test_the_terminal_follows_one_board_over_a_restart_without_a_gap_or_a_repeat
     for bad in ("nan", "0", "-1", "inf"):
         code, _, err = _run(_Line(client, [None]), "watch", f"--interval={bad}")
         assert code == 2 and "seconds" in err
+
+
+@pytest.mark.parametrize("same_port", [True, False])
+def test_the_terminal_finds_a_named_profile_again_after_its_restart(tmp_path, monkeypatch, same_port):
+    """Its hub is a new run then, perhaps on another port, and has no address while it is away."""
+    environ = {"JARVIS_PROFILE": "work", "JARVIS_HOME": str(tmp_path)}
+    profile_endpoint.data_root(environ).mkdir(parents=True)
+    state, up, asked = SimpleNamespace(), [], []
+
+    class Hub(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            answer = {}
+            if self.path != "/healthz":
+                asked.append(parse_qs(urlsplit(self.path).query).get("since"))
+                answer = {"board": "default", "cursor": len(asked), "more": False, "events": []}
+            self.send_response(502 if answer and len(asked) == 4 else 200)              # a proxy whose hub is gone
+            self.send_header(profile_endpoint.HEADER, state.profile_run)
+            self.end_headers()
+            self.wfile.write(json.dumps(answer).encode())
+
+    def start(port=0):
+        server = ThreadingHTTPServer(("127.0.0.1", port), Hub)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        record = profile_endpoint.publish(state, environ, server.server_address[1])
+        record.__enter__()
+        up.append((server, record))
+
+    def stop():
+        server, record = up.pop()
+        record.__exit__(None, None, None)
+        server.shutdown()
+        server.server_close()
+        return server.server_address[1]
+
+    def pause(_seconds):
+        if not steps:
+            raise KeyboardInterrupt
+        steps.pop(0)()
+
+    steps = [lambda: ports.append(stop()), lambda: None, lambda: start(ports[0] if same_port else 0),
+             lambda: None, lambda: None, lambda: None]
+    ports, err = [], io.StringIO()
+    monkeypatch.setattr(kanban_watch.time, "sleep", pause)
+    start()
+    try:
+        code = main(["kanban", "watch"], context=Context(environ=environ, out=io.StringIO(), err=err))
+    finally:
+        stop()
+    assert code == 0 and err.getvalue().count("answers again") == 2, err.getvalue()
+    assert asked == [None, ["1"], ["2"], ["3"], ["3"]], "it goes on from where it was"
 
 
 def test_a_page_of_events_is_the_owners_and_of_one_board_that_exists(active):  # noqa: F811

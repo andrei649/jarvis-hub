@@ -11,7 +11,7 @@ import sys
 import time
 from urllib.parse import urlencode
 
-from .client import HubUnavailable
+from .client import HubError, HubUnavailable, ProfileHubNotFound
 
 LEAST_S, MOST_S = 0.2, 3600.0
 
@@ -42,14 +42,16 @@ def follow(ns, ctx) -> int:
     asked = {"task_id": ns.task_id, "since": 0} if tail else {
         "assignee": ns.assignee, "tenant": ns.tenant, "kinds": ns.kinds}
     asked = {"board": ns.board, **asked}
-    client, begun, away = ctx.client(), False, False
+    begun, away = False, False
     try:
         while True:
             try:
-                page = client.get("/api/kanban/events?" + urlencode({k: v for k, v in asked.items() if v is not None}))
-            except HubUnavailable:
-                if not begun:
+                page = ctx.client().get("/api/kanban/events?" + urlencode({k: v for k, v in asked.items() if v is not None}))
+            except HubError as exc:
+                # 502 and 504 are the answer of a proxy whose hub is gone.
+                if not begun or not (isinstance(exc, (HubUnavailable, ProfileHubNotFound)) or exc.status in (502, 504)):
                     raise
+                ctx._client = None                               # a named profile comes back as another run, on any port
                 if not away:
                     ctx.err.write("The hub does not answer. This goes on when it does; Ctrl+C ends it.\n")
                 away = True

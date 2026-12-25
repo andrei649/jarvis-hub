@@ -157,7 +157,7 @@ card, so it survives a restart and a board archive, and the newest event replace
 
 `tick()` proposes on the default board, and on the others only the cards of `wakes.gone_on`: a date let them go on, and
 they are not done. A card that cannot start (`start_refusal`, or `store.worker_input` raises: a folder outside the file
-roots, an archived project) is left with its reason in `skipped` and does not stop the pass for the others; a dated one
+roots, an archived project; or the kernel or the policy refuses to ask) is left with its reason in `skipped` and does not stop the pass for the others; a dated one
 gets a `start_held` event, once for each reason in a row. `preview_board` asks the same questions. A pass nobody asked
 for (`by_hub`) leaves a card alone whose proposal the owner rejected, until its input or its history changes.
 

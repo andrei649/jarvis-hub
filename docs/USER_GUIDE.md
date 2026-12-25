@@ -702,8 +702,8 @@ import the archive again.
   way, and the card is proposed again.
 - With agent work on (`llm.kanban_dispatch` and the agent tool loop) Nerva then asks you to approve its worker, on
   whichever board the card is. (Cards without a date are only asked for by themselves on the default board; on another
-  one press **Dispatch**.) When it cannot be started, because it has no agent, its folder may not be used, or its last
-  attempt has to rest, the card's history says why, and the other cards go on. Put that right and it is asked for.
+  one press **Dispatch**.) When it cannot be started, because it has no agent, its folder may not be used, its last
+  attempt has to rest, or Nerva's rules for actions refuse its worker, the card's history says why, and the other cards go on. Put that right and it is asked for.
   When every place is taken (`llm.kanban_max_workers`), it waits for one.
 - When you say no, Nerva does not ask again by itself until something on the card changes or its next date comes. To be
   asked now, press **Dispatch** or type `nerva kanban dispatch`.

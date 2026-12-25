@@ -54,6 +54,9 @@ HELD = {
     "active_pr": ("A comment of the last day links a pull request, so its work is not started a second time. "
                   "Give the card to the agent that goes on with it."),
 }
+#: The same for a card whose worker the kernel or the policy does not even let be asked for.
+REFUSED = ("kernel_or_policy_refused", ("Nerva's rules for actions refused a worker for this card, so you were not asked "
+                                        "for it. See what its agent may do."))
 logger = logging.getLogger(__name__)
 
 
@@ -955,7 +958,8 @@ class KanbanDispatcher:
                 and (t.id in pending or counts[t.assignee] < agent_cap)
             ]
             continuations = [task for task in kb.list_tasks(conn, status="blocked") if task.id in resumes]
-            tasks = available[:1] + continuations + ready + available[1:]
+            # A review whose agent is gone cannot start either, and is told like the other cards.
+            tasks = available[:1] + continuations + ready + available[1:] + [t for t in reviews if t.assignee not in profiles]
             queued, skipped, dated = [], [], wakes.gone_on(conn)
 
             def leave(task, refusal):
@@ -1041,6 +1045,7 @@ class KanbanDispatcher:
                         store.finish(
                             conn, record["id"], state="refused", error="kernel_or_policy_refused"
                         )
+                        leave(task, REFUSED)
                         continue
                     q = queue.get(qid)
                 if (
