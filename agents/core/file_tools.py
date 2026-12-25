@@ -562,6 +562,8 @@ def _warn_refused_roots(setting: str, scope: FileScope) -> FileScope:
         key = (setting, str(root))
         if key not in _warned_state_roots and _is_denied_system_or_hub_state(root):
             _warned_state_roots.add(key)
+            # FP: logs the setting name and folder path only, no credential material.
+            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.warning(
                 "%s lists %s, which is a system or credential folder or part of Nerva's own "
                 "state, so the file tools refuse everything in it. In the data root they open "

@@ -1317,6 +1317,8 @@ async def _forget_credentials(name: str) -> dict:
             result = await oauth_client.sign_out(name, forget=True)
             out.update(signed_out=True, oauth_revoked=result.get("revoked"), oauth_held=result.get("held"))
         except Exception as exc:
+            # FP: logs the exception type only, no token material.
+            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.warning("MCP OAuth sign-out failed (type=%s)", type(exc).__name__)
             out.update(signed_out=False, oauth_revoked=getattr(exc, "revoked", None))
     return out
