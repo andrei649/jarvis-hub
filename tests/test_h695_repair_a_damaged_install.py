@@ -41,6 +41,8 @@ def built(tmp_path_factory):
     """The install as version 1, with version 2 published."""
     tmp = tmp_path_factory.mktemp("install")
     env = _env(tmp / "home")
+    if "USERPROFILE" in env:                 # where pip on Windows looks for the owner's pip.ini
+        env["USERPROFILE"] = env["HOME"]
     (tmp / "home").mkdir()
     registry = tmp / "simple"
     base_1, base_2 = (_wheel(registry, "nerva-base", v, "nerva_base") for v in ("1.0", "2.0"))
@@ -374,7 +376,9 @@ def ways(monkeypatch, tmp_path):
     monkeypatch.setattr(hub_update, "repo_root", lambda: tmp_path)
     (tmp_path / hub_update_apply.DEPENDENCY_LOCK).write_text(f"base==1.0 --hash=sha256:{'0' * 64}\n", encoding="utf-8")
     monkeypatch.setattr(hub_update_apply, "_pip_environment_ready", lambda log: True)
-    shows = "import json, os; print('ENV', json.dumps(dict(os.environ)))"
+    # not the whole environment: a line of the update's log has a limit, and Windows has long lists of folders
+    shows = ("import json, os; print('ENV', json.dumps({k: v for k, v in os.environ.items() "
+             "if 'PROXY' in k.upper() or k.startswith(('GIT_', 'PIP_')) or 'pass' '-word' in v}))")
     monkeypatch.setattr(hub_update_apply, "_pip_argv", lambda lock: [sys.executable, "-c", shows, "install", str(lock)])
     monkeypatch.setattr(hub_update, "_git_argv", lambda *args: [sys.executable, "-c", shows, *args])
 

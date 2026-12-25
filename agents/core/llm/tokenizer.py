@@ -29,7 +29,9 @@ def _vocabulary(address: str, _digest: str | None = None) -> bytes:
     from agents.core.persistence.private_file import atomic_private_write
 
     kept = data_path(VOCABULARY_FILE)
-    of_the_library = Path(tempfile.gettempdir()) / "data-gym-cache" / hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 - the library names its copy so
+    name = hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()
+    of_the_library = Path(tempfile.gettempdir()) / "data-gym-cache" / name
     for copy in (kept, of_the_library):
         with contextlib.suppress(OSError):
             words = copy.read_bytes()

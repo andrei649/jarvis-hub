@@ -244,10 +244,10 @@ def test_a_hub_that_launchd_started_never_takes_its_own_agent_out_which_would_en
         timer.arm(AT, ["/python", "jobs"])                  # and it sets another time while it runs
         (path,) = folder.iterdir()                          # one agent is left for the next login
         assert path.stem != own and plistlib.loads(path.read_bytes())["Label"] == path.stem
-        assert {argv[-1].rpartition("/")[2].removesuffix(".plist") for argv in ran} == {path.stem}
+        assert {Path(argv[-1]).name.removesuffix(".plist") for argv in ran} == {path.stem}
     ran.clear()
     timer.disarm()
-    assert list(folder.iterdir()) == [] and [argv[-1].rpartition("/")[2] for argv in ran] == [path.stem]
+    assert list(folder.iterdir()) == [] and [Path(argv[-1]).name for argv in ran] == [path.stem]
 
 
 def test_windows_gets_a_task_that_wakes_the_computer_and_runs_late(ran, tmp_path, monkeypatch):
