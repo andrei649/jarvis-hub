@@ -1018,6 +1018,15 @@ def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> s
     return str(spent).rstrip(".") if spent else None
 
 
+def cloud_member(router: Any, spec: str) -> tuple[str, str]:
+    """``(provider, model)`` a cloud member of a Mixture-of-Agents preset stands for on this hub."""
+    prefix, _, model = spec.partition(":")
+    provider, slot = {"gemini": ("gemini", "_gemini_model"), "claude": ("anthropic", "_claude_model"),
+                      "anthropic": ("anthropic", "_claude_model")}.get(
+                          prefix.lower(), (getattr(router, "_compatible_provider_id", "") or "compatible", "_compatible_model"))
+    return provider, model or str(getattr(router, slot, "") or "")
+
+
 def committee_problem(router: Any, name: str, *, allowed: bool) -> str | None:
     """Why the preset *name* cannot answer a chat message now, or None. A cloud member is held to
     the same switch and limits as that model chosen alone."""
@@ -1029,11 +1038,7 @@ def committee_problem(router: Any, name: str, *, allowed: bool) -> str | None:
         return f"there is no Mixture-of-Agents preset named {name[:64]}"
     for spec in dict.fromkeys((*preset.proposers, preset.aggregator)):
         if not moa._spec_is_local_only(spec):
-            prefix, _, model = spec.partition(":")
-            slot = {"gemini": ("gemini", "_gemini_model"), "claude": ("anthropic", "_claude_model"),
-                    "anthropic": ("anthropic", "_claude_model")}.get(
-                        prefix.lower(), (getattr(router, "_compatible_provider_id", "") or "compatible", "_compatible_model"))
-            problem = cloud_problem(router, slot[0], model or str(getattr(router, slot[1], "") or ""), allowed=allowed)
+            problem = cloud_problem(router, *cloud_member(router, spec), allowed=allowed)
             if problem:
                 return f"its member {spec} cannot be asked: {problem}"
         try:

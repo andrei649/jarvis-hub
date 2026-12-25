@@ -339,9 +339,10 @@ async def _choose(orch: Any, card: ModelCard, ctx: Any, number: int, *, confirme
         chosen = await runtime_commands.choose_model(orch, choice.model, "session", named=choice.provider)
         if await asyncio.to_thread(runtime.stays_local, **chosen):
             return await _settle(orch, card, ctx, chosen)
+        models = await asyncio.to_thread(runtime_commands.cloud_models, orch, chosen)
         findings = await asyncio.to_thread(selection_guards.evaluate, [
-            selection_guards.Choice("chat model", chosen["provider"], chosen["model"])])
-        told = (f"{chosen['provider']}:{chosen['model']}", await runtime_commands.leaves_words(chosen),
+            selection_guards.Choice("chat model", provider, model) for provider, model in models])
+        told = (f"{chosen['provider']}:{chosen['model']}", await runtime_commands.leaves_words(chosen, models),
                 *(found.message for found in findings))
         if not confirmed or card.asking != number or card.asked != told:
             # Also when what was confirmed is no longer what would happen: a price or a policy changed.

@@ -352,6 +352,28 @@ def test_a_cloud_model_is_used_only_after_a_second_tap_that_names_where_messages
     assert cloud.wire
 
 
+def test_a_preset_with_a_cloud_member_asks_with_that_members_price_and_warnings(hub, monkeypatch):
+    cost = settings_db.get_value(*selection_guards.COST_SETTING)
+    hub.client.portal.call(Cloud().attach, hub.orch)
+    settings_db.put_category("llm", {"chat_cloud_models": True})
+    settings_db.put_category(selection_guards.COST_SETTING[0], {selection_guards.COST_SETTING[1]: 1})
+    hub.orch.load_runtime_settings()
+    moa.save_preset(moa.validate_preset("mixed", proposers=["ollama:model-01", "gemini"], aggregator="gemini:gemini-2.5-pro"))
+    try:
+        card = ask_for_models(hub)
+        card.tap("Several models together")
+        card.tap("mixed")
+        assert "Use moa:mixed in this conversation?" in card.text and "leave this machine" in card.text
+        for member in ("gemini-2.5-flash", "gemini-2.5-pro"):                   # the first is what "gemini" means here
+            assert f"gemini:{member}: List price $" in card.text and f"{member} costs $" in card.text
+        assert chosen(hub) == []
+        card.tap("Use it")
+    finally:
+        moa.delete_preset("mixed")
+        settings_db.put_category(selection_guards.COST_SETTING[0], {selection_guards.COST_SETTING[1]: cost})
+    assert chosen(hub) == [{"provider": "moa", "model": "mixed"}]
+
+
 def test_a_vendor_that_may_train_on_messages_is_accepted_only_with_an_audit_row(hub, monkeypatch):
     hub.client.portal.call(Cloud().attach, hub.orch)
     settings_db.put_category("llm", {"chat_cloud_models": True})

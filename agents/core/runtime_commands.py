@@ -374,10 +374,25 @@ def back_to_routing(ctx: Any) -> str:
     return _forget_model(ctx, runtime.default_store(), "default", "session")
 
 
-async def leaves_words(choice: dict[str, str]) -> str:
-    """What a choice that sends messages off this machine does, and its price, before it is made."""
+def cloud_models(orch: Any, choice: dict[str, str]) -> list[tuple[str, str]]:
+    """``(provider, model)`` of each model off this machine that a cloud *choice* asks: itself, or
+    the cloud members of a preset."""
+    if choice["provider"] != runtime.COMMITTEE:
+        return [(choice["provider"], choice["model"])]
+    from .llm.moa import _spec_is_local_only, get_preset
+
+    preset = get_preset(choice["model"])
+    members = (*preset.proposers, preset.aggregator) if preset is not None else ()
+    return list(dict.fromkeys(runtime.cloud_member(getattr(orch, "llm_router", None), spec)
+                              for spec in members if not _spec_is_local_only(spec)))
+
+
+async def leaves_words(choice: dict[str, str], models: list[tuple[str, str]]) -> str:
+    """What a choice that sends messages off this machine to *models* does, and what each of them
+    costs, before it is made."""
     if choice["provider"] == runtime.COMMITTEE:
-        return await _committee_words(choice["model"])
+        return "\n".join([await _committee_words(choice["model"]), *(
+            f"{provider}:{model}:{_price_words({'provider': provider, 'model': model})}" for provider, model in models)])
     return ("Your messages in this conversation would leave this machine for "
             f"{runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}." + _price_words(choice))
 
