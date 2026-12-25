@@ -83,6 +83,7 @@ import React, { useState } from 'react';
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act, inpS } from '../panel-kit';
 import { todoTree } from '../todo-tree';
 import { LABEL } from '../theme/type';
+import { showStamp } from '../clock';
 
 /* The backend's own words, never ours. apiPost throws on 4xx/5xx and rides the parsed refusal
    body along on `err.body` (api/client.ts:104), so the real `error`/`detail` string is reachable
@@ -259,7 +260,7 @@ export function MissionCanvasPanel() {
                           <span style={{ ...noteS, color: 'var(--ink-2)' }}>{s.title || '(untitled step)'}</span>
                           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
                             <Tag c={stepColor(s.status)}>{s.status}</Tag>
-                            {s.ended_at && <Tag>{String(s.ended_at)}</Tag>}
+                            {s.ended_at && <Tag>{showStamp(s.ended_at)}</Tag>}
                           </span>
                         </Row>
                         {s.result != null && (

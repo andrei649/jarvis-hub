@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from urllib.parse import quote
+
+from . import owner_time
 
 INBOUND = "/api/admin/mcp/inbound"
 SETTINGS = "/api/admin/settings/mcp"
@@ -116,7 +117,7 @@ def _show(ctx, reply: dict) -> None:
         if kept:
             ctx.say(f"  answers of {', '.join(kept)} go to the program that asks, which may send them to a cloud model")
     for row in reply.get("clients") or []:
-        until = time.strftime("%Y-%m-%d", time.localtime(row["expires_at"]))
+        until = owner_time.shown(row["expires_at"], "%Y-%m-%d")
         ctx.say(f"  {_clean(row['id'], 32):<18} {_clean(row['subject'], 40)}, until {until}")
 
 

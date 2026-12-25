@@ -106,4 +106,9 @@ async def schedule_parse(req: Request):
     except ValueError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=422)
     result = parse_schedule(text, zone=zone)
+    if romanian := result.pop("error_ro", None):
+        from agents.core import owner_language
+
+        if await asyncio.to_thread(owner_language.of, text) == owner_language.ROMANIAN:
+            result["error"] = romanian
     return nocache_json(result, status_code=200 if result.get("ok") else 422)

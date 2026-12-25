@@ -664,6 +664,7 @@ def _status(ctx: CommandContext) -> str:
     backend = getattr(getattr(orch, "llm_router", None), "name", None) or "none"
     agents = getattr(orch, "agents", None) or {}
     state = estop.get_state()
+    from . import owner_clock
     from .autonomy.mode import global_mode
 
     mode = global_mode(orch)     # H484: what the policy runs, never the raw setting
@@ -671,7 +672,7 @@ def _status(ctx: CommandContext) -> str:
         f"Nerva {__version__} — backend {backend}, {len(agents)} agents loaded",
         f"autonomy mode: {mode}",
         (
-            f"e-stop: ENGAGED since {state.get('engaged_at') or '?'} — {state.get('reason') or 'no reason given'}"
+            f"e-stop: ENGAGED since {owner_clock.stamp(state.get('engaged_at') or '?')} — {state.get('reason') or 'no reason given'}"
             if state is not None
             else "e-stop: not engaged"
         ),
@@ -958,29 +959,53 @@ async def _queue(ctx: CommandContext) -> str:
     return "\n".join(lines)
 
 
+#: The states /jobs writes, in Romanian; one that is not here is shown as it is.
+_JOB_WORDS_RO = {"paused": "în pauză", "on": "activ", "off": "oprit", "ok": "reușită", "failed": "eșuată", "skipped": "omisă",
+                 "unknown": "necunoscută", "pending": "în curs", "fresh": "merge", "waiting": "așteaptă primul apel",
+                 "stale": "nu a mai dat semnal", "stopped": "oprit", "unavailable": "indisponibil"}
+
+
 def _jobs(ctx: CommandContext) -> str:
     runner = getattr(ctx.orch, "jobs", None)
     if runner is None:
         return "Scheduled jobs are not available on this hub."
+    from . import owner_clock, owner_language
+
+    romanian = owner_language.of_the_pages() == owner_language.ROMANIAN
+
+    def shown(stored: str) -> str:                      # stored in UTC; told on the owner's clock (H284)
+        return owner_clock.stamp(stored, "%d.%m.%Y %H:%M" if romanian else "%Y-%m-%d %H:%M")
+
     jobs = runner.store.list()
+    if not jobs and romanian:
+        return ("Nicio sarcină programată. O pornești cu /remind <când> | <mesaj> "
+                "sau alegi una gata făcută cu /suggestions ori /blueprint.")
     if not jobs:
         return ("No scheduled jobs. The owner can arm one with /remind <when> | <message>, "
                 "or pick a ready-made one with /suggestions or /blueprint.")
     lines = []
     for job in jobs:
         state = "paused" if job.paused_reason else ("on" if job.enabled else "off")
-        last = f"last {job.last_status} {job.last_run_at}" if job.last_status else "never ran"
+        last = f"last {job.last_status} {shown(job.last_run_at)}" if job.last_status else "never ran"
+        if romanian:
+            state = _JOB_WORDS_RO.get(state, state)
+            last = (f"ultima rulare: {_JOB_WORDS_RO.get(job.last_status, job.last_status)}, {shown(job.last_run_at)}"
+                    if job.last_status else "nu a rulat încă")
         lines.append(f"{job.id} · {state} · {job.schedule_text} · {job.name} ({last})")
     if runner.scheduler_alive():
         from .scheduler_health import read_owner, read_pulse
 
         pulse = read_pulse(runner._scheduler())
-        lines.append(f"scheduler: {pulse['state']} · checked {pulse['observed_at']}")
+        checked = shown(pulse["observed_at"])
+        lines.append(f"planificator: {_JOB_WORDS_RO.get(pulse['state'], pulse['state'])} · verificat {checked}" if romanian
+                     else f"scheduler: {pulse['state']} · checked {checked}")
         owner = read_owner(runner._scheduler(), runner.store)
         if owner["state"] == "other_process" and not owner["expected"]:
-            lines.append("warning: another process owns this profile's scheduler; see nerva jobs doctor")
+            lines.append("atenție: alt proces ține planificatorul acestui profil; vezi nerva jobs doctor" if romanian
+                         else "warning: another process owns this profile's scheduler; see nerva jobs doctor")
     else:
-        lines.append("scheduler: NOT RUNNING — nothing will fire")
+        lines.append("planificator: NU RULEAZĂ — nimic nu va porni" if romanian
+                     else "scheduler: NOT RUNNING — nothing will fire")
     return "\n".join(lines)
 
 
@@ -990,6 +1015,12 @@ def _remind(ctx: CommandContext) -> str:
         return "Scheduled jobs are not available on this hub."
     when, sep, message = ctx.args.partition("|")
     when, message = when.strip(), message.strip()
+    from . import owner_language
+
+    romanian = owner_language.of(when) == owner_language.ROMANIAN
+    if (not sep or not when or not message) and romanian:
+        return ("Folosire: /remind <când> | <mesaj>, de exemplu /remind în fiecare zi la 7 | ședința în 15 minute "
+                "sau o singură dată: /remind peste 30 de minute | pauză, /remind mâine la 9 seara | sună la bancă")
     if not sep or not when or not message:
         return ("Usage: /remind <when> | <message> — e.g. /remind every weekday at 7 | stand-up in 15 minutes, "
                 "or once: /remind in 30m | stretch, /remind tomorrow at 9 | call the bank")
@@ -1004,7 +1035,11 @@ def _remind(ctx: CommandContext) -> str:
             **answer_here(ctx.principal),
         )
     except ValueError as exc:
-        return f"Could not arm that: {exc}"
+        return (f"Nu am programat nimic: {owner_language.reason(exc, when)}" if romanian
+                else f"Could not arm that: {exc}")
+    if romanian:
+        return (f"Programat {job.id}: {confirmation} — {message}. {answers_in(runner, job, romanian=True)}"
+                "/jobs le arată pe toate; din HUD sau cu `nerva jobs` o pui în pauză ori o ștergi.")
     return (f"Armed {job.id}: {confirmation} — {message}. {answers_in(runner, job)}"
             "/jobs lists it; the HUD or `nerva jobs` can pause or delete it.")
 

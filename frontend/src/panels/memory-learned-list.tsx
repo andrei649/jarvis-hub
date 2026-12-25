@@ -2,6 +2,7 @@
    Each row carries the exact node id, and its actions are the canvas menu's. */
 import React from 'react';
 import type { GNode } from './memory-graph-layout';
+import { showDate } from '../clock';
 
 const KIND = { memory: 'entity', note: 'learned', skill: 'skill' } as const;
 
@@ -12,7 +13,7 @@ export function LearnedList({ nodes, unread, selectedId, when, onSelect, onActio
   const dated = nodes.filter(n => n.ts !== null);
   const undated = nodes.filter(n => n.ts === null);
   const row = (n: GNode) => <li key={n.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline', padding: '2px 0' }}>
-    <span style={{ flex: '0 0 auto', color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', minWidth: 62 }}>{n.ts === null ? 'no date' : when(n.ts).slice(0, 10)}</span>
+    <span style={{ flex: '0 0 auto', color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', minWidth: 62 }}>{n.ts === null ? 'no date' : showDate(n.ts * 1000) || when(n.ts)}</span>
     <span style={{ flex: '0 0 auto', color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', minWidth: 44 }}>{KIND[n.kind]}</span>
     <button className={'tool-btn' + (n.id === selectedId ? ' on' : '')} aria-pressed={n.id === selectedId} title={n.entryId || undefined}
       style={{ flex: '1 1 auto', minWidth: 0, textAlign: 'left', justifyContent: 'flex-start', whiteSpace: 'normal', overflowWrap: 'anywhere' }}

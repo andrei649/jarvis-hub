@@ -15,6 +15,7 @@ import { defineStrings, fmt, langOf, pick, type Lang } from '../frame/strings';
 import { validProfiles, type Profile, type Profiles } from '../frame/ProfilePicker';
 import { Card, Row, Tag, inpS, note } from '../panel-kit';
 import { useAppearanceContext } from '../theme/appearance-context';
+import { showStamp } from '../clock';
 
 export const PROFILES_PATH = '/api/admin/local-profiles';
 
@@ -303,7 +304,7 @@ function Managed({ lang, profile, own, round, keys, say }: { lang: Lang; profile
                 <button type="submit" className="tool-btn" disabled={busy || !renaming.title.trim()}>{s.save}</button>
                 <button type="button" className="tool-btn" onClick={() => setRenaming(null)}>{s.cancel}</button>
               </form>
-            : <><strong>{title}</strong><span style={note}>{text(row.started_at)}</span>
+            : <><strong>{title}</strong><span style={note}>{showStamp(text(row.started_at))}</span>
               {button(s.rename, title, () => setRenaming({ id, title: text(row.title) }))}
               {button(label, title, () => void act('sessions', archived ? 'unarchive' : 'archive', label, title, { id }))}</>}
           </Row>;

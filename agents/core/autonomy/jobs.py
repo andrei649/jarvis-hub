@@ -48,14 +48,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agents.core import owner_clock, reply_attachments
+from agents.core import owner_clock, owner_language, reply_attachments
 from agents.core.first_action import note_decision
 from agents.core.paths import data_path
 
 from ..channels import media_delivery
 from ..security.store_seal import SealedConnection, seal_earlier, unopened
 from .audit_sink import ActionAuditSink
-from .nl_schedule import parse_schedule
+from .nl_schedule import cron_in_romanian, parse_schedule
 from .schedule_timezone import app_schedule_timezone
 
 logger = logging.getLogger("jarvis.autonomy.jobs")
@@ -383,6 +383,14 @@ def fires_per_day(cron: str) -> float:
     return float(_field_values(minute, 0, 59) * _field_values(hour, 0, 23))
 
 
+class ScheduleRefused(ValueError):
+    """A schedule nobody can arm. ``romanian`` is the same reason in Romanian."""
+
+    def __init__(self, reason: str, romanian: str) -> None:
+        super().__init__(reason)
+        self.romanian = romanian
+
+
 def resolve_schedule(text: str, *, now: datetime | None = None, zone=None) -> tuple[str, str]:
     """Plain words or a raw five-field cron → (cron, description). Raises ValueError.
 
@@ -391,24 +399,25 @@ def resolve_schedule(text: str, *, now: datetime | None = None, zone=None) -> tu
     """
     raw = (text or "").strip()
     if not raw:
-        raise ValueError("say when — e.g. 'every weekday at 7' or '0 7 * * 1-5'")
+        raise ScheduleRefused("say when — e.g. 'every weekday at 7' or '0 7 * * 1-5'",
+                              "spune când, de exemplu „în fiecare zi la 7” sau „0 7 * * 1-5”")
     if _CRON_RE.match(raw) and not re.search(r"[A-Za-z]{3,}", raw):
         cron, description = raw, f"cron {raw}"
     else:
         parsed = parse_schedule(raw, now=now, zone=zone)
         if not parsed.get("ok"):
-            raise ValueError(parsed.get("error") or "could not understand the schedule")
+            raise ScheduleRefused(parsed["error"], parsed["error_ro"])
         if parsed.get("at"):
             return ONE_SHOT_PREFIX + parsed["at"], parsed["description"]
         cron, description = parsed["cron"], parsed["description"]
     try:
         rate = fires_per_day(cron)
     except ValueError as exc:
-        raise ValueError(f"invalid cron {cron!r}: {exc}") from None
+        raise ScheduleRefused(f"invalid cron {cron!r}: {exc}", f"cron nevalid {cron!r}: {exc}") from None
     if rate > MAX_FIRES_PER_DAY:
-        raise ValueError(
-            f"that fires ~{rate:.0f}× a day; the floor is once every five minutes"
-        )
+        raise ScheduleRefused(
+            f"that fires ~{rate:.0f}× a day; the floor is once every five minutes",
+            f"ar rula de ~{rate:.0f} ori pe zi; minimul este o dată la cinci minute")
     from apscheduler.triggers.cron import CronTrigger
 
     CronTrigger(**cron_kwargs(cron), timezone=UTC)
@@ -836,12 +845,19 @@ _FIRST_RUN_NOTES = {
     "quiet hours": " (quiet hours now, so no first run)",
     "slot": " (its first slot is near, so that slot is the first run)",
 }
+_FIRST_RUN_NOTES_RO = {
+    "quiet hours": " (acum sunt orele de liniște, deci fără o primă rulare)",
+    "slot": " (ora programată e aproape, așa că aceea este prima rulare)",
+}
 
 
 def arm_confirmation(job, first_run: dict | None, *, why: str = "", scheduler_alive: bool = True,
                      safe_mode: bool = False) -> str:
     """The one wording every creation surface uses for what happens next. In safe mode
-    (H275) the job is saved and not armed until a normal boot."""
+    (H275) the job is saved and not armed until a normal boot. A schedule said in Romanian, or a
+    Romanian page, gets it in Romanian (H284)."""
+    if owner_language.of(job.schedule_text) == owner_language.ROMANIAN:
+        return _arm_confirmation_ro(job, first_run, why, scheduler_alive, safe_mode)
     if safe_mode:
         idle = " — safe mode: it is saved, and nothing fires until a normal boot"
     elif not scheduler_alive:
@@ -858,6 +874,21 @@ def arm_confirmation(job, first_run: dict | None, *, why: str = "", scheduler_al
         text = f"first run {why}; {cadence}, on its cadence"
     else:
         text = f"{cadence}, on its cadence{_FIRST_RUN_NOTES.get(why, '')}"
+    return text + idle
+
+
+def _arm_confirmation_ro(job, first_run: dict | None, why: str, scheduler_alive: bool, safe_mode: bool) -> str:
+    idle = (" — mod sigur: e salvat și nimic nu pornește până la o pornire normală" if safe_mode
+            else "" if scheduler_alive else " — planificatorul nu rulează, deci nimic nu pornește până nu merge")
+    if is_one_shot(job.cron):
+        return f"{job.schedule_text}: rulează o singură dată, pe {owner_clock.shown(run_at(job.cron), '%d.%m.%Y la %H:%M')}{idle}"
+    cadence = f"{job.schedule_text} ({cron_in_romanian(job.cron)})"
+    if first_run:
+        text = f"prima rulare {'așteaptă în coadă' if idle else 'acum'}, apoi {cadence}"
+    elif why.startswith("not queued"):
+        text = f"prima rulare nu a intrat în coadă{why.removeprefix('not queued')}; {cadence}, după program"
+    else:
+        text = f"{cadence}, după program{_FIRST_RUN_NOTES_RO.get(why, '')}"
     return text + idle
 
 
@@ -1392,7 +1423,14 @@ class JobStore:
                     text = str(schedule_text).strip()
                     if not text:
                         raise ValueError("a job needs a schedule")
-                    cron, _description = resolve_schedule(text, zone=self._schedule_zone())
+                    try:
+                        cron, _description = resolve_schedule(text, zone=self._schedule_zone())
+                    except ScheduleRefused:
+                        # A page sends the words back with any edit. Words that were taken once stand
+                        # for the schedule they have, so that the job can still be renamed.
+                        if text != current.schedule_text or is_one_shot(current.cron):
+                            raise
+                        cron = current.cron
                     fields["schedule_text"] = text
                     fields["cron"] = cron
                 if proposal is not None:
@@ -2366,6 +2404,8 @@ class JobRunner:
                                      f"Send /blueprint {row['blueprint']} to set it up again.")
         if job.runnable and job.id not in self.registered_ids():
             self.register(job)   # a hub that stopped between the save and the schedule
+        if owner_language.of(job.schedule_text) == owner_language.ROMANIAN:
+            return job, True, f"era deja programat: {job.schedule_text} ({cron_in_romanian(job.cron)}); nu s-a creat nimic nou"
         return job, True, f"already scheduled: {job.schedule_text} ({job.cron}); nothing new was created"
 
     def arm(self, *, first_run: bool | None = None, **kwargs: Any) -> tuple[Job, dict | None, str]:
@@ -3117,7 +3157,7 @@ class JobRunner:
             now = utc_now()
             self.store.record_run(
                 item["job_id"], started_at=now, finished_at=now, status=STATUS_OK,
-                summary=f"{fragment} from hold (held since {item['created_at']})",
+                summary=f"{fragment} from hold (held since {owner_clock.stamp(item['created_at'])})",
             )
             delivered += 1
         return delivered

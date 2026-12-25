@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from agents.cli import client as client_module
+from agents.cli import owner_time
 from agents.cli.client import HubClient, HubError, HubUnavailable, hub_url
 from agents.cli.nerva import (
     EXIT_AUTH,
@@ -589,8 +590,9 @@ def test_sessions_show_each_title_after_the_start_time():
     )
     code, out, _err, _hub = _run(["sessions"], hub)
     assert code == EXIT_OK
-    assert out.splitlines() == ["sess-titled  2026-09-26T10:00:00  Brasov weekend trip plan",
-                                "sess-untitled  2026-09-26T11:00:00"]
+    # H284: on the owner's clock; tests/test_h284_owner_clock.py names the hour.
+    assert out.splitlines() == [f"sess-titled  {owner_time.shown('2026-09-26T10:00:00')}  Brasov weekend trip plan",
+                                f"sess-untitled  {owner_time.shown('2026-09-26T11:00:00')}"]
 
 
 def test_an_unreachable_hub_is_exit_3_with_the_next_step():
@@ -1082,7 +1084,7 @@ def test_jobs_verbs_ride_the_admin_routes():
         }
     )
     code, out, _err, hub = _run(["jobs", "list"], hub)
-    assert "2028-02-29T14:34:00+02:00" in out and "Europe/Bucharest" in out
+    assert "2028-02-29 14:34" in out and "Europe/Bucharest" in out
     assert code == EXIT_OK and "scheduler alive" in out and "abc123abc123  on     every day at 10" in out
 
     code, out, _err, hub = _run(["jobs", "blueprints"], hub)

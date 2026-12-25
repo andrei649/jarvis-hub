@@ -59,6 +59,15 @@ export const showDateTime = (when: When, lang?: string): string => show(when, { 
 export const showDate = (when: When, lang?: string): string => show(when, DAY, lang);
 /** With the seconds. */
 export const showTime = (when: When, lang?: string): string => show(when, HOUR, lang);
+/** "UTC+02:00": which of the two an hour is that comes twice. */
+export const showOffset = (when: When): string => (showParts(when, { hour: 'numeric', timeZoneName: 'longOffset' }, 'en').timeZoneName ?? '').replace('GMT', 'UTC');
+/** A timestamp the hub stored (ISO text, in UTC when it names no zone), in words; other text comes back as it is. */
+export function showStamp(at: unknown, lang?: string): string {
+  const text = typeof at === 'string' ? at.trim() : '';
+  const plain = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)$/.exec(text);
+  const moment = plain ? `${plain[1]}T${plain[2]}Z` : /^\d{4}-\d\d-\d\d[T ]\d\d:/.test(text) ? text.replace(' ', 'T') : '';
+  return (moment && showDateTime(moment, lang)) || (at == null ? '' : String(at));
+}
 /** "10:50". */
 export const showHour = (when: When): string => { const p = onOwnerClock(when); return `${two(p.hour)}:${two(p.minute)}`; };
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("nerva.owner_clock")
@@ -43,4 +43,14 @@ def shown(moment: float | datetime | None = None, form: str = "%Y-%m-%d %H:%M") 
     return at(moment).strftime(form)
 
 
-__all__ = ["at", "shown", "zone"]
+def stamp(stored: object, form: str = "%Y-%m-%d %H:%M") -> str:
+    """A timestamp as the hub stored it (ISO text, UTC when it names no zone), told on the owner's
+    clock; text that is no timestamp comes back as it is."""
+    try:
+        moment = datetime.fromisoformat(str(stored))
+    except ValueError:
+        return str(stored)
+    return shown(moment if moment.tzinfo else moment.replace(tzinfo=UTC), form)
+
+
+__all__ = ["at", "shown", "stamp", "zone"]

@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { apiGet, apiPost, getAdminToken, getToken } from './api/client';
 import { csrfToken, isNetworkedOrigin, onOwnerSession, ownerSession } from './api/owner-session';
 import { isLocalOnlyAgent } from './signals/agents-policy';
+import { showStamp } from './clock';
 import './chat-history-search.css';
 
 export type Hit = { session_id: string; turn: number; role: 'user' | 'assistant'; timestamp: string | null;
@@ -248,7 +249,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
         && <p role="status">{k.limited}</p>}
       {results.index && <p role="status">{k.index[results.index]}</p>}
       <ol>{results.hits.map(hit => <li key={`${hit.session_id}:${hit.turn}`}>
-        <div className="chat-history-meta">{hit.role} · {hit.agent_id || hit.session_id} · {hit.timestamp || ''}</div>
+        <div className="chat-history-meta">{hit.role} · {hit.agent_id || hit.session_id} · {showStamp(hit.timestamp)}</div>
         <div className="chat-history-text">{hit.snippet}</div>
         <button type="button" disabled={state !== 'idle'} onClick={() => void verify(hit, 'review')}>{k.review}</button>
       </li>)}</ol>
@@ -265,7 +266,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
     {state === 'review' && <p role="status">{k.reviewing}</p>}
     {state === 'continue' && <p role="status">{k.continuing}</p>}
       {review && <section className="chat-history-source" aria-label={k.review}>
-      <div className="chat-history-meta">{review.turn.role} · {review.turn.agent_id || review.hit.session_id} · {review.turn.timestamp}</div>
+      <div className="chat-history-meta">{review.turn.role} · {review.turn.agent_id || review.hit.session_id} · {showStamp(review.turn.timestamp)}</div>
       {(!review.turn.reference_revision || !/^[0-9a-f]{64}$/.test(review.turn.reference_revision) || !onUse)
         && <div className="chat-history-text">{review.turn.content}</div>}
       {review.turn.reference_revision && /^[0-9a-f]{64}$/.test(review.turn.reference_revision) && onUse ? <div className="chat-history-use">

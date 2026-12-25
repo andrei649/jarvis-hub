@@ -20,6 +20,7 @@
 import React, { useState } from 'react';
 import { Card, Row, State, Tag, actA, arr, asLive, inpS, mono, note, refusalReason, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showStamp } from '../clock';
 
 export const SKILLS_PATH = '/skills';
 export const SWITCH_PATH = '/api/skills/switch';
@@ -149,7 +150,7 @@ export function SkillSwitchesPanel() {
             {from && <Tag>{from}</Tag>}
             {pinned && <Tag c="var(--accent-light)">pinned</Tag>}
             {counts && <span style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}
-              title={usage.last_used_at ? `last used ${usage.last_used_at}` : 'never used'}>{counts}</span>}
+              title={usage.last_used_at ? `last used ${showStamp(usage.last_used_at)}` : 'never used'}>{counts}</span>}
             {s.readiness === 'unsupported' && <Tag c="var(--red)">{s.readiness_reason || 'unsupported here'}</Tag>}
             {s.disabled && <Tag c="var(--amber)">off everywhere</Tag>}
             {!s.disabled && chans.map((c: string) => <Tag key={c} c="var(--amber)">off on {c}</Tag>)}

@@ -34,7 +34,7 @@ import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
 import { SessionCheckouts } from './session-checkouts';
 import { listWorkshopBoards } from '../workshop-studio/api';
-import { show } from '../clock';
+import { show, showStamp } from '../clock';
 
 export const RESUME_PATH = '/sessions/resume';
 /** H218 — archive, bring back, or delete a conversation for good (backup first, admin). */
@@ -900,7 +900,7 @@ export function SessionsPanel() {
           ? <span style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink)' }} title={sid}>{s.title}
               <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginLeft: 6 }}>{sid.slice(0, 8)}</span></span>
           : <span style={{ ...mono, color: 'var(--accent-light)' }}>{sid}</span>}
-        {pinned && <span data-testid="pinned-badge" title={`pinned ${s.pinned_at}`}
+        {pinned && <span data-testid="pinned-badge" title={`pinned ${showStamp(s.pinned_at)}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>pinned</span>}
         {validId(s?.project_id) && <button className="tool-btn" data-testid="project-badge" aria-label={`Filter sessions by project ${s.project_id}`}
           onClick={() => flip(archived, s.project_id)}
@@ -1000,7 +1000,7 @@ export function SessionsPanel() {
           {preview.data.turn_count === 0 && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No retained text turns.</div>}
           <div style={{ maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
             {preview.data.turns.map((turn, index) => <div key={index} style={{ paddingTop: 8 }}>
-              <div style={{ ...mono, color: 'var(--ink-2)' }}>{turn.role}{turn.agent_id ? ` · ${turn.agent_id}` : ''}{turn.timestamp ? ` · ${turn.timestamp}` : ''}</div>
+              <div style={{ ...mono, color: 'var(--ink-2)' }}>{turn.role}{turn.agent_id ? ` · ${turn.agent_id}` : ''}{turn.timestamp ? ` · ${showStamp(turn.timestamp)}` : ''}</div>
               <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-label)' }}>{turn.content}</div>
               {turn.interrupted_reply && <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-meta)' }}>
                 {typeof turn.interrupted_reply.text === 'string' && turn.interrupted_reply.text

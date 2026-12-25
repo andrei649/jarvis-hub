@@ -21,6 +21,7 @@ import { apiPost, apiPut } from '../api/client';
 // The rows keep their answer in a `note` state, so the kit's note style is noteS here.
 import { mono, note as noteS, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { inTwo, useRomanian } from '../page-lang';
 
 export const VOICE_COMMANDS_PATH = '/api/admin/voice/commands';
 export const VOICE_COMMAND_KIND = 'settings.voice_command';
@@ -201,6 +202,7 @@ const bytes = (n: unknown) => (typeof n === 'number' ? `${n} bytes` : 'size unkn
 
 /** The Decision Inbox card of a `settings.voice_command` task, from the preview it carries. */
 export function VoiceCommandCard({ task }: { task: any }) {
+  const t = inTwo(useRomanian());
   const preview = task?.payload?.preview;
   if (!preview || typeof preview !== 'object') return null;
   const side = String(preview.kind || preview.side || task?.payload?.side || '?');
@@ -210,22 +212,22 @@ export function VoiceCommandCard({ task }: { task: any }) {
   const providerId = preview.provider_id ?? task?.payload?.provider_id;
   const revision = preview.provider_revision ?? task?.payload?.provider_revision;
   return <div data-testid="voice-command-card" style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-    <div>kind: <span style={mono}>{side.toUpperCase()}</span> voice command provider</div>
-    {providerId && <div>provider: <span style={mono}>{String(providerId)}</span> · revision {String(revision ?? '?')}</div>}
+    <div>{t('kind:', 'tip:')} <span style={mono}>{side.toUpperCase()}</span> {t('voice command provider', 'comandă pentru voce')}</div>
+    {providerId && <div>{t('provider:', 'furnizor:')} <span style={mono}>{String(providerId)}</span> · {t('revision', 'revizia')} {String(revision ?? '?')}</div>}
     {preview.voice && <div data-testid="voice-command-voice" style={{ color: preview.voice.needs_consent ? 'var(--amber)' : 'var(--ink-2)' }}>{voiceLine(preview.voice)}</div>}
-    <div style={{ marginTop: 2 }}>runs {files.length === 1 ? 'this file' : 'these files'}:</div>
+    <div style={{ marginTop: 2 }}>{files.length === 1 ? t('runs this file:', 'rulează acest fișier:') : t('runs these files:', 'rulează aceste fișiere:')}</div>
     {files.map((f, i) => <div key={i} data-testid="voice-command-file" style={{ ...mono, marginLeft: 8, overflowWrap: 'anywhere' }}>
       {String(f?.path ?? '?')} · {bytes(f?.size)} · sha256 {short(f?.sha256)}
     </div>)}
     <div style={{ marginTop: 2 }}>argv:</div>
     <ol data-testid="voice-command-argv" start={0} style={{ ...mono, margin: '0 0 0 22px', padding: 0 }}>
       {argv.map((a, i) => <li key={i} style={{ overflowWrap: 'anywhere' }}>
-        {PLACEHOLDERS.has(a) ? <span data-testid="voice-command-placeholder" style={{ color: 'var(--amber)' }}>{a} (filled in by the hub)</span> : a}
+        {PLACEHOLDERS.has(a) ? <span data-testid="voice-command-placeholder" style={{ color: 'var(--amber)' }}>{a} {t('(filled in by the hub)', '(completat de hub)')}</span> : a}
       </li>)}
     </ol>
-    {preview.runs_as && <div style={{ marginTop: 2 }}>as user <span style={mono}>{String(preview.runs_as)}</span>
-      {typeof preview.timeout_s === 'number' ? ` · stopped after ${preview.timeout_s}s` : ''}</div>}
-    <div style={{ color: 'var(--red)', marginTop: 2 }}>runs on this machine as the hub user; cannot be undone by the hub</div>
-    <div style={{ color: 'var(--ink-2)', marginTop: 2 }}>changing any of these files needs approving again · no edit here: ask again from Settings → Voice</div>
+    {preview.runs_as && <div style={{ marginTop: 2 }}>{t('as user', 'ca utilizatorul')} <span style={mono}>{String(preview.runs_as)}</span>
+      {typeof preview.timeout_s === 'number' ? ` · ${t('stopped after', 'oprit după')} ${preview.timeout_s}s` : ''}</div>}
+    <div style={{ color: 'var(--red)', marginTop: 2 }}>{t('runs on this machine as the hub user; cannot be undone by the hub', 'rulează pe acest calculator, ca utilizatorul hub-ului; hub-ul nu poate anula ce face')}</div>
+    <div style={{ color: 'var(--ink-2)', marginTop: 2 }}>{t('changing any of these files needs approving again · no edit here: ask again from Settings → Voice', 'dacă se schimbă unul dintre fișiere, trebuie aprobat din nou · nu se poate edita aici: cere din nou din Setări → Voce')}</div>
   </div>;
 }

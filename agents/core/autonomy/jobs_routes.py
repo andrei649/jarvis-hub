@@ -53,7 +53,7 @@ def answer_here(principal: Any) -> dict:
     return {"options": {"deliver": [ORIGIN]}, "origin": found} if found else {}
 
 
-def answers_in(runner: Any, job: Any) -> str:
+def answers_in(runner: Any, job: Any, *, romanian: bool = False) -> str:
     """One sentence for the reply that armed *job* from a chat: where its results will go."""
     if not getattr(job, "origin", None):
         return ""
@@ -61,8 +61,19 @@ def answers_in(runner: Any, job: Any) -> str:
         [route] = runner.text_delivery.routes(job)[0]
     except Exception:  # noqa: BLE001 — the job is armed; the reply must not read as a refusal
         return ""
+    if romanian:
+        more = " Ca să le primești în acest grup, trimite aici /channels name NUME." if "named channels" in route.label else ""
+        return f"Rezultatele ajung la {_in_romanian(route.label)}.{more} "
     more = " To get them in this group, send /channels name NAME here." if "named channels" in route.label else ""
     return f"Results go to {route.label}.{more} "
+
+
+def _in_romanian(label: str) -> str:
+    """A place of ``_label`` in Romanian; what is not one of its own words (a name, a reason) stays as it is."""
+    for english, romanian in ((_ASKED, "conversația care a cerut"), ("home channel", "canalul principal"),
+                              ("owner chat", "conversația ta"), (", topic ", ", subiectul "), (" was not used: ", " nu s-a folosit: ")):
+        label = label.replace(english, romanian)
+    return label
 
 
 def _address(origin: dict) -> str:

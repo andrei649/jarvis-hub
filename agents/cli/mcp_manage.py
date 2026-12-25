@@ -14,8 +14,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
-from datetime import datetime
 from urllib.parse import quote
+
+from . import owner_time
 
 BASE = "/api/admin/mcp"
 #: A test or a connect may wait for the server's own connect timeout (at most 600 s).
@@ -385,7 +386,7 @@ def _show_logs(ns, ctx, reply) -> int:
     if reply.get("failure"):
         show_failure(ctx.out, reply["failure"])
     for row in reply.get("events") or []:
-        at = datetime.fromtimestamp(float(row.get("at") or 0)).strftime("%Y-%m-%d %H:%M:%S")
+        at = owner_time.shown(float(row.get("at") or 0), "%Y-%m-%d %H:%M:%S")
         why = row.get("failure") or {}
         times = f" x{row['count']}" if (row.get("count") or 1) > 1 else ""
         ctx.say(f"{at} {_clean(row.get('event'), 20)}{times}"

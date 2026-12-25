@@ -8,7 +8,7 @@ import { HermesRuntimePanel } from './hermes-runtime-panel';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { notDone } from './panel-kit';
-import { show } from './clock';
+import { show, showStamp } from './clock';
 
 /* HUD v2 · MODES III — Comms, Admin. (Chat · distraction-free, ChatMode, was deleted at the Phase B
    cleanup: /v2/chat is home/ChatPage.tsx, the conversation register at full width.) */
@@ -263,7 +263,7 @@ function EstopCard(){
         <div style={{...LABEL,textTransform:'none',fontSize:'var(--n-fs-meta)',color:'var(--red)'}}>PAUSED · new autonomous work held</div>
         <div className="mdl-meta" style={{margin:'6px 0'}}>
           {st.state?.reason ? `reason: ${st.state.reason}` : 'no reason recorded'}
-          {st.state?.engaged_at ? ` · since ${st.state.engaged_at}` : ''}
+          {st.state?.engaged_at ? ` · since ${showStamp(st.state.engaged_at)}` : ''}
         </div>
         <button className="cr-btn primary" disabled={busy} onClick={doResume} title="lift the pause — autonomous dispatch resumes on the next tick">{busy?'resuming…':'Resume autonomy'}</button>
       </>) : (<>
@@ -333,7 +333,7 @@ function AdminMode({ t }){
             )) : <NotConnected what="no keys in env"/>}
             <SubH3 style={{marginTop:16}}>BACKUPS</SubH3>
             {A.backups.length ? A.backups.map((b,i)=>(
-              <div className="cap-row" key={i}><div><div className="cn" style={{fontFamily:'var(--font-ui)'}}>{b.ts}</div><div className="cd">{b.size} · {b.target}</div></div><span className="cap-tag allow">✓ {b.status}</span></div>
+              <div className="cap-row" key={i}><div><div className="cn" style={{fontFamily:'var(--font-ui)'}}>{showStamp(b.ts)}</div><div className="cd">{b.size} · {b.target}</div></div><span className="cap-tag allow">✓ {b.status}</span></div>
             )) : <NotConnected what="no backup feed"/>}
             <SubH3 style={{marginTop:16}}>AUTONOMY PAUSE (ESTOP)</SubH3>
             <EstopCard/>

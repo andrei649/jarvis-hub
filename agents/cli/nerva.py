@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -33,6 +34,7 @@ from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # no
 from agents.core.owner_config import typed as _coerce
 
 from . import (
+    owner_time,
     service_install,
     skill_documents,
     skill_learn,
@@ -2599,7 +2601,7 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     if isinstance(estop, dict):
         if estop.get("engaged"):
             state = estop.get("state") if isinstance(estop.get("state"), dict) else {}
-            ctx.say(f"  e-stop:      ENGAGED since {_plain(state.get('engaged_at') or '?', 64)}"
+            ctx.say(f"  e-stop:      ENGAGED since {_plain(owner_time.shown(state.get('engaged_at') or '?'), 64)}"
                     f" — {_plain(state.get('reason') or 'no reason given')}")
         else:
             ctx.say("  e-stop:      not engaged")
@@ -3814,9 +3816,10 @@ def _report_when(at: Any) -> str:
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return "at an unknown time"
     try:
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(at)))
+        datetime.fromtimestamp(float(at), UTC)
     except (OverflowError, OSError, ValueError):
         return "at an unknown time"
+    return owner_time.shown(at)
 
 
 def _migration_report_lines(settings: Any) -> list[str]:
@@ -4727,7 +4730,7 @@ def _say_tool_card(ctx: Context, card: Mapping[str, Any]) -> None:
                 "the Decision Inbox shows it whole")
     if card.get("review_elsewhere"):
         ctx.say(f"  to approve it, {card_safe(card['review_elsewhere'])[:200]}")
-    ctx.say(f"  expires {card_safe(card['expires_at'])[:40]}; unanswered, it does not run"
+    ctx.say(f"  expires {card_safe(owner_time.shown(card['expires_at']))[:40]}; unanswered, it does not run"
             if card.get("expires_at") else "  no time limit; it does not run until you answer")
 
 
@@ -5446,16 +5449,16 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             elif staged.get("state") == "expired":
                 note = "expired: it is discarded, never applied — stage it again"
             else:
-                note = f"applied at the next hub start; expires {staged.get('expires_at')}"
+                note = f"applied at the next hub start; expires {owner_time.shown(staged.get('expires_at'))}"
             ctx.say(f"staged restore: {staged['name']} ({note}) — `nerva backup cancel` withdraws it")
             if staged.get("action_needed"):
                 ctx.say(f"  ACTION NEEDED: the hub could not restart itself — {staged['action_needed']}")
             if staged.get("runtime_resumed_at"):
-                ctx.say(f"  not applied in time: jarvis-runtime resumed at {staged['runtime_resumed_at']} "
+                ctx.say(f"  not applied in time: jarvis-runtime resumed at {owner_time.shown(staged['runtime_resumed_at'])} "
                         f"and stops again when the hub applies it")
         if payload["last_restore"]:
             last = payload["last_restore"]
-            ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {last.get('applied_at')}")
+            ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {owner_time.shown(last.get('applied_at'))}")
             if note := bk.made_since_note(last, ctx.out):
                 ctx.say(f"  {note}")
         if payload["refused_restore"]:
@@ -5667,7 +5670,7 @@ def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path,
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "
                 f"hub start ({start}) once no other process has the data root open, unless "
-                f"it expires first ({staged.get('expires_at')}); `nerva backup cancel` withdraws it")
+                f"it expires first ({owner_time.shown(staged.get('expires_at'))}); `nerva backup cancel` withdraws it")
     else:
         ctx.err.write(f"restore of {ns.name} failed ({result.get('reason')}): {result.get('detail', '')}\n")
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
@@ -5840,8 +5843,6 @@ _KERNEL_MARKS = {"": "not reviewed", "expected": "expected", "wrong": "a false d
 
 
 def _kernel_evidence(ns: argparse.Namespace, ctx: Context) -> int:
-    from datetime import datetime
-
     from agents.core.kernel.dogfood import KernelEvidence
 
     store = KernelEvidence()
@@ -5877,7 +5878,7 @@ def _kernel_evidence(ns: argparse.Namespace, ctx: Context) -> int:
     for kind, count in report["around_the_kernel"].items():
         ctx.say(f"Around the kernel: {_plain(kind)} ({count})")
     for row in report["denials"]:
-        when = datetime.fromtimestamp(row["first"]).strftime("%Y-%m-%d %H:%M")
+        when = owner_time.shown(row["first"])
         times = f" ({row['count']} times that day)" if row["count"] > 1 else ""
         ctx.say(f"#{row['id']}  {when}  {_plain(row['kind'])}  {_KERNEL_MARKS[row['mark']]}{times}")
         ctx.say(f"    {_plain(row['reason'], width=len(row['reason']) + 1)}")
@@ -6137,14 +6138,7 @@ def _skill_usage_suffix(usage: Any) -> str:
     text = f" · used {used}×"
     last = usage.get("last_used_at")
     if isinstance(last, str) and last:
-        from datetime import UTC, datetime
-
-        try:
-            when = datetime.fromisoformat(last)
-            when = when.astimezone(UTC) if when.tzinfo else when.replace(tzinfo=UTC)
-            text += f" (last {when.strftime('%Y-%m-%d %H:%M')} UTC)"
-        except ValueError:
-            text += f" (last {last})"
+        text += f" (last {owner_time.shown(last)})"
     if patched:
         text += f" · patched {patched}×"
     return text
@@ -6305,7 +6299,7 @@ def _skill_verify(ns: argparse.Namespace, ctx: Context) -> int:
     passed = bool(reply.get("passed"))
     ctx.say(f"{reply.get('skill') or ns.name}: {'passed' if passed else 'FAILED'} — "
             f"{reply.get('detail', '')} ({reply.get('ref', '')})")
-    when = f", verified at {reply['verified_at']}" if reply.get("verified_at") else ""
+    when = f", verified at {owner_time.shown(reply['verified_at'])}" if reply.get("verified_at") else ""
     ctx.say(f"  record {record.get('state', '?')}{when}; the verdict lives until the hub's next boot")
     return EXIT_OK if passed else EXIT_FAILED
 
@@ -6728,7 +6722,7 @@ def cmd_estop(ns: argparse.Namespace, ctx: Context) -> int:
     engaged = bool((reply or {}).get("engaged"))
     state = (reply or {}).get("state") or {}
     if engaged:
-        ctx.say(f"e-stop ENGAGED since {state.get('engaged_at') or '?'} — {state.get('reason') or 'no reason given'}")
+        ctx.say(f"e-stop ENGAGED since {owner_time.shown(state.get('engaged_at') or '?')} — {state.get('reason') or 'no reason given'}")
     else:
         ctx.say("e-stop not engaged")
     return EXIT_OK
@@ -7790,7 +7784,7 @@ def _journey_text(item: Mapping[str, Any]) -> str:
 def _journey_when(item: Mapping[str, Any]) -> str:
     epoch = item.get("epoch")
     if isinstance(epoch, (int, float)) and not isinstance(epoch, bool):
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+        return owner_time.shown(epoch)
     return _plain(item.get("ts") or "?", 16) if item.get("ts") else "undated         "
 
 
@@ -8554,9 +8548,9 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             + (" — quiet hours now" if scheduler.get("quiet_hours") else "")
         )
         if pulse:
-            proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
+            proof = (f"PID {pulse['pid']} at {owner_time.shown(pulse['last_at'])} ({pulse['age_s']}s ago)"
                      if pulse.get("pid") is not None else "no callback confirmed in this process")
-            ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+            ctx.say(f"  checked {owner_time.shown(pulse['observed_at'])} · {proof}")
         owner = scheduler.get("owner") or {}
         if owner.get("summary"):
             ctx.say(f"  {_log_display(owner['summary'], 300)}")
@@ -8564,7 +8558,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.say(f"  warning: {_log_display(owner['advice'], 400)}.")
         recovery = scheduler.get("recovery") or {}
         if recovery:
-            ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"
+            ctx.say(f"  missed-slot scan {recovery['scan']} · {owner_time.shown(recovery.get('checked_at') or 'no timestamp')}"
                     f" · {recovery.get('failures', 0)} known failures")
             for item in recovery.get("recent", []):
                 detail = item.get("reason") or ""
@@ -8572,16 +8566,16 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                     detail = f"request {item['request_id']} · {item.get('status') or 'status unavailable'}"
                 if item.get("run_id") is not None:
                     detail += f" · run {item['run_id']} · {item.get('run_status') or 'outcome unavailable'}"
-                ctx.say(f"    {item['slot']} {item['job_id']} {item['action']} {detail}".rstrip())
+                ctx.say(f"    {owner_time.shown(item['slot'])} {item['job_id']} {item['action']} {detail}".rstrip())
             if recovery.get("more"):
                 ctx.say("    Older slots omitted. Check individual job histories.")
         for job in reply.get("jobs") or []:
             state = "paused" if job.get("paused_reason") else ("on" if job.get("enabled") else "off")
-            last = f"{job.get('last_status')} {job.get('last_run_at') or ''}".strip() if job.get("last_status") else "never ran"
+            last = f"{job.get('last_status')} {owner_time.shown(job.get('last_run_at') or '')}".strip() if job.get("last_status") else "never ran"
             ctx.say(f"{job.get('id')}  {state:6s} {job.get('schedule_text', ''):28s} {job.get('name', '')}  [{last}]")
             due = (scheduler.get("next_runs") or {}).get(job.get("id"))
             if due and scheduler.get("alive") and pulse.get("state", "fresh") == "fresh" and state == "on":
-                ctx.say(f"  Next scheduled {due}  {scheduler.get('timezone', '')}")
+                ctx.say(f"  Next scheduled {owner_time.shown(due)}  {scheduler.get('timezone', '')}")
         if not reply.get("jobs"):
             ctx.say("no jobs — `nerva jobs blueprints` shows what you can arm in one line")
         return EXIT_OK
@@ -8730,8 +8724,8 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("no older runs retained" if ns.before is not None else "no runs retained")
         for run in runs:
             number = f"#{run['id']}  " if type(run.get("id")) is int else ""
-            end = f" → {_log_display(run['finished_at'], 40)}" if run.get("finished_at") else ""
-            ctx.say(f"{number}{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}{end}  "
+            end = f" → {_log_display(owner_time.shown(run['finished_at'], owner_time.RUN), 40)}" if run.get("finished_at") else ""
+            ctx.say(f"{number}{_log_display(run.get('job_id'), 80)}  {_log_display(owner_time.shown(run.get('started_at'), owner_time.RUN), 40)}{end}  "
                     f"{_log_display(run.get('status'), 20):7s} {_log_display(run.get('summary'), 100)}")
             if run.get("error") and run["error"] != run.get("summary"):
                 ctx.say(f"  {_log_display(run['error'])}")
@@ -8837,7 +8831,7 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         # row's conversation (earlier parts, other branches); ``earlier_part`` marks a
         # session that was continued and then used again.
         sid = row.get("resume_id") or row.get("session_id") or row.get("id") or "?"
-        started = row.get("started_at") or ""
+        started = owner_time.shown(row.get("started_at"))
         title = row.get("title") or ""   # H413
         more = row.get("continuations") or 0
         note = (f"  (+{more} other session{'' if more == 1 else 's'} in this conversation)"
@@ -8900,7 +8894,7 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
         lines = []
         for row in document["sessions"]:
             sid = row.get("resume_id") or row.get("session_id") or row.get("id")
-            fields = (sid, row.get("started_at"), row.get("agent_id"),
+            fields = (sid, owner_time.shown(row.get("started_at")), row.get("agent_id"),
                       row.get("title") or row.get("summary"))
             if "source" in row:
                 fields += (row["source"],
@@ -8947,7 +8941,7 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
             sid = row.get("id") or row["session_id"]
             title = display_text(row.get("title") or row.get("summary"))[:120]
             calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
-            ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
+            ctx.say(f"{number}. {sid}  {display_text(owner_time.shown(row.get('started_at')))[:32]}  "
                     f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}"
                     f"{' · telegram' if row.get('delivery_channel') == 'telegram' else ''}]")
         if not rows:
@@ -9219,7 +9213,7 @@ def _print_plan(ctx: Context, plan: dict) -> None:
     head += [str(plan[key]) for key in ("agent", "posture") if plan.get(key)]
     stamp = plan.get("updated_at")
     if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
-        head.append("updated " + time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)))
+        head.append("updated " + owner_time.shown(stamp))
     head.append(f"{done}/{len(todos)} done")
     ctx.say("  ·  ".join(head))
     # Subtasks sit under their parent (H666); a missing, self or cyclic parent draws at

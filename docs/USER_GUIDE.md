@@ -445,7 +445,13 @@ without a recorded price is counted after the turn, not before it.
   abroad: the pages, what the model is told, reminders and jobs, new calendar events, the day
   report and the night, when Nerva does only what can be undone. A scheduled job follows a new
   zone after a restart. EN/RO at the top of the page sets the language, and the way dates are
-  written with it. Reminders understand both ("mâine la 9", "tomorrow at 9"). In the two nights
+  written with it. Reminders understand both: a part of the day ("mâine la 9 seara", "diseară la
+  8", "tomorrow at 9 in the evening"), "poimâine la 9", a date ("pe 28 octombrie la 9",
+  "28.10.2026 la 18:30"), "în fiecare seară la 9", "de luni până vineri la 8 și jumătate". A
+  reminder with a word Nerva does not understand ("luni viitoare la 9") is refused and names the
+  word; nothing is scheduled. "luni la 9" is asked back: once, or every week. In Romanian, the
+  reminder is confirmed or refused in Romanian; so are approvals, on the pages and in Telegram,
+  when EN/RO is set to RO. The `nerva` commands tell the hour on the same clock. In the two nights
   when the clock changes, see
   [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).
 - **Programs that take long:** an approved command can keep running in the background while you go on (a

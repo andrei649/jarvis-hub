@@ -13,7 +13,7 @@ import { useState, useEffect } from 'react';
 import { apiGet } from './client';
 import type { LocalModelRow } from './types';
 import { V2 } from '../data';
-import { showHour } from '../clock';
+import { showHour, showStamp } from '../clock';
 
 const arr = (x: any, ...keys: string[]) => {
   if (Array.isArray(x)) return x;
@@ -328,7 +328,7 @@ function formatCommsTs(value: any): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return showHour(value * 1000);
   }
-  return text(value, 'live');
+  return showStamp(text(value, 'live'));
 }
 
 function roomsToComms(rooms: any[], inboxThreads: any[] = []) {
@@ -515,7 +515,7 @@ export function useLiveModes(): LiveModes {
       ]).then(([brief, obs]: any[]) => {
         const A = { ...V2.AUTONOMY };
         const bi = arr(brief, 'items', 'brief'); if (bi) A.brief = bi.map((b: any, i: number) => ({ rank: b.rank || i + 1, agent: String(b.agent || '').toUpperCase(), title: b.title || b.text || '', detail: b.detail || '' }));
-        const oe = arr(obs, 'events', 'log', 'recent'); if (oe) A.observer = oe.map((e: any) => ({ ts: e.ts || e.time || '', agent: String(e.agent || '').toUpperCase(), action: e.action || e.text || '', result: e.result || e.status || '' }));
+        const oe = arr(obs, 'events', 'log', 'recent'); if (oe) A.observer = oe.map((e: any) => ({ ts: showStamp(e.ts || e.time || ''), agent: String(e.agent || '').toUpperCase(), action: e.action || e.text || '', result: e.result || e.status || '' }));
         set('AUTONOMY', A);
         if (bi || oe) mark('AUTONOMY');
       }).catch(() => {});

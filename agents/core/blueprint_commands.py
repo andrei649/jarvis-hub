@@ -20,6 +20,7 @@ import json
 import re
 from typing import Any
 
+from . import owner_language
 from .autonomy.approval_contract import _exact, _masked, one_line
 from .autonomy.jobs import BLUEPRINTS, blueprint_catalog, instantiate_blueprint
 from .autonomy.jobs_blueprints import parse_slash, prefilled
@@ -51,6 +52,26 @@ def _does(action: dict) -> str:
     if kind != "brief":
         return f"Runs {json.dumps(action, ensure_ascii=False, sort_keys=True)}"
     return "Prepares the morning brief" if action.get("kind") == "morning" else "Prepares the evening review"
+
+
+def _scheduled(job: Any, name: str, confirmation: str, where: str = "") -> str:
+    """The reply that says a job was made, in the language of its confirmation (H284)."""
+    if owner_language.of(job.schedule_text) != owner_language.ROMANIAN:
+        return f"Scheduled {job.id}: {name}, {confirmation}. {_does(job.action)}\n{where}/jobs lists it."
+    action = job.action
+    does = {"remind": f"Îți trimite mesajul: {action.get('message')}",
+            "ask": f"Îl întreabă pe {action.get('agent') or 'jarvis'}: {action.get('prompt')}",
+            "brief": ("Pregătește rezumatul de dimineață" if action.get("kind") == "morning" else "Pregătește bilanțul zilei"),
+            }.get(str(action.get("type")), f"Rulează {json.dumps(action, ensure_ascii=False, sort_keys=True)}")
+    return f"Programat {job.id}: {name}, {confirmation}. {does}\n{where}/jobs o arată în listă."
+
+
+def _schedule_words(rest: str) -> str:
+    """The schedule in the arguments of a /blueprint line, "" when they cannot be read."""
+    try:
+        return str(parse_slash(rest).get("schedule_text") or "")
+    except ValueError:
+        return ""
 
 
 def _field_line(field: dict) -> str:
@@ -97,8 +118,13 @@ def blueprint_command(ctx: Any) -> str:
         job, _first_run, confirmation = runner.arm(name=name, schedule_text=schedule_text, action=action,
                                                    blueprint=blueprint, origin=origin_of(ctx.principal))
     except ValueError as exc:
-        return f"Nothing was scheduled: {exc}. /blueprint {blueprint} shows the line to send."
-    return f"Scheduled {job.id}: {name}, {confirmation}. {_does(job.action)}\n{answers_in(runner, job)}/jobs lists it."
+        words = _schedule_words(rest)
+        if owner_language.of(words) == owner_language.ROMANIAN and hasattr(exc, "romanian"):
+            return (f"Nu am programat nimic: {owner_language.reason(exc, words).rstrip('.')}. "
+                    f"/blueprint {blueprint} arată linia de trimis.")
+        return f"Nothing was scheduled: {str(exc).rstrip('.')}. /blueprint {blueprint} shows the line to send."
+    return _scheduled(job, name, confirmation, answers_in(
+        runner, job, romanian=owner_language.of(job.schedule_text) == owner_language.ROMANIAN))
 
 
 # ── filling one in, a field at a time ────────────────────────────────────────
@@ -361,7 +387,7 @@ def _suggestions(ctx: Any) -> str:
         return str(exc) if isinstance(exc, SuggestionConflict) else f"Nothing was scheduled: {exc}"
     if replayed:
         return f"Already scheduled as {job.id}: {job.schedule_text} ({job.cron}). Nothing new was created."
-    return f"Scheduled {job.id}: {job.name}, {confirmation}. {_does(job.action)}\n/jobs lists it."
+    return _scheduled(job, job.name, confirmation)
 
 
 def _note_quotes(proposals: list[dict]) -> None:

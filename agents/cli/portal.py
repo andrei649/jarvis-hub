@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import argparse
 import time
-from datetime import datetime
+
+from . import owner_time
 
 BASE = "/api/admin/nous-portal"
 _NEXT = {
@@ -207,7 +208,7 @@ def _usage(ctx, client, ns) -> None:
                 f"cache), {row['output_tokens']:,} out, {_usd(row['cost_usd'])}{unknown}")
     ctx.say("")
     for row in report["requests"]:
-        when = datetime.fromtimestamp(row["at"]).strftime("%Y-%m-%d %H:%M")
+        when = owner_time.shown(row["at"])
         where = f' in "{_line(row["title"])}"' if row["title"] else f" in {_line(row['session'])}" if row["session"] else ""
         cost = {"refused": "refused", "open": f"not confirmed, up to {_usd(row['set_aside_usd'])}"}.get(
             row["state"], _usd(row["cost_usd"]))

@@ -18,7 +18,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from agents.core import exec_cache
+from agents.core import exec_cache, owner_clock
 from agents.core.persistence.json_store import atomic_write_json
 from agents.core.vault import VaultError, _file_lock_os
 
@@ -143,7 +143,7 @@ def _advice(owner: dict) -> str | None:
         return None
     if owner["role"] == "coordinator":
         # Its supervisor starts it again, so stopping the PID would change nothing.
-        seen = f"since {owner['beat_at']}" if owner["beat_at"] else "yet"
+        seen = f"since {owner_clock.stamp(owner['beat_at'])}" if owner["beat_at"] else "yet"
         return (f"It has sent no heartbeat {seen}. Restart its service: jarvis-runtime, or runtime-coordinator "
                 "in Docker. To run without it, set JARVIS_RUNTIME_COORDINATOR=0 before that restart")
     target = f"PID {owner['pid']}" if owner["pid"] is not None else "the other process that uses this data folder"
@@ -156,7 +156,7 @@ def _summary(owner: dict) -> str:
     pid = owner["pid"]
     who = f"PID {pid}" if pid is not None else "a process without a readable record"
     if pid is not None and owner["process_started_at"]:
-        who += f", started {owner['process_started_at']}"
+        who += f", started {owner_clock.stamp(owner['process_started_at'])}"
     note = {"gone": "that process has ended", "reused": "that PID now belongs to another process",
             "unverified": "its identity could not be verified"}.get(owner["process"] or "")
     who += f" ({note})" if note else ""

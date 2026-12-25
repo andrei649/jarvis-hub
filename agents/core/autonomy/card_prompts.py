@@ -22,6 +22,7 @@ import logging
 import re
 from typing import Any
 
+from ..owner_language import say
 from . import approval_contract as contract
 from .decision_reasons import Responder
 from .inbox import CALLBACK_PREFIX
@@ -45,14 +46,14 @@ def parse_card_callback(data: object) -> tuple[str, str, str | None] | None:
 def announcement(card: dict) -> dict:
     """The pushed card: no argument and no summary, which may quote one."""
     ref = card["ref"]
+    tool, asked = contract.one_line(card["tool"], 80), contract.one_line(card["agent"] or say("unknown", "necunoscut"), 80)
     return {"text": "\n".join((
-        f"Request {ref} waits for you.",
-        f"Tool: {contract.one_line(card['tool'], 80)}. Asked by: "
-        f"{contract.one_line(card['agent'] or 'unknown', 80)}.",
+        say(f"Request {ref} waits for you.", f"Cererea {ref} te așteaptă."),
+        say(f"Tool: {tool}. Asked by: {asked}.", f"Instrument: {tool}. Cerută de: {asked}."),
         contract.expiry_text(card))),
         "reply_markup": {"inline_keyboard": [[
-            {"text": "Show request", "callback_data": f"{PREFIX}:{ref}:s"},
-            {"text": "Deny", "callback_data": f"{PREFIX}:{ref}:r"}]]}}
+            {"text": say("Show request", "Arată cererea"), "callback_data": f"{PREFIX}:{ref}:s"},
+            {"text": say("Deny", "Refuză"), "callback_data": f"{PREFIX}:{ref}:r"}]]}}
 
 
 class ToolCardPrompts:
@@ -119,9 +120,9 @@ class ToolCardPrompts:
         ref, verb, code = parsed
         card = contract.view(self._orch, ref)
         if card is None:
-            return "Not applied."
+            return say("Not applied.", "Nu s-a aplicat.")
         if not card["waiting"]:
-            return f"Request {ref} {contract.describe_answer(card)}."[:190]
+            return f"{say('Request', 'Cererea')} {ref} {contract.describe_answer(card)}."[:190]
         if verb == "show":
             return await self._show(card, chat_id)
         try:
@@ -131,8 +132,9 @@ class ToolCardPrompts:
         except contract.ContractError as exc:
             return str(exc)[:190]
         if not result["ok"]:
-            return f"Request {ref} {contract.describe_answer(result['card'])}."[:190]
-        return "Approved, once." if verb == "approve" else "Denied. It will not run."
+            return f"{say('Request', 'Cererea')} {ref} {contract.describe_answer(result['card'])}."[:190]
+        return (say("Approved, once.", "Aprobată, o singură dată.") if verb == "approve"
+                else say("Denied. It will not run.", "Refuzată. Nu va rula."))
 
     async def _show(self, card: dict, chat_id: Any) -> str:
         from ..approval_commands import request_text
@@ -140,20 +142,21 @@ class ToolCardPrompts:
         text, code = request_text(self._orch, card)
         if card["store"] == "task":
             # The inbox's own buttons: its Deny asks for the reason, as on the pushed card.
-            row = [{"text": "Deny", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:reject"}]
+            row = [{"text": say("Deny", "Refuză"), "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:reject"}]
             if card["state"] != contract.DEFERRED:
-                row.append({"text": "Defer", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:defer"})
+                row.append({"text": say("Defer", "Amână"), "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:defer"})
         else:
-            row = [{"text": "Deny", "callback_data": f"{PREFIX}:{card['ref']}:r"}]
+            row = [{"text": say("Deny", "Refuză"), "callback_data": f"{PREFIX}:{card['ref']}:r"}]
         if code:
-            row.insert(0, {"text": "Approve once", "callback_data": f"{PREFIX}:{card['ref']}:a:{code}"})
+            row.insert(0, {"text": say("Approve once", "Aprobă o dată"), "callback_data": f"{PREFIX}:{card['ref']}:a:{code}"})
         # A request cut at Telegram's 4096 must not carry an Approve button.
         if contract._units(text) > 4096:
-            return "It is too long to show here. Read it in the hub."
+            return say("It is too long to show here. Read it in the hub.", "E prea lungă ca să fie arătată aici. Citește-o în hub.")
         sent = await self._coordinator._telegram_channel().send_card(
             chat_id, {"text": text, "link_preview_options": {"is_disabled": True},
                       "reply_markup": {"inline_keyboard": [row]}})
-        return "Shown below." if sent else "It could not be shown; nothing changed."
+        return (say("Shown below.", "O vezi mai jos.") if sent
+                else say("It could not be shown; nothing changed.", "Nu a putut fi arătată; nu s-a schimbat nimic."))
 
 
 __all__ = ["PREFIX", "SETTING", "ToolCardPrompts", "announcement", "parse_card_callback"]

@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { JobsPanel } from '../panels/jobs';
+import { showStamp } from '../clock';
 
 const job = {id: 'job-42', name: 'Daily summary', enabled: true, runnable: true,
   schedule_text: 'every day at 9', action: {type: 'remind'}};
@@ -43,8 +44,8 @@ it('shows timestamped pulse and traceable recovery outcomes without claiming a m
   render(<JobsPanel />);
   const region = await screen.findByRole('region', {name: 'Scheduler diagnostics'});
   expect(region.textContent).toContain('At snapshot: fresh');
-  expect(region.textContent).toContain('2026-12-09T08:01:00Z');
-  expect(region.textContent).toContain('2026-12-09T08:00:45Z');
+  expect(region.textContent).toContain(showStamp('2026-12-09T08:01:00Z'));
+  expect(region.textContent).toContain(showStamp('2026-12-09T08:00:45Z'));
   expect(region.textContent).toContain('Recovery scan complete');
   expect(region.textContent).toContain('Daily summary');
   expect(region.textContent).toContain('job-42');
@@ -66,7 +67,7 @@ const owner = {state: 'this_process', process: 'verified', pid: 1234, process_st
   claimed_at: '2026-12-09T07:00:05+00:00', beat_at: '2026-12-09T08:00:45+00:00', recorded: true};
 
 it.each([
-  ['this hub', owner, 'Scheduler owner: this hub · PID 1234, started 2026-12-09T07:00:00+00:00 · verified by process start', false],
+  ['this hub', owner, `Scheduler owner: this hub · PID 1234, started ${showStamp('2026-12-09T07:00:00+00:00')} · verified by process start`, false],
   ['another live process', {...owner, state: 'other_process', pid: 77},
     'another process. Stop it if you did not start it · PID 77', true],
   ['the runtime coordinator', {...owner, state: 'other_process', role: 'coordinator', expected: true, pid: 77},
@@ -93,7 +94,7 @@ it('warns in Romanian about another process that owns the scheduler', async () =
   render(<JobsPanel />);
   const region = await screen.findByRole('region', {name: 'Diagnosticarea planificatorului'});
   expect(region.textContent).toContain('Procesul planificatorului: alt proces. Oprește-l dacă nu l-ai pornit tu');
-  expect(region.textContent).toContain('PID 77, pornit 2026-12-09T07:00:00+00:00 · verificat prin pornirea procesului');
+  expect(region.textContent).toContain(`PID 77, pornit ${showStamp('2026-12-09T07:00:00+00:00')} · verificat prin pornirea procesului`);
 });
 
 it('says nothing about an owner when an older hub does not report one', async () => {
@@ -185,7 +186,7 @@ it('preserves the older scheduler warning when the pulse fields are absent', asy
 it.each([
   [{trigger: 'off', at: null, problem: ''}, 'When the hub is not running: its jobs wait until you start it. Set jobs.wake in Settings to have it started', false],
   [{trigger: 'computer', at: '2026-12-28T06:58:30+00:00', problem: ''},
-    'When the hub is not running: this computer’s own timer starts it for the next job · 2026-12-28T06:58:30+00:00', false],
+    `When the hub is not running: this computer’s own timer starts it for the next job · ${showStamp('2026-12-28T06:58:30+00:00')}`, false],
   [{trigger: 'file', at: null, problem: ''}, 'When the hub is not running: another scheduler starts it, from jobs/wake.json · no job is due', false],
   [{trigger: 'computer', at: null, problem: 'this computer has no systemd'},
     'When the hub is not running: nothing starts it for its next job. this computer has no systemd', true],

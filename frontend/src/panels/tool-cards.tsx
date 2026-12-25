@@ -19,6 +19,7 @@ import { LABEL } from '../theme/type';
 import { ConfirmAction } from '../confirm';
 import { apiGet } from '../api/client';
 import { showDateTime } from '../clock';
+import { inTwo, pageIsRomanian, useRomanian } from '../page-lang';
 
 export const TOOL_CARDS_PATH = '/autonomy/approvals';
 export const WHOLE_CARDS_PATH = '/api/actions/pending';
@@ -48,30 +49,35 @@ export function wholeText(args: unknown): string {
 }
 
 /** What silence does to a request, on its card. */
-export function expiryLine(expiresAt: unknown): string {
+export function expiryLine(expiresAt: unknown, ro = pageIsRomanian()): string {
+  const t = inTwo(ro);
   const at = typeof expiresAt === 'string' ? new Date(expiresAt) : null;
-  if (!at || Number.isNaN(at.getTime())) return 'no time limit · it does not run until you answer';
-  return `expires ${showDateTime(at)} · unanswered, it does not run`;
+  if (!at || Number.isNaN(at.getTime())) return t('no time limit · it does not run until you answer', 'fără limită de timp · nu rulează până nu răspunzi');
+  return t(`expires ${showDateTime(at)} · unanswered, it does not run`, `expiră ${showDateTime(at)} · fără răspuns, nu rulează`);
 }
 
 /** An answer in words. Silence is never worded as a refusal. */
-export function answerLine(answer: Answer | null | undefined): string {
+export function answerLine(answer: Answer | null | undefined, ro = pageIsRomanian()): string {
   const words: Record<string, string> = { approved: 'approved', rejected: 'denied', deferred: 'deferred',
     expired: 'expired without an answer · it did not run', withdrawn: 'withdrawn · it did not run' };
-  const said = words[String(answer?.answer)] || 'answered';
-  const where = answer?.surface ? ` · from ${answer.surface}` : '';
+  const romanian: Record<string, string> = { approved: 'aprobată', rejected: 'refuzată', deferred: 'amânată',
+    expired: 'a expirat fără răspuns · nu a rulat', withdrawn: 'retrasă · nu a rulat' };
+  const said = (ro ? romanian : words)[String(answer?.answer)] || (ro ? 'a primit răspuns' : 'answered');
+  const where = answer?.surface ? ` · ${ro ? 'din' : 'from'} ${answer.surface}` : '';
   return said + where + (answer?.reason ? ` · “${answer.reason}”` : '');
 }
 
 export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
   { reply: any; error?: string | null; onDecided?: () => void; demo?: boolean }) {
+  const ro = useRomanian();
+  const t = inTwo(ro);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [outcome, setOutcome] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [whole, setWhole] = useState<Record<string, string>>({});
   if (error) {
     return <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 8 }}>
-      tool requests could not be read · {error}
+      {t('tool requests could not be read', 'cererile de instrumente nu au putut fi citite')} · {error}
     </div>;
   }
   const rows = toolCards(reply);
@@ -87,8 +93,8 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
     };
     // The hub's answer is what is shown: a card that expired meanwhile was not approved.
     actA(`/api/actions/${encodeURIComponent(ref)}/decide`, { approved, ...(reason ? { reason } : {}) },
-      (r: any) => settle(answerLine(r?.action?.response)),
-      (err: any) => settle('refused · ' + refusalReason(err)));
+      (r: any) => settle(answerLine(r?.action?.response, ro)),
+      (err: any) => settle(t('refused', 'refuzat') + ' · ' + refusalReason(err)));
   };
   const showWhole = (ref: string) => {
     if (demo || busy[ref]) return;
@@ -96,16 +102,16 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
     apiGet(WHOLE_CARDS_PATH, { admin: true }).then((feed) => {
       const found = arr(feed, 'actions').find((a: any) => a && a.id === ref);
       if (found) setWhole((w) => ({ ...w, [ref]: wholeText({ tool: found.tool, agent: found.agent, args: found.args }) }));
-      setOutcome((o) => ({ ...o, [ref]: found ? '' : 'it no longer waits' }));
+      setOutcome((o) => ({ ...o, [ref]: found ? '' : t('it no longer waits', 'nu mai așteaptă') }));
       if (!found && onDecided) onDecided();
-    }).catch((err: any) => setOutcome((o) => ({ ...o, [ref]: 'it could not be read · ' + refusalReason(err, 'offline') })))
+    }).catch((err: any) => setOutcome((o) => ({ ...o, [ref]: t('it could not be read', 'nu a putut fi citită') + ' · ' + refusalReason(err, t('offline', 'hub-ul nu răspunde')) })))
       .finally(() => setBusy((b) => ({ ...b, [ref]: false })));
   };
   if (!rows.length && !answered.length) return null;
   return (
     <div style={{ marginTop: 10 }}>
       {rows.length > 0 && <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-        TOOL REQUESTS · {rows.length} awaiting you
+        {t('TOOL REQUESTS', 'CERERI DE INSTRUMENTE')} · {rows.length} {t('awaiting you', 'te așteaptă')}
       </div>}
       {rows.slice(0, SHOWN).map((c) => {
         const ref = String(c.ref);
@@ -117,42 +123,43 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
             <span style={{ ...note, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{c.title || c.tool}</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
               <Tag>{c.tool}</Tag>
-              <Tag>{c.agent || 'unknown'}</Tag>
-              {!blocked && <ConfirmAction tier={typeof c.tier === 'number' ? c.tier : Number.NaN} label="approve once" phrase="APPROVE"
-                enterConfirms={false} repeatConfirms={false} ariaLabel={`approve ${ref}`} inputLabel={`type APPROVE to approve ${ref}`}
-                armedLabel="confirm approve" disabled={demo || !!busy[ref]} onConfirm={() => decide(ref, true)} />}
-              <button className="tool-btn" aria-label={`deny ${ref}`} disabled={demo || !!busy[ref]}
-                onClick={(ev) => { if (ev.detail <= 1) decide(ref, false); }}>deny</button>
+              <Tag>{c.agent || t('unknown', 'necunoscut')}</Tag>
+              {!blocked && <ConfirmAction tier={typeof c.tier === 'number' ? c.tier : Number.NaN} label={t('approve once', 'aprobă o dată')} phrase="APPROVE"
+                enterConfirms={false} repeatConfirms={false} ariaLabel={`${t('approve', 'aprobă')} ${ref}`} inputLabel={t(`type APPROVE to approve ${ref}`, `scrie APPROVE ca să aprobi ${ref}`)}
+                armedLabel={t('confirm approve', 'confirmă aprobarea')}
+                groupLabel={ro ? `confirmarea aprobării ${ref}` : undefined} disabled={demo || !!busy[ref]} onConfirm={() => decide(ref, true)} />}
+              <button className="tool-btn" aria-label={`${t('deny', 'refuză')} ${ref}`} disabled={demo || !!busy[ref]}
+                onClick={(ev) => { if (ev.detail <= 1) decide(ref, false); }}>{t('deny', 'refuză')}</button>
             </span>
           </Row>
           <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>
             {shownWhole ? <div data-testid="whole-request">{whole[ref]}</div>
               : (c.scope || []).map((line, i) => <div key={i}>{line}</div>)}
           </div>
-          <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{expiryLine(c.expires_at)}</div>
+          <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{expiryLine(c.expires_at, ro)}</div>
           {blocked && <div role="note" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
-            {c.review_elsewhere ? `to approve it, ${c.review_elsewhere}` : <>
-              not all of it is shown: {c.scope_partial} · read it whole to approve it{' '}
-              <button className="tool-btn" aria-label={`show ${ref} whole`} disabled={demo || !!busy[ref]}
-                onClick={() => showWhole(ref)}>show it whole</button>
+            {c.review_elsewhere ? `${t('to approve it,', 'ca s-o aprobi,')} ${c.review_elsewhere}` : <>
+              {t('not all of it is shown', 'nu este arătată toată')}: {c.scope_partial} · {t('read it whole to approve it', 'citește-o întreagă ca s-o aprobi')}{' '}
+              <button className="tool-btn" aria-label={t(`show ${ref} whole`, `arată ${ref} întreagă`)} disabled={demo || !!busy[ref]}
+                onClick={() => showWhole(ref)}>{t('show it whole', 'arat-o întreagă')}</button>
             </>}
           </div>}
           {shownWhole && <div role="note" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-            the whole request, exactly as stored · {whole[ref].length} characters
+            {t('the whole request, exactly as stored', 'cererea întreagă, exact cum este păstrată')} · {whole[ref].length} {t('characters', 'caractere')}
           </div>}
-          <input value={reasons[ref] || ''} maxLength={280} aria-label={`reason for ${ref}`} disabled={demo}
-            placeholder="Your decision reason (optional)" style={{ ...inpS, width: '100%' }}
+          <input value={reasons[ref] || ''} maxLength={280} aria-label={`${t('reason for', 'motivul pentru')} ${ref}`} disabled={demo}
+            placeholder={t('Your decision reason (optional)', 'Motivul hotărârii tale (opțional)')} style={{ ...inpS, width: '100%' }}
             onChange={(ev) => { const text = ev.target.value; setReasons((r) => ({ ...r, [ref]: text })); }} />
           {outcome[ref] && <div role="status" style={{ ...note, fontSize: 'var(--n-fs-meta)' }}>{outcome[ref]}</div>}
         </div>;
       })}
       {rows.length > SHOWN && <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-        {rows.length - SHOWN} more after these are decided
+        {t(`${rows.length - SHOWN} more after these are decided`, `încă ${rows.length - SHOWN}, după ce le hotărăști pe acestea`)}
       </div>}
       {answered.length > 0 && <details style={{ marginTop: 6 }}>
-        <summary style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>LAST ANSWERS · {answered.length}</summary>
+        <summary style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{t('LAST ANSWERS', 'ULTIMELE RĂSPUNSURI')} · {answered.length}</summary>
         {answered.map((c) => <div key={String(c.ref)} style={{ ...note, fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
-          <span style={mono}>{c.ref}</span> {c.title || c.tool} — {answerLine(c.response)}
+          <span style={mono}>{c.ref}</span> {c.title || c.tool} — {answerLine(c.response, ro)}
         </div>)}
       </details>}
     </div>

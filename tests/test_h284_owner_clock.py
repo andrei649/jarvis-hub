@@ -17,7 +17,7 @@ import pytest
 
 from agents.core import day_report, owner_clock, settings_db
 from agents.core.autonomy import company_report, run_barriers
-from agents.core.autonomy.jobs import JobRunner, JobStore, schedule_trigger
+from agents.core.autonomy.jobs import JobRunner, JobStore, arm_confirmation, schedule_trigger
 from agents.core.autonomy.nl_schedule import parse_schedule
 from agents.core.autonomy.schedule_runtime import ScheduleRuntime
 from agents.core.conversation_clock import ClockSnapshot, render_snapshot
@@ -63,6 +63,12 @@ def test_the_clock_is_the_owners_and_follows_a_change_of_the_setting(abroad):
     assert owner_clock.shown(datetime.fromtimestamp(SECOND_HALF_THREE, UTC)) == "2026-10-25 10:30"
     with pytest.raises(ValueError, match="without a time zone"):
         owner_clock.at(datetime(2026, 10, 25))
+
+
+def test_a_stored_timestamp_is_told_on_that_clock_and_other_text_is_left_alone(abroad):
+    for stored in ("2026-10-25T01:30:00+00:00", "2026-10-25T01:30:00Z", "2026-10-25T01:30:00", "2026-10-25T03:30:00+02:00"):
+        assert owner_clock.stamp(stored) == "2026-10-25 03:30", stored
+    assert [owner_clock.stamp(text) for text in ("?", "", None)] == ["?", "", "None"]
 
 
 def test_a_setting_that_names_no_zone_is_refused_and_one_already_there_breaks_no_report(abroad, caplog):
@@ -139,6 +145,229 @@ def test_a_reminder_asked_for_in_romanian_comes_at_that_hour_in_bucharest(abroad
     assert found == [utc(d) for d in due]
 
 
+def _said(words: str, now: str = "2026-10-24T21:30") -> dict:
+    """What *words* mean, asked at 00:30 on Sunday 25 October in Bucharest, the night the clock goes back."""
+    return parse_schedule(words, now=datetime.fromtimestamp(utc(now), UTC), zone=owner_clock.zone())
+
+
+@pytest.mark.parametrize("words, due", [
+    # the evening, the afternoon, the night and noon
+    ("mâine la 9 seara", "2026-10-26 21:00"), ("mâine seară la 9", "2026-10-26 21:00"), ("mâine 9 seara", "2026-10-26 21:00"),
+    ("diseară la 8", "2026-10-25 20:00"), ("deseara la 8", "2026-10-25 20:00"), ("în seara asta la 8", "2026-10-25 20:00"),
+    ("azi după-amiază la 3", "2026-10-25 15:00"), ("mâine după masă la 4", "2026-10-26 16:00"),
+    ("azi-dimineață la 9", "2026-10-25 09:00"), ("mâine la 2 noaptea", "2026-10-26 02:00"),
+    ("la noapte la 2", "2026-10-25 02:00"), ("diseară la 12", "2026-10-26 00:00"), ("mâine la prânz", "2026-10-26 12:00"),
+    ("mâine la 1 la prânz", "2026-10-26 13:00"),
+    # minutes said in words, or after a dot
+    ("mâine la 8 și jumătate seara", "2026-10-26 20:30"), ("mâine la 9 fără un sfert", "2026-10-26 08:45"),
+    ("mâine la 9 fără 10 seara", "2026-10-26 20:50"), ("mâine la 9.30", "2026-10-26 09:30"),
+    # another day, and a date
+    ("poimâine la 9", "2026-10-27 09:00"), ("pe 28 octombrie la 9", "2026-10-28 09:00"),
+    ("25 octombrie 2026 la 18:00", "2026-10-25 18:00"), ("28.10.2026 la 9", "2026-10-28 09:00"),
+    ("pe 28.10 la 9 seara", "2026-10-28 21:00"), ("luni, 26 octombrie, la 9", "2026-10-26 09:00"),
+    ("o dată luni la 9", "2026-10-26 09:00"), ("24 octombrie la 9", "2027-10-24 09:00"),
+    # as a phone or an old keyboard writes them
+    ("maine seara la 9", "2026-10-26 21:00"), ("dupa-amiaza asta la 3", "2026-10-25 15:00"),
+    ("ma\u0302ine la 9 seara", "2026-10-26 21:00"),
+    # the same in English
+    ("tomorrow at 9 in the evening", "2026-10-26 21:00"), ("tonight at 8", "2026-10-25 20:00"),
+    ("October 28 at 9pm", "2026-10-28 21:00"), ("28 October 2026 at 18:30", "2026-10-28 18:30"),
+])
+def test_an_ordinary_time_said_in_words_is_that_time_once(abroad, words, due):
+    said = _said(words)
+    assert said["ok"] and "at" in said, said
+    assert owner_clock.shown(datetime.fromisoformat(said["at"])) == due
+
+
+@pytest.mark.parametrize("words, cron", [
+    ("în fiecare zi la 9 seara", "0 21 * * *"), ("în fiecare zi la 3 după-amiaza", "0 15 * * *"),
+    ("în fiecare seară la 9", "0 21 * * *"), ("zilnic la 9.30", "30 9 * * *"), ("la 7 dimineața", "0 7 * * *"),
+    ("în fiecare zi la miezul nopții", "0 0 * * *"), ("o dată pe zi la 9", "0 9 * * *"),
+    ("în fiecare marţi la 9", "0 9 * * 2"), ("lunea, miercurea și vinerea la 9", "0 9 * * 1,3,5"),
+    ("sâmbăta la 11", "0 11 * * 6"), ("de luni până vineri la 9", "0 9 * * 1-5"), ("în zilele lucrătoare la 9", "0 9 * * 1-5"),
+    ("la fiecare 30 de minute", "*/30 * * * *"), ("în fiecare oră", "0 * * * *"), ("every evening at 9", "0 21 * * *"),
+    ("mondays at 9", "0 9 * * 1"), ("everyday at 9", "0 9 * * *"), ("monday to friday at 9", "0 9 * * 1-5"),
+])
+def test_an_ordinary_time_said_in_words_repeats_when_it_says_so(abroad, words, cron):
+    assert _said(words).get("cron") == cron, _said(words)
+
+
+@pytest.mark.parametrize("words, told", [
+    # a word nobody understood: an armed job would leave it out
+    ("luni viitoare la 9", "„viitoare”"), ("săptămâna viitoare la 9", "„săptămâna viitoare”"),
+    ("în fiecare a doua luni la 9", "„doua”"), ("la fiecare 3 zile la 9", "„3”"), ("în fiecare lună pe 1 la 9", "„lună 1”"),
+    ("în fiecare zi la 9 și la 18", "„18”"), ("peste 3 luni la 9", "„peste 3”"), ("every other day at 9", "„other”"),
+    ("la fiecare 2 ore, în zilele lucrătoare", "lucrătoare"), ("every day at 9 except sunday", "„except”"),
+    ("2026-10-28 09:00 seara", "„seara”"), ("2026-10-28 09:00 zilnic", "„zilnic”"),
+    # two readings, or none
+    ("luni la 9", "„în fiecare luni la 9:00”"), ("mâine noapte la 2", "la două date"), ("mâine la miezul nopții", "la două date"),
+    ("vineri noaptea la 2", "în două zile"),
+    ("3/4/2027 la 9", "în două feluri"), ("marți, 26 octombrie la 9", "26.10.2026 este luni, nu marți"),
+    ("mâine la 14 seara", "nu se potrivește"), ("30 februarie la 9", "nu este o dată reală"), ("mâine", "lipsește ora"),
+    ("mâine la 25", "ora 25:00 nu există"), ("azi la 0:10", "a trecut deja"), ("diseară pe 28 octombrie la 8", "două zile"),
+    ("azi la 03:30", "apare de două ori"),
+])
+def test_a_time_that_is_not_understood_is_refused_in_words_and_never_armed_for_every_day(abroad, words, told):
+    said = _said(words)
+    assert not said["ok"] and "cron" not in said and "at" not in said, said
+    assert told in said["error_ro"] and said["error"] != said["error_ro"]
+
+
+def _at_moment(monkeypatch, moment: float) -> None:
+    """The hub's clock for jobs stands at *moment*."""
+    from agents.core.autonomy import jobs, nl_schedule
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(moment, tz)
+
+    monkeypatch.setattr(nl_schedule, "datetime", Clock)
+    monkeypatch.setattr(jobs, "datetime", Clock)
+
+
+class _Telegram:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text, chat_id=None, **_more):
+        self.sent.append((text, chat_id))
+        return True
+
+
+@pytest.fixture
+def chat(abroad, tmp_path, monkeypatch):
+    """The owner's chat commands and jobs on a hub whose computer runs on UTC, with a Telegram that only records."""
+    from agents.core import estop
+    from agents.core.commands import Principal, build_default_registry
+
+    monkeypatch.setattr(estop, "check_paused", lambda *_a: False)
+    telegram, scheduled = _Telegram(), {}
+    orch = SimpleNamespace(channels={"telegram": telegram},
+                           get_setting=lambda key, default=None: "5" if key == "autonomy.owner_chat_id" else default)
+    scheduler = SimpleNamespace(running=True, timezone=owner_clock.zone(), get_jobs=lambda: [SimpleNamespace(id=j) for j in scheduled],
+                                add_job=lambda _f, trigger, **more: scheduled.__setitem__(more["id"], (trigger, more)),
+                                remove_job=lambda job_id: scheduled.pop(job_id, None))
+    store = JobStore(tmp_path / "jobs.db")
+    orch.jobs = JobRunner(store, orch=orch, scheduler=lambda: scheduler, quiet=lambda: False)
+    owner = Principal(channel="web", sender="owner", admin=True)
+
+    async def say(text: str) -> str:
+        return (await build_default_registry().dispatch(text, orch=orch, principal=owner)).reply
+
+    yield SimpleNamespace(say=say, jobs=orch.jobs, scheduled=scheduled, sent=telegram.sent)
+    store.close()
+
+
+async def test_a_romanian_reminder_goes_from_the_chat_to_its_delivery_over_the_night_the_clock_goes_back(chat, monkeypatch):
+    _at_moment(monkeypatch, utc("2026-10-24T18:00"))                                         # Saturday, 21:00
+    armed = await chat.say("/remind mâine la 9 seara | sună la bancă")
+    assert "Programat" in armed and "mâine la 9 seara: rulează o singură dată, pe 25.10.2026 la 21:00 — sună la bancă" in armed
+    nightly = await chat.say("/remind în fiecare noapte la 3 și jumătate | verifică serverul")
+    assert "în fiecare noapte la 3 și jumătate (în fiecare zi la 03:30), după program" in nightly
+    once, every = sorted(chat.jobs.store.list(), key=lambda job: job.schedule_text.startswith("în"))
+    # Summer time is over by then: 21:00 is 19:00 UTC, not 18:00.
+    assert chat.scheduled[f"job-{once.id}"][1]["run_date"] == datetime(2026, 10, 25, 19, tzinfo=UTC)
+
+    _at_moment(monkeypatch, SECOND_HALF_THREE)
+    assert (await chat.jobs.fire(every.id)).status == "ok"
+    _at_moment(monkeypatch, utc("2026-10-25T19:00"))
+    assert (await chat.jobs.fire(once.id)).status == "ok"
+    assert [(text.split("] ")[-1].strip(), to) for text, to in chat.sent] == [("verifică serverul", 5), ("sună la bancă", 5)]
+
+    listed = await chat.say("/jobs")
+    assert "sună la bancă (last ok 2026-10-25 21:00)" in listed and "verifică serverul (last ok 2026-10-25 03:30)" in listed
+    from agents.core import appearance
+    appearance.update_appearance({"lang": "ro"})
+    listed = await chat.say("/jobs")
+    assert "sună la bancă (ultima rulare: reușită, 25.10.2026 21:00)" in listed and "planificator:" in listed
+    for text in (armed, nightly, listed):
+        assert "T0" not in text and "+00:00" not in text and "UTC" not in text, text
+    assert chat.jobs.store.runs(every.id)[0].started_at == "2026-10-25T01:30:00+00:00", "what is stored stays in UTC"
+
+
+async def test_a_reminder_that_is_not_understood_is_refused_in_romanian_and_leaves_no_job(chat, monkeypatch):
+    _at_moment(monkeypatch, utc("2026-10-24T18:00"))
+    told = await chat.say("/remind luni viitoare la 9 | ședință")
+    assert told.startswith("Nu am programat nimic: Nu am înțeles „viitoare”")
+    assert (await chat.say("/remind mâine la 9")).startswith("Folosire: /remind <când> | <mesaj>")
+    assert "Could not arm that" in await chat.say("/remind next monday at 9 | meeting")
+    assert chat.jobs.store.list() == []
+
+
+def test_a_card_waits_for_a_date_said_in_romanian_and_refuses_in_romanian(abroad, monkeypatch):
+    from agents.core.kanban import wakes
+
+    _at(monkeypatch, utc("2026-10-24T21:30"))
+    assert wakes.shown(wakes.parse_date("mâine la 9 seara")) == "2026-10-26 21:00 (Europe/Bucharest)"
+    with pytest.raises(ValueError, match="ora aceasta se repetă"):
+        wakes.parse_date("în fiecare zi la 9")
+
+
+def test_a_job_keeps_a_schedule_it_already_has_when_only_its_name_is_edited(abroad, tmp_path):
+    """The page sends the words back with every edit; words taken by an earlier version may be refused now."""
+    store = JobStore(tmp_path / "jobs.db")
+    try:
+        job = store.create(name="a", schedule_text="every monday at 9", action={"type": "remind", "message": "x"})
+        store._conn.execute("UPDATE jobs SET schedule_text='monday at 9' WHERE id=?", (job.id,))
+        store._conn.commit()
+        kept = store.edit(job.id, name="b", schedule_text="monday at 9")
+        assert (kept.name, kept.cron) == ("b", "0 9 * * 1")
+        with pytest.raises(ValueError, match="once, or every week"):
+            store.edit(job.id, schedule_text="friday at 9")
+    finally:
+        store.close()
+
+
+async def test_the_scheduler_answers_and_refuses_in_the_language_of_the_page(abroad, monkeypatch):
+    """What the Jobs page shows after arming, or instead of it, is the hub's sentence."""
+    from agents.core import appearance
+    from agents.core.autonomy.jobs import ScheduleRefused
+    from agents.core.routers import jobs as routes
+    from agents.core.routers import tools
+
+    async def body():
+        return {"text": "next monday at 9"}
+
+    monkeypatch.setattr(tools, "get_orch", lambda: SimpleNamespace(jobs=None))
+    refused = ScheduleRefused("nobody can read that", "nu se poate citi")
+    asked = SimpleNamespace(json=body)
+    assert "did not understand" in json.loads((await tools.schedule_parse(asked)).body)["error"]
+    assert json.loads(routes._refused(refused).body)["error"] == "nobody can read that"
+    assert json.loads(routes._refused(refused, "luni la 9").body)["error"] == "nu se poate citi"
+    appearance.update_appearance({"lang": "ro"})
+    assert "Nu am înțeles „next”" in json.loads((await tools.schedule_parse(asked)).body)["error"]
+    assert json.loads(routes._refused(refused).body)["error"] == "nu se poate citi"
+    daily = SimpleNamespace(cron="0 9 * * 1-5", schedule_text="every weekday at 9:00")
+    assert arm_confirmation(daily, None) == "every weekday at 9:00 (în fiecare zi de luni până vineri la 09:00), după program"
+    assert arm_confirmation(daily, {"id": 1}, scheduler_alive=False).startswith("prima rulare așteaptă în coadă, apoi ")
+
+
+def test_a_request_that_waits_is_told_and_decided_in_romanian_on_the_same_terms(abroad, monkeypatch):
+    """The wording follows the pages' language; the code that approves it, and what is refused, do not."""
+    from agents.core import appearance, approval_commands
+    from agents.core.autonomy import approval_contract as contract
+    from agents.core.autonomy import card_prompts
+    from agents.core.autonomy.action_approvals import ActionApprovalQueue
+
+    cards = ActionApprovalQueue()
+    orch = SimpleNamespace(action_approvals=cards, autonomy_queue=None)
+    item = cards.request({"tool": "mcp.sampling", "args": {"prompt": "salut"}, "agent": "mcp:notes"})
+    _at(monkeypatch, SECOND_HALF_THREE - 3 * HOUR)
+    card = {**contract.view(orch, item["id"]), "expires_at": datetime.fromtimestamp(SECOND_HALF_THREE, UTC).isoformat()}
+    english, code = approval_commands.request_text(orch, card)
+    assert "Expires 2026-10-25 03:30 (3 h left)" in english
+    appearance.update_appearance({"lang": "ro"})
+    told, same = approval_commands.request_text(orch, card)
+    assert same == code and code
+    assert "Expiră pe 25.10.2026 la 03:30 (mai sunt 3 h). Fără răspuns, nu rulează." in told
+    assert f"Aprobă exact asta, o singură dată: /approve {card['ref']} {code}" in told and "prompt: salut" in told
+    pushed = card_prompts.announcement(card)
+    assert "te așteaptă" in pushed["text"] and [b["text"] for b in pushed["reply_markup"]["inline_keyboard"][0]] == ["Arată cererea", "Refuză"]
+    for left in ("Expires", "Tool:", "Asked by", "Request", "Unanswered", "Refuse it"):
+        assert left not in told + pushed["text"], left
+
+
 def test_a_time_limit_is_told_on_that_clock(abroad):
     """The approval page, its card in the chat, a goal's card and a job that runs once: none says UTC."""
     from agents.core.autonomy import approval_contract, goal_intake, inbox, jobs
@@ -153,7 +382,39 @@ def test_a_time_limit_is_told_on_that_clock(abroad):
     draft = goal_intake.draft_from_text("Write the report\nscope: fs.rename", now=AFTER_THE_JUMP - goal_intake.DEFAULT_DEADLINE_SECONDS)
     assert "deadline 2027-03-28 04:30" in "\n".join(goal_intake.card_lines(draft))
     once = SimpleNamespace(cron=f"{jobs.ONE_SHOT_PREFIX}2026-10-25T07:00:00+00:00", schedule_text="mâine la 9")
-    assert jobs.arm_confirmation(once, None) == "mâine la 9: runs once at 2026-10-25 09:00"
+    assert jobs.arm_confirmation(once, None) == "mâine la 9: rulează o singură dată, pe 25.10.2026 la 09:00"
+    once.schedule_text = "tomorrow at 9"
+    assert jobs.arm_confirmation(once, None) == "tomorrow at 9: runs once at 2026-10-25 09:00"
+
+
+def test_the_terminal_tells_the_same_hours(abroad):
+    """`nerva` in a container reads a computer on UTC as well."""
+    from tests.test_nerva_cli import _FakeHub, _run
+
+    ran = {"id": 4, "job_id": "abc", "status": "ok", "summary": "done", "started_at": "2026-10-25T01:30:00+00:00",
+           "finished_at": "2026-10-25T01:30:02+00:00"}
+    pulse = {"state": "fresh", "pid": 7, "last_at": "2026-10-25T01:29:00+00:00", "observed_at": "2026-10-25T01:30:00Z", "age_s": 60}
+    asked = _FakeHub({
+        "GET /api/jobs": {"scheduler": {"alive": True, "pulse": pulse, "timezone": "Europe/Bucharest",
+                                        "next_runs": {"abc": "2026-10-26T01:30:00+00:00"}},
+                          "jobs": [{"id": "abc", "enabled": True, "schedule_text": "zilnic la 03:30", "name": "x",
+                                    "last_status": "ok", "last_run_at": "2026-10-25T01:30:02+00:00"}]},
+        "GET /api/jobs/abc/runs": {"runs": [ran]}, "GET /sessions": {"sessions": [{"id": "s1", "started_at": "2026-10-24T22:30:00"}]},
+        "GET /api/admin/mcp/inbound": {"enabled": True, "agents": [], "token_required": False, "url": "http://x"},
+        "GET /api/mcp/tokens": {"tokens": [{"id": "t", "subject": "p", "expires_at": utc("2026-10-24T22:30")}]},
+    })
+    out = "\n".join(_run(argv, asked)[1] for argv in (["jobs", "list"], ["jobs", "runs", "abc"], ["sessions"], ["mcp", "inbound"]))
+    for told in ("checked 2026-10-25 03:30", "PID 7 at 2026-10-25 03:29", "[ok 2026-10-25 03:30]", "Next scheduled 2026-10-26 03:30",
+                 "2026-10-25 03:30:00 → 2026-10-25 03:30:02", "s1  2026-10-25 01:30", "until 2026-10-25"):
+        assert told in out, (told, out)
+    assert "T01:3" not in out and "+00:00" not in out
+
+
+def test_no_command_prints_the_computers_time():
+    asks = re.compile(r"time\.localtime\(|datetime\.fromtimestamp\([^,()]*(?:\([^()]*\))?[^,()]*\)|date\.today\(\)|datetime\.now\(\)")
+    found = [f"{path.name}:{n}" for path in sorted((ROOT / "agents" / "cli").rglob("*.py"))
+             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if asks.search(line)]
+    assert found == []
 
 
 def test_the_hub_schedules_in_that_zone(abroad, tmp_path):

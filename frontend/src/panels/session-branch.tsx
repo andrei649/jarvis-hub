@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost, apiPut } from '../api/client';
+import { showStamp } from '../clock';
 
 type Project = { id: string; title: string };
 type Review = { session_id: string; revision: string; source: string; project_id: string | null;
@@ -169,7 +170,7 @@ export function SessionBranch({ sid, instance, onBranch, onMove }: { sid: string
           {review.incomplete && <p>Some of the oldest messages of this chat are no longer kept, so a branch cannot hold them.</p>}
           {review.turns.map(t => <div key={t.turn} style={{ overflowWrap: 'anywhere', padding: '4px 0' }}>
             <label><input type="radio" name={`branch-turn-${sid}`} checked={turn === t.turn} onChange={() => setTurn(t.turn)}
-              aria-label={`Copy through message ${t.turn}`} /> Message {t.turn} · {t.role}{t.agent_id ? ` · ${t.agent_id}` : ''}{t.timestamp ? ` · ${t.timestamp}` : ''}{t.images ? ` · ${t.images} image${t.images === 1 ? '' : 's'}` : ''}{t.tools ? ` · ${t.tools} tool call${t.tools === 1 ? '' : 's'}` : ''}</label>
+              aria-label={`Copy through message ${t.turn}`} /> Message {t.turn} · {t.role}{t.agent_id ? ` · ${t.agent_id}` : ''}{t.timestamp ? ` · ${showStamp(t.timestamp)}` : ''}{t.images ? ` · ${t.images} image${t.images === 1 ? '' : 's'}` : ''}{t.tools ? ` · ${t.tools} tool call${t.tools === 1 ? '' : 's'}` : ''}</label>
             <span style={{ display: 'block', whiteSpace: 'pre-wrap', paddingLeft: 20 }}>{t.content}</span>
           </div>)}
           {!!review.next_turn && <button type="button" className="tool-btn" disabled={loading}

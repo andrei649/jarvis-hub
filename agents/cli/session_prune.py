@@ -16,6 +16,7 @@ from typing import Any
 from agents.core import session_words
 from agents.core.validation import is_valid_session_id
 
+from . import owner_time
 from .client import HubError, HubUnavailable
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -187,7 +188,7 @@ def _undelete(ns: argparse.Namespace, ctx: Any) -> bool:
         for row in found["sets"]:
             note = ("  back already" if row["back"] else "  a copy cannot be read" if not row["readable"]
                     else "  a different version is open" if row["other_version"] else "")
-            ctx.say(f"{row['set_id']}  {row['deleted_at']}  {_plural(row['conversations'], 'conversation')}: "
+            ctx.say(f"{row['set_id']}  {owner_time.shown(row['deleted_at'])}  {_plural(row['conversations'], 'conversation')}: "
                     f"{', '.join(row['titles'])}{note}")
         return True
     if not _SET.match(ns.set_id):

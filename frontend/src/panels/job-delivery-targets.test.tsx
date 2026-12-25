@@ -42,8 +42,8 @@ const saved = async (calls: Call[], method: string) => {
 };
 async function customJob() {
   render(<JobsPanel />);
-  await screen.findByText('Reminder');
-  fireEvent.click(screen.getByText('custom job'));
+  await screen.findByText(/^(?:Reminder|Memento)$/);
+  fireEvent.click(screen.getByText(/^(?:custom job|sarcină proprie)$/));
   fireEvent.change(screen.getByLabelText('job name'), { target: { value: 'Stretch' } });
   fireEvent.change(screen.getByLabelText('job message'), { target: { value: 'Walk' } });
 }
@@ -81,7 +81,7 @@ it('keeps an empty choice as run history only, never as the default channel', as
 it('arms a template with the chosen target', async () => {
   const calls = hub();
   render(<JobsPanel />);
-  fireEvent.click(await screen.findByText('Reminder'));
+  fireEvent.click(await screen.findByText(/^(?:Reminder|Memento)$/));
   fireEvent.change(screen.getByLabelText('message'), { target: { value: 'Water' } });
   mode('channels');
   await waitFor(() => expect(box('deliver to Web').disabled).toBe(false));

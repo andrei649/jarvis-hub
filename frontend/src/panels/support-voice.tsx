@@ -75,6 +75,7 @@ import React, { useState } from 'react';
 import { apiPut } from '../api/client';
 import { useApi, note, asLive, Card, State, Row, Tag, Json } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { showStamp } from '../clock';
 import { VoiceConsent } from './voice-consent';
 
 /* The single error literal every bundle section degrades to. Returned verbatim so the
@@ -232,7 +233,7 @@ function SupportBundleCard() {
           <Row>
             <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>generated</span>
             <span style={RIGHT}>
-              <Tag>{(meta && meta.generated_at) || '—'}</Tag>
+              <Tag>{showStamp(meta && meta.generated_at) || '—'}</Tag>
               <Tag>{typeof d.routes === 'number' ? `${d.routes} routes` : 'routes —'}</Tag>
             </span>
           </Row>

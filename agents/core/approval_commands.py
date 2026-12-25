@@ -17,6 +17,8 @@ import logging
 import re
 from typing import Any
 
+from .owner_language import say
+
 logger = logging.getLogger("jarvis.commands")
 
 APPROVE_USAGE = "Usage: /approve | /approve <id> | /approve <id> <code>"
@@ -52,12 +54,16 @@ def responder_for(principal: Any):
 
 def _refusal(ctx: Any, verb: str) -> str | None:
     if not ctx.principal.admin:
-        return f"Only the owner can {verb} a request; nothing changed."
+        return say(f"Only the owner can {verb} a request; nothing changed.",
+                   f"Doar proprietarul poate {'aproba' if verb == 'approve' else 'refuza'} o cerere; nu s-a schimbat nimic.")
     if ctx.principal.scope != "dm":
-        return (f"Requests are the owner's: /{ctx.name} answers only in a direct conversation with "
-                "you, never in a group. Nothing was read or changed.")
+        return say(f"Requests are the owner's: /{ctx.name} answers only in a direct conversation with "
+                   "you, never in a group. Nothing was read or changed.",
+                   f"Cererile sunt ale proprietarului: /{ctx.name} răspunde doar într-o conversație directă cu tine, "
+                   "niciodată într-un grup. Nu s-a citit și nu s-a schimbat nimic.")
     if getattr(ctx.orch, "autonomy_queue", None) is None and getattr(ctx.orch, "action_approvals", None) is None:
-        return "The approval queue is not available on this hub; nothing changed."
+        return say("The approval queue is not available on this hub; nothing changed.",
+                   "Coada de aprobări nu este disponibilă pe acest hub; nu s-a schimbat nimic.")
     return None
 
 
@@ -76,7 +82,7 @@ def literal(ctx: Any, text: str) -> str:
 
 
 def _tier(card: dict) -> str:
-    return "reversible" if card["reversible"] else "cannot be undone"
+    return say("reversible", "se poate anula") if card["reversible"] else say("cannot be undone", "nu se poate anula")
 
 
 def _by(principal: Any) -> str:
@@ -92,23 +98,25 @@ def request_text(orch: Any, card: dict) -> tuple[str, str | None]:
     elsewhere = contract.review_elsewhere(card)
     code = None if partial or elsewhere else contract.scope_code(orch, card["ref"])
     title = contract.one_line(card["title"])
-    out = [f"Request {card['ref']}" + (f": {title}" if title != contract.one_line(card["tool"]) else ""),
-           f"Tool: {contract.one_line(card['tool'], 80)}. Asked by: "
-           f"{contract.one_line(card['agent'] or 'unknown', 80)}. Effect: {_tier(card)}."]
+    tool, asked = contract.one_line(card["tool"], 80), contract.one_line(card["agent"] or say("unknown", "necunoscut"), 80)
+    out = [f"{say('Request', 'Cererea')} {card['ref']}" + (f": {title}" if title != contract.one_line(card["tool"]) else ""),
+           say(f"Tool: {tool}. Asked by: {asked}. Effect: ", f"Instrument: {tool}. Cerută de: {asked}. Efect: ")
+           + f"{_tier(card)}."]
     risk = card.get("command_risk")
     if risk:
-        out.append(f"Risk: {risk['summary']}")
-    out += ["What it asks for:"] + [f"  {line}" for line in lines] if lines else ["It has no arguments."]
+        out.append(f"{say('Risk', 'Risc')}: {risk['summary']}")
+    out += ([say("What it asks for:", "Ce cere:")] + [f"  {line}" for line in lines] if lines
+            else [say("It has no arguments.", "Nu are argumente.")])
     if partial:
-        out.append(f"  Not all of it is shown: {partial}.")
+        out.append(f"  {say('Not all of it is shown', 'Nu este arătată toată')}: {partial}.")
     out.append(contract.expiry_text(card))
     if code:
-        out.append(f"Approve exactly this, once: /approve {card['ref']} {code}")
+        out.append(f"{say('Approve exactly this, once', 'Aprobă exact asta, o singură dată')}: /approve {card['ref']} {code}")
     else:
-        out.append("It cannot be approved here: "
+        out.append(say("It cannot be approved here: ", "Nu poate fi aprobată aici: ")
                    + (elsewhere or contract.approve_elsewhere(card)) + ".")
     if card["tool"] != contract._hermes_kind():
-        out.append(f"Refuse it: /deny {card['ref']} [reason]")
+        out.append(say(f"Refuse it: /deny {card['ref']} [reason]", f"Refuz-o: /deny {card['ref']} [motiv]"))
     return "\n".join(out), code
 
 
@@ -130,38 +138,52 @@ async def _approve(ctx: Any) -> str:
     if not words:
         waiting = contract.pending(ctx.orch)
         if not waiting:
-            return "Nothing waits for your approval."
-        lines = [f"{len(waiting)} request{'s' if len(waiting) != 1 else ''} wait"
-                 f"{'s' if len(waiting) == 1 else ''} for you. None runs until you approve it."]
+            return say("Nothing waits for your approval.", "Nimic nu așteaptă aprobarea ta.")
+        lines = [say(f"{len(waiting)} request{'s' if len(waiting) != 1 else ''} wait"
+                     f"{'s' if len(waiting) == 1 else ''} for you. None runs until you approve it.",
+                     ("O cerere te așteaptă. Nu rulează" if len(waiting) == 1 else
+                      f"{len(waiting)}{' de' if len(waiting) >= 20 else ''} cereri te așteaptă. Niciuna nu rulează")
+                     + " până nu aprobi.")]
         for card in waiting[:MAX_LISTED]:
             lines.append(f"- {card['ref']}: {contract.one_line(card['title'], 120)} "
-                         f"({contract.one_line(card['tool'], 60)}, asked by "
+                         f"({contract.one_line(card['tool'], 60)}, {say('asked by', 'cerută de')} "
                          f"{contract.one_line(card['agent'] or 'unknown', 40)}, {_tier(card)})")
             lines.append(f"  {contract.expiry_text(card)}")
         if len(waiting) > MAX_LISTED:
-            lines.append(f"…and {len(waiting) - MAX_LISTED} more in the Decision Inbox.")
-        lines.append("See one whole and approve it with /approve <id>. Refuse with /deny <id> [reason].")
+            more = len(waiting) - MAX_LISTED
+            lines.append(say(f"…and {more} more in the Decision Inbox.", f"…și încă {more} în Decision Inbox."))
+        lines.append(say("See one whole and approve it with /approve <id>. Refuse with /deny <id> [reason].",
+                         "Vezi una întreagă și aprob-o cu /approve <id>. Refuză cu /deny <id> [motiv]."))
         return "\n".join(lines)
     if words[0].lower() == "all":
-        return ("There is no way to approve everything at once: read each request with /approve <id>. "
-                "Nothing changed. (/deny all refuses all of them.)")
+        return say("There is no way to approve everything at once: read each request with /approve <id>. "
+                   "Nothing changed. (/deny all refuses all of them.)",
+                   "Nu poți aproba totul deodată: citește fiecare cerere cu /approve <id>. "
+                   "Nu s-a schimbat nimic. (/deny all le refuză pe toate.)")
     if len(words) > 2 or contract.parse_ref(words[0]) is None:
         return APPROVE_USAGE
     ref = str(contract.parse_ref(words[0])[1])
     card = contract.view(ctx.orch, ref)
     if card is None:
-        return f"There is no request {ref}; nothing changed."
+        return say(f"There is no request {ref}; nothing changed.", f"Nu există cererea {ref}; nu s-a schimbat nimic.")
     if not card["waiting"]:
-        return f"Request {ref} {contract.describe_answer(card)}. Nothing changed."
+        return _unchanged(ref, card)
     if len(words) == 1:
         return request_text(ctx.orch, card)[0]
     try:
         result = await contract.respond(ctx.orch, ref, True, responder=responder_for(ctx.principal),
                                         by=_by(ctx.principal), code=words[1])
     except contract.ContractError as exc:
-        again = f" See it again with /approve {ref}." if exc.code == "changed" else ""
+        again = say(f" See it again with /approve {ref}.", f" Vezi-o din nou cu /approve {ref}.") if exc.code == "changed" else ""
         return f"{exc}{again}"
     return _outcome(ref, True, result)
+
+
+def _unchanged(ref: str, card: dict) -> str:
+    from .autonomy import approval_contract as contract
+
+    answer = contract.describe_answer(card)
+    return say(f"Request {ref} {answer}. Nothing changed.", f"Cererea {ref} {answer}. Nu s-a schimbat nimic.")
 
 
 def _outcome(ref: str, approve: bool, result: dict) -> str:
@@ -169,13 +191,14 @@ def _outcome(ref: str, approve: bool, result: dict) -> str:
 
     card = result["card"]
     if not result["ok"]:
-        return f"Request {ref} {contract.describe_answer(card)}. Nothing changed."
+        return _unchanged(ref, card)
     title = contract.one_line(card["title"], 120)
     if approve:
-        return f"Approved request {ref}, once: {title}. Its result is reported where it runs."
+        return say(f"Approved request {ref}, once: {title}. Its result is reported where it runs.",
+                   f"Am aprobat cererea {ref}, o singură dată: {title}. Rezultatul apare acolo unde rulează.")
     reason = (card.get("response") or {}).get("reason")
-    return (f"Denied request {ref}: {title}. It will not run."
-            + (f" Reason passed on: {contract.one_line(reason)}" if reason else ""))
+    return (say(f"Denied request {ref}: {title}. It will not run.", f"Am refuzat cererea {ref}: {title}. Nu va rula.")
+            + (f" {say('Reason passed on', 'Motivul transmis')}: {contract.one_line(reason)}" if reason else ""))
 
 
 async def _deny(ctx: Any) -> str:
@@ -187,13 +210,15 @@ async def _deny(ctx: Any) -> str:
         return refused
     if not names_requests(ctx.args):
         waiting = len(contract.pending(ctx.orch))
-        return f"{DENY_USAGE}\n{waiting} waiting; /approve lists them. Nothing changed."
+        return f"{DENY_USAGE}\n" + say(f"{waiting} waiting; /approve lists them. Nothing changed.",
+                                       f"În așteptare: {waiting}; /approve le arată. Nu s-a schimbat nimic.")
     # Split as names_requests did: the reason may follow on a new line or after a tab.
     first, *rest = ctx.args.split(maxsplit=1)
     try:
         reason = normalize_reason(rest[0] if rest else None)
     except ValueError:
-        return "Use a reason of at most 280 characters; nothing changed."
+        return say("Use a reason of at most 280 characters; nothing changed.",
+                   "Motivul poate avea cel mult 280 de caractere; nu s-a schimbat nimic.")
     kept = 0
     if first.lower() == "all":
         waiting = contract.pending(ctx.orch)
@@ -202,7 +227,8 @@ async def _deny(ctx: Any) -> str:
                   or card["source"] == "mcp"]
         kept = len(waiting) - len(chosen)
         if not chosen:
-            return "No request waits for you; nothing changed." + _left(kept)
+            return say("No request waits for you; nothing changed.",
+                       "Nicio cerere nu te așteaptă; nu s-a schimbat nimic.") + _left(kept)
     else:
         chosen = list(dict.fromkeys(str(contract.parse_ref(part)[1]) for part in first.split(",")))
     more, chosen = len(chosen) - MAX_DENIED, chosen[:MAX_DENIED]
@@ -217,17 +243,19 @@ async def _deny(ctx: Any) -> str:
         denied += bool(result["ok"])
         lines.append(_outcome(ref, False, result))
     if len(chosen) > 1:
-        lines.insert(0, f"Denied {denied} of {len(chosen)} requests.")
+        lines.insert(0, say(f"Denied {denied} of {len(chosen)} requests.", f"Cereri refuzate: {denied} din {len(chosen)}."))
     if more > 0:
-        lines.append(f"{more} more wait; send /deny all again.")
+        lines.append(say(f"{more} more wait; send /deny all again.", f"Mai așteaptă {more}; trimite din nou /deny all."))
     return "\n".join(lines) + _left(kept)
 
 
 def _left(kept: int) -> str:
     if not kept:
         return ""
-    return (f"\n{kept} held proposal{'s' if kept != 1 else ''} left alone: memory, skill and runtime "
-            "requests are answered one by one.")
+    return "\n" + say(f"{kept} held proposal{'s' if kept != 1 else ''} left alone: memory, skill and runtime "
+                      "requests are answered one by one.",
+                      f"Propuneri reținute, lăsate neatinse: {kept}. Cererile de memorie, de abilități și de runtime "
+                      "se rezolvă una câte una.")
 
 
 async def expire_command(ctx: Any, words: list[str]) -> str:

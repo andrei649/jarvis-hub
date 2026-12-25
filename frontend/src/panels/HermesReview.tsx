@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { showDate } from '../clock';
 
 const cli = 'python -m agents.cli.nerva import transfer-hermes';
 const roots = '--source-root "HERMES_COPY" --destination-root "NERVA_DATA"';
@@ -59,7 +60,7 @@ function parseReview(r: Record<string, unknown>) {
     const parts = Number(item.parts ?? 1);
     const imported = Number(item.imported_parts ?? 0);
     return {id: status ? '' : id, sourceId: id, existingProject: Number(item.imported_parts ?? 0) > 0 ? item.existing_project_id as string | null | undefined : undefined,
-      label: [id, text(item.title), text(item.started_at).slice(0, 10), status,
+      label: [id, text(item.title), showDate(text(item.started_at)) || text(item.started_at), status,
       item.text_turns + ' text turns', parts > 1 && `${parts} parts · ${imported} imported · ${parts - imported} remaining`,
       item.omitted_rows + ' omitted', item.redacted_turns + ' redacted',
       item.rows_with_tool_metadata_removed + ' stripped of tool metadata'].filter(Boolean).join(' · ')};

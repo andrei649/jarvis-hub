@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 
 import { apiFetchOnce } from './api/client';
 import { openOwnerSocket } from './api/owner-socket';
+import { showStamp } from './clock';
 
 type RuntimeStatus = {
   enabled: boolean;
@@ -296,7 +297,7 @@ export function HermesRuntimePanel() {
             )}
             {task.disposition === 'consumed_outcome_unknown' &&
               <p>Execution outcome is unknown. Inspect the target before issuing a new operation.</p>}
-            {task.expires_at && <div>Expires: {task.expires_at}</div>}
+            {task.expires_at && <div>Expires: {showStamp(task.expires_at)}</div>}
             <button type="button" disabled={!decisionReady(task) || approvalBusy !== null}
               onClick={() => void decide(task, true)}>Approve task {task.task_id}</button>
             <button type="button" disabled={!decisionReady(task) || approvalBusy !== null}

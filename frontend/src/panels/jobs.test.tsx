@@ -17,6 +17,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
 import { JobsPanel } from './jobs';
 import AFTER_CRASH from '../test/fixtures/job-deliveries-after-crash.json';
+import { showOffset, showStamp } from '../clock';
 
 // jsdom does not implement native dialog methods; focus/keyboard behavior stays production code.
 HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
@@ -519,7 +520,8 @@ describe('JobsPanel', () => {
       } },
     });
     render(<JobsPanel />);
-    const time = await screen.findByText(/Next scheduled.*2028-02-29 14:34.*\+02:00.*Europe\/Bucharest/);
+    const time = await screen.findByText((_, node) => node?.tagName === 'TIME'
+      && node.textContent === `Next scheduled ${showStamp(next)} ${showOffset(next)} · Europe/Bucharest`);
     expect(time.getAttribute('datetime')).toBe(next);
   });
 
@@ -852,7 +854,7 @@ it('guards duplicate page requests and uses concise Romanian history controls', 
   });
   try {
     render(<JobsPanel />);
-    fireEvent.click(await screen.findByTitle('attempts'));
+    fireEvent.click(await screen.findByTitle('rulări'));
     const region = await screen.findByRole('region', {name: 'job attempts abc123abc123'});
     await waitFor(() => expect(region.textContent).toContain('#8'));
     const older = screen.getByRole('button', {name: 'Rulări mai vechi'});

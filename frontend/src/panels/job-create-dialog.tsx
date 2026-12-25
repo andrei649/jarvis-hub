@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { inTwo } from '../page-lang';
 import { JobBuilder, type JobTarget, type JobToolset } from './job-builder';
 
 /** Native modal supplies background inertness; keyboard handling also excludes shell shortcuts. */
@@ -14,6 +15,7 @@ export function JobCreateDialog({ onClose, onSave, error, toolsets, targets, ro,
   busy?: boolean;
   recovery?: React.ReactNode;
 }) {
+  const t = inTwo(ro === true);
   const ref = useRef<HTMLDialogElement>(null);
   const title = useId();
   useEffect(() => {
@@ -39,10 +41,10 @@ export function JobCreateDialog({ onClose, onSave, error, toolsets, targets, ro,
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
     }}>
     <header style={{ display: 'flex', alignItems: 'center', gap: 16, justifyContent: 'space-between' }}>
-      <h2 id={title} style={{ margin: 0 }}>Create scheduled job</h2>
-      <button className="tool-btn" aria-label="Cancel creation" onClick={onClose}>Cancel</button>
+      <h2 id={title} style={{ margin: 0 }}>{t('Create scheduled job', 'Creează o sarcină programată')}</h2>
+      <button className="tool-btn" aria-label={t('Cancel creation', 'Renunță la creare')} onClick={onClose}>{t('Cancel', 'Renunță')}</button>
     </header>
-    <p>Choose what should run and when. Actions retain the existing approval and delivery rules.</p>
+    <p>{t('Choose what should run and when. Actions retain the existing approval and delivery rules.', 'Alege ce rulează și când. Regulile de aprobare și de livrare rămân aceleași.')}</p>
     {error && <div role="alert" style={{ color: 'var(--red)' }}>{error}</div>}
     {guard}
     {recovery}

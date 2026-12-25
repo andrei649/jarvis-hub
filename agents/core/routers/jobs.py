@@ -74,8 +74,13 @@ def _job_view(runner, job):
     return result
 
 
-def _refused(reason: str) -> JSONResponse:
-    """422 in the routers' agreed shape (`error`), plus the list form the first callers read."""
+def _refused(reason: str | ValueError, words: str | None = None) -> JSONResponse:
+    """422 in the routers' agreed shape (`error`), plus the list form the first callers read. A refused
+    schedule, *words*, is told in the owner's language (H284)."""
+    if isinstance(reason, ValueError):
+        from agents.core import owner_language
+
+        reason = owner_language.reason(reason, words or "")
     return JSONResponse({"error": reason, "errors": [reason]}, status_code=422)
 
 
@@ -150,9 +155,14 @@ def _replay_creation(runner, bound, payload_hash):
     first = runner.store.dispatch.get(bound["first_run_id"]) if bound["first_run_id"] else None
     if bound["first_run_id"] and first is None:
         first = {"id": bound["first_run_id"], "job_id": job_id, "status": "history_unavailable"}
-    confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
-    if first:
-        confirmation += f"; first run {first['status'].replace('_', ' ')}"
+    from agents.core import owner_language
+
+    if owner_language.of(job.schedule_text) == owner_language.ROMANIAN:
+        confirmation = f"Sarcina exista deja; programul ei: {job.schedule_text} ({job.cron})"
+        confirmation += f"; prima rulare: {first['status'].replace('_', ' ')}" if first else ""
+    else:
+        confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
+        confirmation += f"; first run {first['status'].replace('_', ' ')}" if first else ""
     result = shown_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
                            "first_run": first, "confirmation": confirmation})
     result.headers["Idempotent-Replayed"] = "true"
@@ -218,7 +228,7 @@ async def jobs_create(body: JobCreateBody, request: Request):
                              "detail": "the job was saved but its first run could not be queued; inspect it",
                              "job_id": exc.job_id}, status_code=409)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc, body.schedule_text or str((body.params or {}).get("schedule_text") or ""))
     return _created(runner, job, first_run, confirmation)
 
 
@@ -255,7 +265,7 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
     except KeyError:
         pass
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     return JSONResponse({"error": "proposal is no longer pending"}, status_code=404)
 
 
@@ -294,7 +304,7 @@ async def decide_job_suggestion(key: str, body: SuggestionDecision):
     except SuggestionConflict as exc:
         return JSONResponse({"error": "suggestion_conflict", "detail": str(exc)}, status_code=409)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     if not replayed:
         return _created(runner, job, None, confirmation)
     return shown_json({"ok": True, "replayed": True, "job": _job_view(runner, job), "first_run": None,
@@ -569,7 +579,7 @@ async def jobs_notepad_keys(job_id: str, key: str | None = None):
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     if value is None:
         return JSONResponse({"error": "no such key"}, status_code=404)
     return shown_json({"entry": {"key": key, "value": value}})
@@ -585,7 +595,7 @@ async def jobs_notepad_key_set(job_id: str, body: JobNotepadKeyBody):
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     return shown_json({"ok": True, "entry": {"key": body.key, "value": body.value}})
 
 
@@ -599,7 +609,7 @@ async def jobs_notepad_key_delete(job_id: str, key: str = Query(...)):
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     if not removed:
         return JSONResponse({"error": "no such key"}, status_code=404)
     return shown_json({"ok": True, "key": key})
@@ -668,7 +678,7 @@ async def jobs_edit(job_id: str, body: JobEditBody):
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc, body.schedule_text)
     return shown_json({"ok": True, "job": _job_view(runner, job)})
 
 
@@ -735,7 +745,7 @@ async def jobs_run(job_id: str, req: Request = None):
     except IdempotencyKeyReused:
         return JSONResponse({"error": "idempotency_key_reused"}, status_code=409)
     except ValueError as exc:
-        return _refused(str(exc))
+        return _refused(exc)
     return shown_json({"ok": True, "pending": True, "request": receipt}, status_code=202)
 
 

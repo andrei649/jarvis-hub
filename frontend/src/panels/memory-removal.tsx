@@ -2,6 +2,9 @@ import React, { useEffect, useId, useState } from 'react';
 import { apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { decisionsHref, openDecisionsCard } from '../docket/links';
+import { useRomanian } from '../page-lang';
+
+export { useRomanian };
 
 type Item = { id: string; label: string; depends_on: string[]; tier: string | null };
 type Situation = { id: string; kind: string; count: number; facts: number[] };
@@ -22,17 +25,6 @@ function validReview(value: any, id: string): value is Review {
     && Array.isArray(value.search_copies) && value.search_copies.every((row: any) => typeof row?.id === 'string')
     && Array.isArray(value.unread_places) && value.unread_places.every((place: any) => typeof place === 'string')
     && Number.isInteger(value.unmarked_copies);
-}
-
-export function useRomanian(): boolean {
-  const [ro, setRo] = useState(() => document.documentElement.lang === 'ro');
-  useEffect(() => {
-    const sync = () => setRo(document.documentElement.lang === 'ro');
-    const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-    return () => observer.disconnect();
-  }, []);
-  return ro;
 }
 
 type Scope = { tracking: string[]; living: string[]; situations: string[]; facts: number[]; copies: string[]; later: string[] };

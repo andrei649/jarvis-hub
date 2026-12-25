@@ -9,6 +9,7 @@ import React, { useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Row, State, Tag, arr, inpS, mono, note, refusalReason, useApi } from '../panel-kit';
+import { showStamp } from '../clock';
 
 export const LEDGER_PATH = '/api/skills/ledger';
 
@@ -73,7 +74,7 @@ export function SkillLedger() {
         <Row key={entry.id}>
           <span style={{ minWidth: 0 }}>
             <span style={{ ...mono, color: 'var(--accent-light)' }}>{subject(entry)}</span>
-            <span style={{ ...note, display: 'block' }}>{String(entry.operation).replace(/_/g, ' ')} · {entry.actor} · {String(entry.at).slice(0, 16).replace('T', ' ')} UTC</span>
+            <span style={{ ...note, display: 'block' }}>{String(entry.operation).replace(/_/g, ' ')} · {entry.actor} · {showStamp(entry.at)}</span>
           </span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {entry.status !== 'applied' && <Tag>{entry.status}</Tag>}

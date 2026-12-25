@@ -6,7 +6,7 @@ import { useRomanian } from './memory-removal';
 import { PackageScan, scanBlocks, type Scan } from './package-scan';
 import { SkillAsks, type Asks } from './skill-asks';
 import { SkillPublish } from './marketplace-publish';
-import { showDateTime } from '../clock';
+import { showDateTime, showStamp } from '../clock';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -119,7 +119,7 @@ export function MarketplacePanel() {
     <details>
       <summary style={{ cursor: 'pointer' }}>SHA-256 · {revision.sha256.slice(0, 12)}…</summary>
       <div>{revision.signed ? t('Signature present', 'Semnătură prezentă') : t('Signature absent', 'Semnătură absentă')}</div>
-      <div>{t('Published', 'Publicat')} · {revision.published_at}</div>
+      <div>{t('Published', 'Publicat')} · {showStamp(revision.published_at, ro ? 'ro' : 'en')}</div>
       <div>{t('Package SHA-256', 'SHA-256 pachet')} · <span style={mono}>{revision.sha256}</span></div>
       <div>{t('Revision ID', 'ID revizie')} · <span style={mono}>{revision.revision}</span></div>
     </details>
@@ -167,7 +167,7 @@ export function MarketplacePanel() {
         <h3 style={{ ...noteS, margin: '10px 0 2px' }}>{t('Archived catalog revisions', 'Revizii arhivate în catalog')}</h3>
         {versions!.archived.length === 0 && <div>{t('No archived revision available.', 'Nu există revizii arhivate.')}</div>}
         {versions!.archived.map((revision) => <div key={revision.revision} style={{ display: 'block', margin: '6px 0' }}>
-          <label><input type="radio" name="marketplace-revision" aria-label={`${t('Select revision', 'Selectează revizia')} ${revision.version}, ${t('published', 'publicată')} ${revision.published_at}, SHA-256 ${revision.sha256}`} checked={selected === revision.revision} disabled={busy} onChange={() => setSelected(revision.revision)} /> {t('Version', 'Versiunea')} {revision.version}</label>
+          <label><input type="radio" name="marketplace-revision" aria-label={`${t('Select revision', 'Selectează revizia')} ${revision.version}, ${t('published', 'publicată')} ${showStamp(revision.published_at, ro ? 'ro' : 'en')}, SHA-256 ${revision.sha256}`} checked={selected === revision.revision} disabled={busy} onChange={() => setSelected(revision.revision)} /> {t('Version', 'Versiunea')} {revision.version}</label>
           {facts(revision)}
         </div>)}
         {target && <ConfirmAction

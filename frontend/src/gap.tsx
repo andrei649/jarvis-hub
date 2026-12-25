@@ -29,7 +29,7 @@ import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
 import { SearchMemoryPlaces } from './panels/search-memory';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
-import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
+import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
 import { SkillManagerPanel } from './panels/skill-manager';
 import { SkillSwitchesPanel } from './panels/skill-switches';
@@ -51,6 +51,7 @@ import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
 import { TOOL_CARDS_PATH, ToolCardsInbox, toolCards } from './panels/tool-cards';
+import { inTwo, useRomanian } from './page-lang';
 import { BatchReferences, SKILL_BATCHES_PATH, SkillBatchEditor, SkillBatchesInbox, SkillConsolidation, SkillConsolidations, SKILL_CONSOLIDATIONS_PATH } from './panels/skill-batches';
 import { RETENTION_KIND, RetentionBanner, RetentionCard, refusedWhy, saveOrder, sentFor } from './panels/retention';
 import { VOICE_COMMAND_KIND, VoiceCommandCard, VoiceCommands } from './panels/voice-commands';
@@ -64,7 +65,7 @@ import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
 import { ProfileBundlesPanel } from './panels/profile-bundles';
 import { MarketplacePanel } from './panels/marketplace-versions';
-import { knownZones, showDateTime, showHour } from './clock';
+import { knownZones, showDateTime, showHour, showStamp, showDate } from './clock';
 export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
@@ -732,7 +733,7 @@ export function NoteDocsPanel() {
             onClick={() => openDoc(doc.id)}
           >{doc.title || doc.id}</button>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
-            <Tag>{String(doc.updated_at || '').slice(0, 16).replace('T', ' ')}</Tag>
+            <Tag>{showStamp(doc.updated_at)}</Tag>
             <button className="tool-btn" title="delete this doc and every block in it" onClick={() => delDoc(doc.id)}>✕</button>
           </span>
         </Row>
@@ -2833,7 +2834,7 @@ function EvalPanel() {
     {open && <div style={{ marginTop: 6 }}>
       <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{open.toUpperCase()} · RECENT RUNS</div>
       {runs.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>no recorded runs</div>}
-      {runs.map((r, i) => <Row key={i}><span style={mono}>{(r.run_id || r.id || r.ts || '').toString().slice(0, 19)}</span>
+      {runs.map((r, i) => <Row key={i}><span style={mono}>{r.run_id || r.id ? String(r.run_id || r.id).slice(0, 19) : showStamp(r.ts)}</span>
         <span style={{ marginLeft: 'auto', ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>μ {r.mean_score ?? r.score ?? '—'}</span></Row>)}
       {runs.length >= 2 && <button className="tool-btn" style={{ marginTop: 6 }} onClick={compare}>compare last two</button>}
       {cmp && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
@@ -2903,7 +2904,7 @@ function SchedulePanel() {
   return <Card title="NL SCHEDULING" live={'live'}>
     <input value={text} onChange={(e) => setText(e.target.value)} style={{ width: '100%', background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 6, ...noteS }} />
     <button className="tool-btn" style={{ marginTop: 6 }} onClick={() => act('/api/schedule/parse', { text }, (r) => setOut(r))}>parse → cron</button>
-    {out && <div style={{ ...(!out.cron && out.error ? noteS : mono), fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{out.cron || out.error || JSON.stringify(out)}</div>}
+    {out && <div style={{ ...(!out.cron && out.error ? noteS : mono), fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{out.cron || out.error || (out.at ? showStamp(out.at) : JSON.stringify(out))}</div>}
   </Card>;
 }
 
@@ -4261,7 +4262,7 @@ export function RoomsPanel() {
         return <Row key={i}>
           <Tag c={t.role === 'assistant' ? 'var(--accent-light)' : 'var(--ink-2)'}>{label}</Tag>
           <span style={{ ...noteS, color: 'var(--ink-2)', flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{text}</span>
-          {ts && <span style={{ ...mono, marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(ts).slice(0, 19)}</span>}
+          {ts && <span style={{ ...mono, marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{showStamp(ts)}</span>}
         </Row>;
       })}
     </div>}
@@ -4292,7 +4293,7 @@ export function ActivityTimelinePanel() {
     {items.map((it, i) => <Row key={i}>
       <Tag c={it.src === 'task' ? 'var(--accent-light)' : 'var(--ink-2)'}>{it.kind}</Tag>
       <span style={{ ...noteS, color: 'var(--ink-2)', flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{it.text}</span>
-      <span style={{ ...mono, marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(it.ts).slice(0, 19)}</span>
+      <span style={{ ...mono, marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{showStamp(it.ts)}</span>
     </Row>)}
   </Card>;
 }
@@ -4438,7 +4439,7 @@ export function NetworkMonitorPanel() {
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>ledger</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
             {ledger.persistent
-              ? <Tag c="var(--green)">{ledger.since ? `saved since ${String(ledger.since).slice(0, 10)}` : 'saved · empty'}</Tag>
+              ? <Tag c="var(--green)">{ledger.since ? `saved since ${showDate(ledger.since)}` : 'saved · empty'}</Tag>
               : <Tag c="var(--amber)">memory only — lost on restart</Tag>}
             {ledger.persistent && <Tag c="var(--ink-2)">{`${Number(ledger.restored_events || 0)} restored`}</Tag>}
             <Tag c="var(--green)">{`${Number(ledger.live_events || 0)} live`}</Tag>
@@ -4529,7 +4530,7 @@ export function NetworkMonitorPanel() {
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
             {r.via && <Tag c="var(--ink-2)">via proxy</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}
-            <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(r.ts || '').slice(5, 16).replace('T', ' ')}</span>
+            <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{showStamp(r.ts)}</span>
           </span>
         </Row>
       ))}
@@ -4685,14 +4686,15 @@ function LocalImageProposalPreview({ args }: { args: any }) {
 /** H062: the words a card would send and the chat they go to, in view before the decision.
     H648: also the review a webhook drafted, with its pull request and commit. */
 function MessageToSend({ task }) {
+  const t = inTwo(useRomanian());
   const tool = task.kind === 'toolrpc.channel_send';
   const review = task.kind === 'writeback.github.review_pull' ? task.payload?.fields : null;
   const text = tool ? task.payload?.args?.text : review ? review.body : task.kind === 'channel.reply' ? task.payload?.text : null;
   if (typeof text !== 'string' || !text) return null;
   return (
-    <div role="region" aria-label="Message to send" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
-      <div style={{ color: 'var(--ink-2)' }}>To {tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
-        : review ? `${review.repo}#${review.pull}, a comment-only review of commit ${review.commit}` : task.payload.channel}</div>
+    <div role="region" aria-label={t('Message to send', 'Mesajul de trimis')} style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      <div style={{ color: 'var(--ink-2)' }}>{t('To', 'Către')} {tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
+        : review ? `${review.repo}#${review.pull}, ${t('a comment-only review of commit', 'o recenzie doar cu comentarii pentru commitul')} ${review.commit}` : task.payload.channel}</div>
       <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>
     </div>
   );
@@ -4717,6 +4719,7 @@ function PrivacyNote({ task }) {
 }
 
 export function DecisionInboxPanel() {
+  const say = inTwo(useRomanian());   // H284 — what carries the decision, in the page's language
   const { d, e, loading, reload } = useApi(DOCKET_FEED_PATH, true, true);  // admin
   useEffect(() => {
     window.addEventListener('nerva:image-proposed', reload);
@@ -4842,10 +4845,10 @@ export function DecisionInboxPanel() {
     });
     return Promise.resolve().then(() => consentRequest(task.id, { choice, revision: offer.revision, reason })).then((outcome) => {
       settled();
-      if (!outcome.ok) setGroupError(outcome.reason || 'Consent offer changed; reload and review.');
+      if (!outcome.ok) setGroupError(outcome.reason || say('Consent offer changed; reload and review.', 'Permisiunea oferită s-a schimbat; reîncarcă și verifică.'));
       reload();
       return outcome.ok;
-    }, () => { settled(); setGroupError('Consent offer changed; reload and review.'); return false; });
+    }, () => { settled(); setGroupError(say('Consent offer changed; reload and review.', 'Permisiunea oferită s-a schimbat; reîncarcă și verifică.')); return false; });
   };
   const rejectGroup = (group) => {
     const ids = [...group.member_ids];
@@ -4854,14 +4857,14 @@ export function DecisionInboxPanel() {
     const reason = (decisionReasons[group.leader_id] || '').trim();
     // A group the client cannot send back (it throws before posting) is said, never swallowed.
     return Promise.resolve().then(() => rejectGroupRequest(group, reason)).then((outcome) => {
-      if (!outcome.ok) { setGroupError(outcome.reason || 'Group decision refused; reload and review.'); return false; }
+      if (!outcome.ok) { setGroupError(outcome.reason || say('Group decision refused; reload and review.', 'Hotărârea pentru grup a fost refuzată; reîncarcă și verifică.')); return false; }
       setDecisionReasons(previous => {
         const next = { ...previous }; group.member_ids.forEach(id => { delete next[id]; }); return next;
       });
       if (group.member_ids.includes(editing)) setEditing(null);
       reload();
       return true;
-    }, () => { setGroupError('Group decision refused; reload and review.'); return false; })
+    }, () => { setGroupError(say('Group decision refused; reload and review.', 'Hotărârea pentru grup a fost refuzată; reîncarcă și verifică.')); return false; })
       .finally(() => release(ids));
   };
   // Resolves true when the hub took the decision; a refusal keeps a confirmation armed and is
@@ -4872,12 +4875,12 @@ export function DecisionInboxPanel() {
     const reason = (decisionReasons[id] || '').trim();
     setGroupError('');
     return Promise.resolve().then(() => decideRequest(id, action, { ...(payload !== undefined ? { payload } : {}), reason })).then((outcome) => {
-      if (!outcome.ok) { setGroupError(outcome.reason || 'Decision refused; reload and review.'); return false; }
+      if (!outcome.ok) { setGroupError(outcome.reason || say('Decision refused; reload and review.', 'Hotărârea a fost refuzată; reîncarcă și verifică.')); return false; }
       if(image && Number.isSafeInteger(id) && id>0) setImageReturn(id);
       setDecisionReasons(previous => { const next = { ...previous }; delete next[id]; return next; });
       setEditing(null); reload();
       return true;
-    }, () => { setGroupError('Decision refused; reload and review.'); return false; })
+    }, () => { setGroupError(say('Decision refused; reload and review.', 'Hotărârea a fost refuzată; reîncarcă și verifică.')); return false; })
       .finally(() => release([id]));
   };
   const startEdit = (t) => { setEditing(t.id); setDraft(JSON.stringify(t.payload || {}, null, 2)); };
@@ -4898,7 +4901,7 @@ export function DecisionInboxPanel() {
     setPreview({ id, data: null });
     previewRequest(id)
       .then((r) => setPreview({ id, data: r || {} }))
-      .catch(() => setPreview({ id, data: { error: 'preview unavailable' } }));
+      .catch(() => setPreview({ id, data: { error: say('preview unavailable', 'previzualizarea nu este disponibilă') } }));
   };
   const tierColor = (n) => n >= 3 ? 'var(--red)' : n === 2 ? 'var(--amber)' : 'var(--ink-2)';
   // The image-proposal predicates live in docket/special.ts (moved unchanged), shared with the docket.
@@ -4921,15 +4924,15 @@ export function DecisionInboxPanel() {
     } catch { return []; }
   };
   return (
-    <div id="decision-inbox"><Card title="DECISION INBOX" live={asLive(d)}
-      sub={d ? `${pending.length} awaiting you` + (ib && ib.per_day != null ? ` · ${ib.used ?? 0}/${ib.per_day} interrupts today` : '') : null}
+    <div id="decision-inbox"><Card title={say('DECISION INBOX', 'DECIZII')} live={asLive(d)}
+      sub={d ? `${pending.length} ${say('awaiting you', 'te așteaptă')}` + (ib && ib.per_day != null ? ` · ${ib.used ?? 0}/${ib.per_day} ${say('interrupts today', 'întreruperi azi')}` : '') : null}
       onReload={() => { reload(); interrupts.reload(); plans.reload(); changes.reload(); }}>
       <State e={e} loading={loading} n={pending.length} />
-      {demo && <p role="note" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>The demo sample is on: the requests in this queue and the skill changes further down cannot be decided here. Exit the demo to decide them.</p>}
+      {demo && <p role="note" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{say('The demo sample is on: the requests in this queue and the skill changes further down cannot be decided here. Exit the demo to decide them.', 'Rulează exemplul demonstrativ: cererile din această coadă și modificările de mai jos nu pot fi hotărâte aici. Ieși din demonstrație ca să le hotărăști.')}</p>}
       {groupError && <div role="alert" style={{ color: 'var(--red)' }}>{groupError}</div>}
       {imageReturn && <p><a href={internalLink("/v2/console/images?image_task="+imageReturn)}>Watch decided image task</a></p>}
       {focusCard != null && !pending.some(t => t.id === focusCard) && d &&
-        <p role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>card #{focusCard} is no longer waiting (already decided or withdrawn)</p>}
+        <p role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{say(`card #${focusCard} is no longer waiting (already decided or withdrawn)`, `cardul #${focusCard} nu mai așteaptă (a fost deja hotărât sau retras)`)}</p>}
       {cards.slice(0, shownCards).map((t, i) => (
         <div key={t.id ?? i} id={t.id != null ? 'decision-card-' + t.id : undefined}
           data-focused={t.id === focusCard ? 'true' : undefined}
@@ -4937,7 +4940,7 @@ export function DecisionInboxPanel() {
           <div className="n-row" style={{ flexWrap: 'wrap' }}>
             <span style={{ ...noteS, color: 'var(--ink-2)', flex: '1 1 12rem', overflowWrap: 'anywhere' }}>{t.title || t.kind || ('task ' + t.id)}</span>
             <span style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', maxWidth: '100%' }}>
-              {typeof t.risk_tier === 'number' && <Tag c={tierColor(t.risk_tier)}>tier {t.risk_tier}</Tag>}
+              {typeof t.risk_tier === 'number' && <Tag c={tierColor(t.risk_tier)}>{say('tier', 'nivel')} {t.risk_tier}</Tag>}
               {approvalModeNote(t.approval_mode, t.asked_under) &&
                 <span role="note" title={approvalModeNote(t.approval_mode, t.asked_under).why}
                   aria-label={`Approval mode for ${t.title || t.kind || ('task ' + t.id)}`}
@@ -4946,34 +4949,34 @@ export function DecisionInboxPanel() {
               {t.command_risk?.level && t.command_risk.level !== 'none' &&
                 <span role="note" aria-label={`Command risk for ${t.title || t.kind || ('task ' + t.id)}`} data-command-risk={t.command_risk.level}
                   style={{ fontSize: 'var(--n-fs-meta)', flex: '1 1 100%', overflowWrap: 'anywhere', color: t.command_risk.level === 'caution' ? 'var(--ink-2)' : 'var(--red)' }}>
-                  {String(t.command_risk.summary || 'This command could not be checked.')}</span>}
-              {!isImageProposal(t) && <button className="tool-btn" title="dry-run preview" onClick={() => loadPreview(t.id)}>preview</button>}
-              <ConfirmAction tier={acceptTier(t)} className="tool-btn" title="accept" label={groupLeaders.has(t.id) ? 'approve once' : '✓'}
-                phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel="confirm accept" cancelLabel="cancel"
-                inputLabel={`type ${acceptPhrase(t)} to accept ${t.title || t.kind || ('task ' + t.id)}`}
-                groupLabel={`confirming accept of ${t.title || t.kind || ('task ' + t.id)}`}
+                  {String(t.command_risk.summary || say('This command could not be checked.', 'Comanda nu a putut fi verificată.'))}</span>}
+              {!isImageProposal(t) && <button className="tool-btn" title={say('dry-run preview', 'ce ar face, fără să ruleze')} onClick={() => loadPreview(t.id)}>{say('preview', 'previzualizează')}</button>}
+              <ConfirmAction tier={acceptTier(t)} className="tool-btn" title={say('accept', 'aprobă')} label={groupLeaders.has(t.id) ? say('approve once', 'aprobă o dată') : '✓'}
+                phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel={say('confirm accept', 'confirmă aprobarea')}
+                inputLabel={say(`type ${acceptPhrase(t)} to accept ${t.title || t.kind || ('task ' + t.id)}`, `scrie ${acceptPhrase(t)} ca să aprobi ${t.title || t.kind || ('task ' + t.id)}`)}
+                groupLabel={say(`confirming accept of ${t.title || t.kind || ('task ' + t.id)}`, `confirmarea aprobării pentru ${t.title || t.kind || ('task ' + t.id)}`)}
                 disabled={demo || inFlight.has(t.id) || (t.kind === 'memory.forget' && !memoryApprovalScope(t))} onConfirm={() => decide(t.id, 'accept')} />
-              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && t.kind !== ERASE_CHATS_KIND && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
-              <button className="tool-btn" title="reject" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'reject'); }}>✕</button>
-              <button className="tool-btn" title="defer" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'defer'); }}>defer</button>
-              {groupLeaders.has(t.id) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label="reject group" repeatConfirms={false}
-                armedLabel={`confirm reject all ${groupLeaders.get(t.id).count}`} cancelLabel="cancel"
+              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && t.kind !== ERASE_CHATS_KIND && <button className="tool-btn" title={say('edit', 'editează')} disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>{say('edit', 'editează')}</button>}
+              <button className="tool-btn" title={say('reject', 'refuză')} disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'reject'); }}>✕</button>
+              <button className="tool-btn" title={say('defer', 'amână')} disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'defer'); }}>{say('defer', 'amână')}</button>
+              {groupLeaders.has(t.id) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label={say('reject group', 'refuză grupul')} repeatConfirms={false}
+                armedLabel={say(`confirm reject all ${groupLeaders.get(t.id).count}`, `confirmă refuzul pentru toate ${groupLeaders.get(t.id).count}`)}
                 disabled={demo || groupLeaders.get(t.id).member_ids.some(id => inFlight.has(id))}
                 onConfirm={() => rejectGroup(groupLeaders.get(t.id))} />}
             </span>
           </div>
           {typeof t.approval_deadline_at === 'string' && Number.isFinite(Date.parse(t.approval_deadline_at)) &&
-            <div role="note" aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
+            <div role="note" aria-label={say(`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`, `Termenul de aprobare pentru ${t.title || t.kind || ('task ' + t.id)}`)}
               style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 4 }}>
-              Expires without a response: <time dateTime={t.approval_deadline_at}>
+              {say('Expires without a response:', 'Expiră fără răspuns:')} <time dateTime={t.approval_deadline_at}>
                 {showDateTime(t.approval_deadline_at)}
               </time>
             </div>}
           {groupLeaders.has(t.id) && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
-            {groupLeaders.get(t.id).count} matching requests · approval applies only to this task; the next remains pending.
+            {say(`${groupLeaders.get(t.id).count} matching requests · approval applies only to this task; the next remains pending.`, `cereri identice: ${groupLeaders.get(t.id).count} · aprobarea e doar pentru sarcina aceasta; următoarea așteaptă în continuare.`)}
           </div>}
-          <textarea aria-label={`Your decision reason for ${t.title || t.kind || ('task ' + t.id)}`}
-            placeholder="Your decision reason (optional)" maxLength={280}
+          <textarea aria-label={say(`Your decision reason for ${t.title || t.kind || ('task ' + t.id)}`, `Motivul hotărârii tale pentru ${t.title || t.kind || ('task ' + t.id)}`)}
+            placeholder={say('Your decision reason (optional)', 'Motivul hotărârii tale (opțional)')} maxLength={280}
             value={decisionReasons[t.id] || ''} style={taS}
             onChange={event => setDecisionReasons(previous => ({ ...previous, [t.id]: event.target.value }))} />
           {t.kind === 'prompt_optimization' && <div style={{ margin: '6px 0 10px 12px', maxWidth: '100%' }}>
@@ -4993,46 +4996,46 @@ export function DecisionInboxPanel() {
             </p>}
             <p>Rationale · {typeof t.payload?.rationale === 'string' && t.payload.rationale.trim() ? t.payload.rationale : 'unavailable'}</p>
           </div>}
-          {consentOffer(t) && <div role="group" aria-label="Reusable terminal consent" style={{ margin: '6px 0 10px 12px', fontSize: 'var(--n-fs-meta)' }}>
+          {consentOffer(t) && <div role="group" aria-label={say('Reusable terminal consent', 'Permisiune refolosibilă pentru terminal')} style={{ margin: '6px 0 10px 12px', fontSize: 'var(--n-fs-meta)' }}>
             {consentOffer(t).categories.map((category, index) => <div key={index}>
-              {category.description}{!category.permanent && ' · session only'}
+              {category.description}{!category.permanent && say(' · session only', ' · doar pentru sesiune')}
             </div>)}
-            <div>Applies to {consentOffer(t).count} matching requests.</div>
+            <div>{say(`Applies to ${consentOffer(t).count} matching requests.`, `Cereri la care se aplică: ${consentOffer(t).count}.`)}</div>
             <div style={{ display: 'flex', gap: 6, marginTop: 5 }}>
-              <button className="tool-btn" disabled={consentPending.has(t.id) || demo} onClick={(ev) => { if (firstClick(ev)) decideConsent(t, 'session'); }}>Allow this session</button>
-              <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label="Allow always" armedLabel="confirm allow always"
-                cancelLabel="cancel" prompt={`a standing permission for ${consentOffer(t).count} matching requests`} repeatConfirms={false}
+              <button className="tool-btn" disabled={consentPending.has(t.id) || demo} onClick={(ev) => { if (firstClick(ev)) decideConsent(t, 'session'); }}>{say('Allow this session', 'Permite în această sesiune')}</button>
+              <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label={say('Allow always', 'Permite mereu')} armedLabel={say('confirm allow always', 'confirmă: permite mereu')}
+                prompt={say(`a standing permission for ${consentOffer(t).count} matching requests`, `o permisiune permanentă; cereri la care se aplică: ${consentOffer(t).count}`)} repeatConfirms={false}
                 disabled={consentPending.has(t.id) || demo} onConfirm={() => decideConsent(t, 'always')} />
-              <button className="tool-btn" disabled={consentPending.has(t.id) || demo} onClick={(ev) => { if (firstClick(ev)) decideConsent(t, 'deny'); }}>Deny matching requests</button>
+              <button className="tool-btn" disabled={consentPending.has(t.id) || demo} onClick={(ev) => { if (firstClick(ev)) decideConsent(t, 'deny'); }}>{say('Deny matching requests', 'Refuză cererile identice')}</button>
             </div>
             {consentOffer(t).categories.some(category => !category.permanent)
-              && <div>Session-only warnings stay limited to this session when you choose always.</div>}
+              && <div>{say('Session-only warnings stay limited to this session when you choose always.', 'Avertismentele valabile doar pentru sesiune rămân în această sesiune și când alegi „mereu”.')}</div>}
           </div>}
           {t.judge?.advisory === false && <div role="note" aria-label={String(t.kind).startsWith('toolrpc.file_') ? 'Guardian verdict on a file edit' : 'Guardian terminal verdict'} style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
             <div style={{ color: 'var(--amber)' }}>
-              {t.judge.decision === 'deny' ? 'Guardian denied this' : 'Guardian escalated this'} {String(t.kind).startsWith('toolrpc.file_') ? 'file edit' : 'command'} · awaiting your decision
+              {t.judge.decision === 'deny' ? say('Guardian denied this', 'Gardianul a refuzat') : say('Guardian escalated this', 'Gardianul îți trimite')} {String(t.kind).startsWith('toolrpc.file_') ? say('file edit', 'modificarea acestui fișier') : say('command', 'această comandă')} · {say('awaiting your decision', 'așteaptă hotărârea ta')}
             </div>
             <div style={{ color: 'var(--ink-2)' }}>
               {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}
             </div>
-            <div>Your approval applies once to this task.</div>
+            <div>{say('Your approval applies once to this task.', 'Aprobarea ta e valabilă o singură dată, pentru această sarcină.')}</div>
           </div>}
           {t.judge && t.judge.advisory !== false && <div role="note" aria-label="Advisory model opinion" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
-            <div style={{ color: 'var(--ink-2)' }}>Model opinion · advisory only · you decide</div>
+            <div style={{ color: 'var(--ink-2)' }}>{say('Model opinion · advisory only · you decide', 'Părerea unui model · doar un sfat · tu hotărăști')}</div>
             <div style={{ color: Number(t.judge.score) >= 70 ? 'var(--amber)' : 'var(--ink-2)' }}>
-              Risk score {t.judge.score}/100 · {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}
+              {say('Risk score', 'Scor de risc')} {t.judge.score}/100 · {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}
             </div>
-            {t.judge.truncated && <div style={{ color: 'var(--amber)' }}>Judged on a shortened copy of the task.</div>}
+            {t.judge.truncated && <div style={{ color: 'var(--amber)' }}>{say('Judged on a shortened copy of the task.', 'Judecată după o copie scurtată a sarcinii.')}</div>}
             {Array.isArray(t.judge.flags) && t.judge.flags.length > 0 && <div style={{ color: 'var(--amber)' }}>
-              <div>Flagged arguments may have manipulated this model opinion.</div>
+              <div>{say('Flagged arguments may have manipulated this model opinion.', 'Argumentele marcate pot să fi influențat părerea modelului.')}</div>
               {t.judge.flags.map((flag, k) => <Tag key={k} c="var(--amber)">{String(flag)}</Tag>)}
             </div>}
-            <blockquote style={{ margin: '4px 0', whiteSpace: 'pre-wrap', fontStyle: 'italic' }}>{t.judge.rationale || 'No rationale supplied.'}</blockquote>
+            <blockquote style={{ margin: '4px 0', whiteSpace: 'pre-wrap', fontStyle: 'italic' }}>{t.judge.rationale || say('No rationale supplied.', 'Fără explicație.')}</blockquote>
           </div>}
           {!t.judge && t.judge_pending === true && <div style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             {t.judge_mode === 'smart'
-              ? (judgeExpired.has(t.id) ? 'Guardian review is taking longer · refresh to check again; you can decide now.' : 'Guardian review pending · you can decide now.')
-              : (judgeExpired.has(t.id) ? 'Advisory model opinion is taking longer · refresh to check again; you can decide now.' : 'Advisory model opinion pending · you can decide now.')}
+              ? (judgeExpired.has(t.id) ? say('Guardian review is taking longer · refresh to check again; you can decide now.', 'Verificarea gardianului durează mai mult · actualizează ca să verifici din nou; poți hotărî acum.') : say('Guardian review pending · you can decide now.', 'Gardianul încă verifică · poți hotărî acum.'))
+              : (judgeExpired.has(t.id) ? say('Advisory model opinion is taking longer · refresh to check again; you can decide now.', 'Părerea modelului durează mai mult · actualizează ca să verifici din nou; poți hotărî acum.') : say('Advisory model opinion pending · you can decide now.', 'Părerea modelului încă nu a venit · poți hotărî acum.'))}
           </div>}
           {isImageProposal(t) && <div style={{ fontSize: 'var(--n-fs-label)', margin: '6px 0' }}>
             {isCatalogRefreshProposal(t) ? <>
@@ -5076,12 +5079,12 @@ export function DecisionInboxPanel() {
           {t.kind === ERASE_CHATS_KIND && <ErasedChats task={t} />}
           <PrivacyNote task={t} />
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-            <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
+            <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>{say('rollback', 'cum se anulează')} · </span>{t.rollback.description}</div>
             {t.rollback.limitations && <div style={{ color: 'var(--amber)', marginTop: 2 }}>{t.rollback.limitations}</div>}
           </div>}
           {preview && preview.id === t.id && (
             <div style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)' }}>
-              {preview.data === null ? <span style={{ color: 'var(--ink-2)' }}>previewing…</span>
+              {preview.data === null ? <span style={{ color: 'var(--ink-2)' }}>{say('previewing…', 'se pregătește…')}</span>
                 : preview.data.error ? <span style={{ color: 'var(--amber)' }}>{preview.data.error}</span>
                 : (
                   <>
@@ -5095,11 +5098,11 @@ export function DecisionInboxPanel() {
                           <li key={k} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{choice}</li>)}</ol>
                       </div>
                       : <div style={{ color: 'var(--amber)', marginTop: 6 }}>
-                        This question has expired or its live delivery is unavailable.
+                        {say('This question has expired or its live delivery is unavailable.', 'Întrebarea a expirat sau nu mai poate fi livrată.')}
                       </div>)}
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
-                      {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
-                      <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
+                      {preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
+                      <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
                       {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
@@ -5117,14 +5120,14 @@ export function DecisionInboxPanel() {
           {editing === t.id && t.kind !== 'memory.forget' && (
             <div style={{ margin: '6px 0' }}>
               <textarea value={draft} onChange={(ev) => setDraft(ev.target.value)} style={{ ...codeS, minHeight: 80 }} />
-              {!draftPayload && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the payload is not a JSON object yet</div>}
+              {!draftPayload && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>{say('the payload is not a JSON object yet', 'datele nu sunt încă un obiect JSON')}</div>}
               <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                <ConfirmAction tier={acceptTier(t)} className="tool-btn" label="save & approve"
+                <ConfirmAction tier={acceptTier(t)} className="tool-btn" label={say('save & approve', 'salvează și aprobă')}
                   phrase={acceptPhrase(t, draftPayload ?? t.payload)} enterConfirms={false} repeatConfirms={false}
-                  armedLabel="confirm save & approve" cancelLabel="cancel"
-                  inputLabel={`type ${acceptPhrase(t, draftPayload ?? t.payload)} to save and approve ${t.title || t.kind || ('task ' + t.id)}`}
+                  armedLabel={say('confirm save & approve', 'confirmă: salvează și aprobă')}
+                  inputLabel={say(`type ${acceptPhrase(t, draftPayload ?? t.payload)} to save and approve ${t.title || t.kind || ('task ' + t.id)}`, `scrie ${acceptPhrase(t, draftPayload ?? t.payload)} ca să salvezi și să aprobi ${t.title || t.kind || ('task ' + t.id)}`)}
                   disabled={demo || !draftPayload} onConfirm={() => saveEdit(t.id)} />
-                <button className="tool-btn" onClick={() => setEditing(null)}>cancel</button>
+                <button className="tool-btn" onClick={() => setEditing(null)}>{say('cancel', 'renunță')}</button>
               </div>
             </div>
           )}
@@ -5132,10 +5135,10 @@ export function DecisionInboxPanel() {
       ))}
       {cards.length > 10 && <button type="button" className="tool-btn"
         disabled={shownCards >= cards.length} onClick={() => setShownCards(count => count + 10)}>
-        {shownCards >= cards.length ? `All ${cards.length} decisions shown`
-          : `Show more decisions (${cards.length - shownCards} remaining)`}
+        {shownCards >= cards.length ? say(`All ${cards.length} decisions shown`, `Sunt arătate toate cele ${cards.length} cereri`)
+          : say(`Show more decisions (${cards.length - shownCards} remaining)`, `Arată mai multe cereri (au rămas ${cards.length - shownCards})`)}
       </button>}
-      {pending.length === 0 && !toolCards(cardFeed.d).length && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
+      {pending.length === 0 && !toolCards(cardFeed.d).length && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>{say('all clear · no decisions waiting', 'totul e în ordine · nicio cerere nu așteaptă')}</div>}
       <ToolCardsInbox reply={cardFeed.d} error={cardFeed.e} onDecided={cardFeed.reload} demo={demo} />
       <SkillChangesInbox reply={changes.d} error={changes.e} onDecided={changes.reload} demo={demo} />
       <SkillBatchesInbox reply={batches.d} error={batches.e} onDecided={() => { batches.reload(); umbrellas.reload(); }} demo={demo} />

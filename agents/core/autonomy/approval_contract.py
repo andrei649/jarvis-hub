@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agents.core import owner_clock
+from agents.core.owner_language import say
 
 from .action_approvals import REVIEW_TOOLS
 from .decision_reasons import Responder, responder_scope
@@ -58,6 +59,11 @@ _REVIEW_ELSEWHERE = {
     "memory.write_proposal": "read the held facts with /memory pending, then /memory approve <id>",
     "skill.install": "read its source on the Acquisition page of the console and approve it there",
     "skill.": "read the change in the Skills panel and approve it there",
+}
+_REVIEW_ELSEWHERE_RO = {
+    "memory.write_proposal": "citește faptele reținute cu /memory pending, apoi /memory approve <id>",
+    "skill.install": "citește-i sursa pe pagina Acquisition din consolă și aprob-o acolo",
+    "skill.": "citește modificarea în panoul Skills și aprob-o acolo",
 }
 _MAX_VALUE = 1_200
 _MAX_SCOPE = 2_400
@@ -330,10 +336,12 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
     named += [(f"request.{key if _PLAIN_NAME.fullmatch(key) else _quoted(key)}", value)
               for key, value in ((str(key), value) for key, value in card.get("request", {}).items())]
     lines, size = [], 0
-    secret, long = "it holds something that looks secret", "it is too long to show here"
+    secret, long = (say("it holds something that looks secret", "conține ceva ce pare secret"),
+                    say("it is too long to show here", "e prea lungă ca să fie arătată aici"))
     partial = None
     if any(one_line(card[part], 80) != card[part] for part in ("tool", "agent")):
-        partial = "the name of its tool or of what asked cannot be shown as it is"
+        partial = say("the name of its tool or of what asked cannot be shown as it is",
+                      "numele instrumentului sau al celui care cere nu poate fi arătat așa cum este")
     for name, value in named:
         if len(name) > limit:
             return lines, long
@@ -366,14 +374,17 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
 def approve_elsewhere(card: dict) -> str:
     """How the owner approves a request a chat cannot show whole."""
     if card["store"] == "card":
-        return "open it in the Decision Inbox, choose Show it whole and approve it there"
+        return say("open it in the Decision Inbox, choose Show it whole and approve it there",
+                   "deschide-o în Decision Inbox, alege „arat-o întreagă” și aprob-o acolo")
     args = card["args"]
     # The kinds the inbox draws on a card of their own, which has no Edit (gap.tsx).
     if (card["tool"] in ("image_generate", "settings.voice_command", "memory.forget", "session.purge")
             or (card["tool"] == "plugin.egress" and isinstance(args.get("image"), dict))
             or (card["tool"] == "tool.rpc" and args.get("tool") == "image_generate")):
-        return "read it on its card in the Decision Inbox and approve it there"
-    return "read it in the Decision Inbox, with Edit for the whole request, and approve it there"
+        return say("read it on its card in the Decision Inbox and approve it there",
+                   "citește-o pe cardul ei din Decision Inbox și aprob-o acolo")
+    return say("read it in the Decision Inbox, with Edit for the whole request, and approve it there",
+               "citește-o în Decision Inbox, cu „editează” pentru cererea întreagă, și aprob-o acolo")
 
 
 def review_elsewhere(card: dict) -> str | None:
@@ -381,14 +392,17 @@ def review_elsewhere(card: dict) -> str | None:
     from agents.core.hermes_runtime.policy import KIND
 
     if card["tool"] == KIND:
-        return "answer it on the Hermes runtime panel, which owns this request"
+        return say("answer it on the Hermes runtime panel, which owns this request",
+                   "răspunde-i în panoul Hermes runtime, care ține această cerere")
     if card.get("guardian_denied"):
-        return "the guardian denied it; only Allow once on the guardian's own card approves it"
+        return say("the guardian denied it; only Allow once on the guardian's own card approves it",
+                   "gardianul a refuzat-o; o aprobă doar Allow once de pe cardul gardianului")
     if card["tool"] == "mcp.elicitation" and card["args"].get("required"):
-        return "it asks for values: fill in its form on the MCP panel"
+        return say("it asks for values: fill in its form on the MCP panel",
+                   "cere valori: completează-i formularul din panoul MCP")
     for prefix, where in _REVIEW_ELSEWHERE.items():
         if card["tool"].startswith(prefix):
-            return where
+            return say(where, _REVIEW_ELSEWHERE_RO[prefix])
     return None
 
 
@@ -427,41 +441,50 @@ def answered(orch: Any, limit: int = 10) -> list[dict]:
 def expiry_text(card: dict, *, now: float | None = None) -> str:
     """What happens to this card if nobody answers, in one sentence."""
     if card["state"] == DEFERRED:
-        return "You postponed it: it does not run until you answer."
+        return say("You postponed it: it does not run until you answer.",
+                   "Ai amânat-o: nu rulează până nu răspunzi.")
     deadline = card.get("expires_at")
     if not deadline:
-        return "No time limit: it does not run until you answer."
+        return say("No time limit: it does not run until you answer.",
+                   "Fără limită de timp: nu rulează până nu răspunzi.")
     try:
         at = owner_clock.at(datetime.fromisoformat(str(deadline).replace("Z", "+00:00")))
     except ValueError:
-        return "Its time limit cannot be read, so it will not run."
+        return say("Its time limit cannot be read, so it will not run.",
+                   "Limita ei de timp nu poate fi citită, așa că nu va rula.")
     left = at.timestamp() - (time.time() if now is None else now)
     if left <= 0:
-        return f"Expired {at:%Y-%m-%d %H:%M} without an answer: it did not run."
-    return f"Expires {at:%Y-%m-%d %H:%M} ({span(left)} left). Unanswered, it does not run."
+        return say(f"Expired {at:%Y-%m-%d %H:%M} without an answer: it did not run.",
+                   f"A expirat pe {at:%d.%m.%Y la %H:%M} fără răspuns: nu a rulat.")
+    return say(f"Expires {at:%Y-%m-%d %H:%M} ({span(left)} left). Unanswered, it does not run.",
+               f"Expiră pe {at:%d.%m.%Y la %H:%M} (mai sunt {span(left, days='zile')}). Fără răspuns, nu rulează.")
 
 
-def span(seconds: float) -> str:
+def span(seconds: float, days: str = "d") -> str:
     minutes = max(1, round(seconds / 60))
     if minutes < 120:
         return f"{minutes} min"
-    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} d"
+    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} {days}"
 
 
 def describe_answer(card: dict) -> str:
     """How a card that no longer waits was answered, and by whom."""
     response = card.get("response")
     if response is None:
-        return f"is {card['state']} and does not wait for an answer"
+        return say(f"is {card['state']} and does not wait for an answer", "nu mai așteaptă un răspuns")
     answer = response["answer"]
     if answer == EXPIRED:
-        return "expired without an answer and did not run"
+        return say("expired without an answer and did not run", "a expirat fără răspuns și nu a rulat")
     if answer == WITHDRAWN:
-        return "was withdrawn before it was used and did not run"
+        return say("was withdrawn before it was used and did not run", "a fost retrasă înainte de folosire și nu a rulat")
     where = f" from {response['surface']}" if response.get("surface") else ""
     who = "you" if response.get("principal") else str(response.get("by") or "someone")
     reason = f" (reason: {one_line(response['reason'])})" if response.get("reason") else ""
-    return f"was {answer} by {who}{where}{reason}"
+    english = f"was {answer} by {who}{where}{reason}"
+    said = {APPROVED: "a fost aprobată", REJECTED: "a fost refuzată", DEFERRED: "a fost amânată"}.get(answer, "a primit răspuns")
+    return say(english, said + (" de tine" if who == "you" else f" de {who}")
+               + (f", din {response['surface']}" if response.get("surface") else "")
+               + (f" (motiv: {one_line(response['reason'])})" if response.get("reason") else ""))
 
 
 # ── how long a request waits ─────────────────────────────────────────────────
@@ -549,21 +572,26 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
     reason = normalize_reason(reason)
     card = view(orch, ref)
     if card is None:
-        raise ContractError("unknown", f"There is no request {ref}.")
+        raise ContractError("unknown", say(f"There is no request {ref}.", f"Nu există cererea {ref}."))
     if not card["waiting"]:
         return {"ok": False, "card": card, "applied": None}
     if card["tool"] == _hermes_kind():
-        raise ContractError("review_elsewhere", f"Not decided: {review_elsewhere(card)}.")
+        raise ContractError("review_elsewhere",
+                            f"{say('Not decided', 'Nu s-a hotărât nimic')}: {review_elsewhere(card)}.")
     if approve:
         elsewhere = review_elsewhere(card)
         if elsewhere:
-            raise ContractError("review_elsewhere", f"Not approved: {elsewhere}.")
+            raise ContractError("review_elsewhere", f"{say('Not approved', 'Nu a fost aprobată')}: {elsewhere}.")
         partial = scope_lines(card)[1]
         if partial:
-            raise ContractError("not_shown", f"Not approved: {partial}. To approve it, {approve_elsewhere(card)}.")
+            raise ContractError("not_shown", say(
+                f"Not approved: {partial}. To approve it, {approve_elsewhere(card)}.",
+                f"Nu a fost aprobată: {partial}. Ca s-o aprobi, {approve_elsewhere(card)}."))
         current = scope_code(orch, ref)
         if current is None or not isinstance(code, str) or code.strip().lower() != current:
-            raise ContractError("changed", "Not approved: that code is not this request as it stands now.")
+            raise ContractError("changed", say(
+                "Not approved: that code is not this request as it stands now.",
+                "Nu a fost aprobată: codul nu este al cererii așa cum arată ea acum."))
     applied = None
     with responder_scope(responder):
         if card["store"] == "task":
@@ -573,7 +601,9 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
             except TaskQueueError as exc:
                 after = view(orch, ref)
                 if after is None or after["waiting"]:
-                    raise ContractError("refused", "The queue refused this answer; nothing changed.") from exc
+                    raise ContractError("refused", say(
+                        "The queue refused this answer; nothing changed.",
+                        "Coada a refuzat acest răspuns; nu s-a schimbat nimic.")) from exc
                 return {"ok": False, "card": after, "applied": None}
         else:
             # The label stays "user" (what every tool card's owner answer carries); who and
@@ -581,7 +611,7 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
             # On the loop, as the route does: the producer waits on an event of this loop.
             item = _cards(orch).decide(card["ref"], approve, by="user", reason=reason)
             if item is None:
-                raise ContractError("unknown", f"There is no request {ref}.")
+                raise ContractError("unknown", say(f"There is no request {ref}.", f"Nu există cererea {ref}."))
             if item.get("status") == (APPROVED if approve else REJECTED):
                 body, _status = await apply_decided_card(orch, card["ref"], item)
                 action = body.get("action") if isinstance(body.get("action"), dict) else {}

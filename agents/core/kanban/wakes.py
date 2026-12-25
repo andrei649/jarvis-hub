@@ -12,7 +12,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 
-from agents.core import owner_clock
+from agents.core import owner_clock, owner_language
 from agents.core.autonomy.nl_schedule import parse_schedule
 from agents.core.autonomy.schedule_timezone import app_schedule_timezone
 
@@ -24,6 +24,7 @@ HELD = "start_held"
 #: Past any date Nerva writes (a year ahead at most) and any calendar the pages can show.
 _LATEST = 32_503_680_000
 _HOW = "Say a date (2026-12-31 09:00), a delay (+2h, 'in 3 days') or 'tomorrow at 9'."
+_HOW_RO = "Spune o dată (2026-12-31 09:00), o durată (+2h, „peste 3 zile”) sau „mâine la 9”."
 
 
 def parse_date(text: str) -> int:
@@ -34,6 +35,8 @@ def parse_date(text: str) -> int:
     if said.split()[0].lower() not in {"in", "în", "peste"}:
         said = f"in {said}"                 # a bare "2h" is a delay here, never "every 2 hours"
     found = parse_schedule(said, now=datetime.fromtimestamp(time.time(), UTC), zone=app_schedule_timezone())
+    if "at" not in found and owner_language.of(text) == owner_language.ROMANIAN:
+        raise ValueError(f"{found.get('error_ro') or 'ora aceasta se repetă, iar un card așteaptă o singură dată'}. {_HOW_RO}")
     if "at" not in found:
         raise ValueError(f"{found.get('error') or 'that is a repeating time, and a card waits for one'}. {_HOW}")
     return int(datetime.fromisoformat(found["at"]).timestamp())

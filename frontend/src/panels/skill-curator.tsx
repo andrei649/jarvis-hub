@@ -15,6 +15,7 @@ import React, { useState } from 'react';
 import { Card, Row, State, Tag, actA, arr, asLive, codeS, inpS, mono, note, refusalReason, useApi } from '../panel-kit';
 import { apiGet } from '../api/client';
 import { LABEL } from '../theme/type';
+import { showStamp } from '../clock';
 
 const SHOWN = 8;
 const meta = { ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
@@ -48,7 +49,7 @@ const REFUSED: Record<string, string> = {
   mutation_incomplete: 'it did not finish: a pass that was cut short can be undone from the history',
 };
 const words = (reason: any) => REFUSED[String(reason)] || String(reason || 'refused').replace(/_/g, ' ');
-const when = (at: any) => (typeof at === 'string' ? at.slice(0, 16).replace('T', ' ') : '');
+const when = (at: any) => (typeof at === 'string' ? showStamp(at) : '');
 const named = (h: any) => [...new Set([...arr(h, 'targets'), ...(h.operation === 'rollback' ? arr(h, 'reasons').map((r: any) => r.name) : [])].filter(Boolean))].join(', ');
 
 type Review = { operation: string; args: any; label: string; preview: any; card?: string };

@@ -17,6 +17,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiGet, apiPost } from './api/client';
 import { repeats } from './api/repeats';
+import { pageIsRomanian } from './page-lang';
 
 /** One GET, reloadable. An answer is shown unless a newer one already is: a slow
     answer to an earlier read never overwrites a newer one (H153 review: a stale "on"),
@@ -122,9 +123,9 @@ export function Card({ title, sub, live, onReload, children }: { title?: any; su
 // An error shows even while a newer request is out: a poller slower than its interval is
 // always loading, and hid every failed poll behind "loading…" (review-H153e NIT-5).
 // Each line carries a mark as well as its words (kit.css `.n-state`): ■ error, ▶ loading, ○ empty.
-export const State = ({ e, loading, n }) => (e ? <div className="n-state n-state--error">offline · {e}</div>
-  : loading ? <div className="n-state n-state--loading">loading…</div>
-  : n === 0 ? <div className="n-state n-state--empty">nothing yet</div> : null);
+export const State = ({ e, loading, n }) => (e ? <div className="n-state n-state--error">{pageIsRomanian() ? 'hub-ul nu răspunde' : 'offline'} · {e}</div>
+  : loading ? <div className="n-state n-state--loading">{pageIsRomanian() ? 'se încarcă…' : 'loading…'}</div>
+  : n === 0 ? <div className="n-state n-state--empty">{pageIsRomanian() ? 'nimic încă' : 'nothing yet'}</div> : null);
 export const Row = ({ children }) => <div className="n-row">{children}</div>;
 
 /** The kit tone a colour stands for. `<Tag c>` callers pass HUD v2 tokens (`var(--green)`,
