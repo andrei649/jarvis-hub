@@ -419,6 +419,13 @@ def agent_lines(task: dict) -> list[str]:
             "task:", *untrusted_lines(rows[-1][1], width=5000, max_lines=5000)]
 
 
+def browser_lines(task: dict) -> list[str]:
+    """Every step of a browser plan, whole (H246): its card asks the owner to read them all."""
+    from agents.core.autonomy.dry_run import browser_request
+
+    return [line for name, text in browser_request(task) or () for line in (f"{name}:", GUTTER + card_safe(text))]
+
+
 def hook_lines(task: dict) -> list[str]:
     """All that a hook's card approves: when it runs, the exact command, and each file with its digest (H021)."""
     payload = task.get("payload") if task.get("kind") == "hooks.define" else None
@@ -469,7 +476,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in (*risk_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or hook_lines(task) or media_lines(task)
+    for line in (*risk_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or browser_lines(task) or hook_lines(task) or media_lines(task)
                                       or _payload_summary(payload))):
         _say(ctx, line)
     for line in privacy_lines(task):

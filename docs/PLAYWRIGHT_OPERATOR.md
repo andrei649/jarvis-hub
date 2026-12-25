@@ -167,7 +167,8 @@ hub's: then `NERVA_HUB_URL` must be an https address.
 which browser it is and that it is signed in to your accounts. The approval is for these steps in this browser
 as it is attached now: when it is gone, or was attached anew since, the plan is refused and needs a new card.
 When the chat that asks has read text from outside, such as a web page or a task of another hub, the card says that
-too, for a plan in a fresh browser as well. Read every step then. It runs only when a person accepted that card; a plan
+too, for a plan in a fresh browser as well. Read every step then: terminal chat, `nerva approvals list` and an editor
+show them all on the card, the Docket and the Decision Inbox in the preview (`preview`, or Edit for the JSON). It runs only when a person accepted that card; a plan
 that an outside caller asked for itself, such as a message in a channel, does not run and ends with
 `browser_kernel_refused`.
 The page stays between plans, so a plan need not begin with `navigate`. There is no session (`mode`) and no

@@ -44,6 +44,15 @@ it('shows the privacy note of a request on its card, and never one an argument w
   expect(screen.getAllByRole('note', { name: 'Privacy' }).map((el) => el.textContent)).toEqual(['The video shows everything.']);
 });
 
+it('shows every step of a browser plan whole in its preview', async () => {
+  const effects = Array.from({ length: 6 }, (_, n) => ({ field: `step ${n + 1}`, value: `click {"selector": "#button-${n + 1}"}` }));
+  mockFetch({ tasks: [{ id: 83, title: 'Browser plan', kind: 'toolrpc.browser_run', status: 'blocked' }], effects });
+  render(<DecisionInboxPanel />);
+  fireEvent.click(await screen.findByTitle('dry-run preview'));
+  await screen.findByText(effects[0].value);
+  effects.forEach(({ value }) => expect(screen.getByText(value)).toBeTruthy());
+});
+
 it.each([true, false])('previews complete pending questions or explains a lost binding: %s', async available => {
   const text = 'Full question ' + 'x'.repeat(17000);
   mockFetch({ tasks: [{ id: 75, title: 'Native question', kind: 'channel.reply', status: 'blocked' }],

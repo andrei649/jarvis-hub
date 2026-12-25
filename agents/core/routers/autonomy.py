@@ -198,7 +198,7 @@ def _review_publication(preview: dict, payload: dict) -> None:
 
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
-    from agents.core.autonomy.dry_run import agent_request, outgoing_message, script_request
+    from agents.core.autonomy.dry_run import agent_request, browser_request, outgoing_message, script_request
 
     agent = agent_request({"kind": preview["kind"], "payload": payload})
     if agent is not None:
@@ -217,6 +217,11 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         lines = [(name if index == 1 else f"{name} ({index})", part) for name, text in script
                  for index, part in enumerate(_docket_parts(text), 1)]
         preview["effects"] = [{"field": name, "value": part} for name, part in lines]
+        return
+    plan = browser_request({"kind": preview["kind"], "payload": payload})
+    if plan is not None:
+        preview["effects"] += [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in plan
+                               for index, part in enumerate(_docket_parts(text), 1)]
         return
     message = outgoing_message({"kind": preview["kind"], "payload": payload})
     if message is not None:

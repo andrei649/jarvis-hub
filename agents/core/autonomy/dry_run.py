@@ -131,6 +131,30 @@ def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
             ("task", sanitize_text(str(args.get("task") or "")))]
 
 
+def browser_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that the card of a browser plan approves (H246), every step whole and in its order, one ``(name, text)`` a
+    line, else None. Written as quoted strings, like a script's arguments; what looks like a secret is masked."""
+    from ..security.scanner import SecretScanner
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.browser_run" else None
+    if not isinstance(args, dict):
+        return None
+    mask = SecretScanner().redact
+
+    def text(value: object) -> str:
+        if isinstance(value, dict):
+            value = {key: mask(part) if isinstance(part, str) else part for key, part in value.items()}
+        return json.dumps(mask(value) if isinstance(value, str) else value, default=str)
+
+    steps = args.get("steps") if isinstance(args.get("steps"), list) else []
+    return [*((name, text(value)) for name, value in args.items() if name not in ("steps", "_binding")),
+            *((f"step {index}", f"{step['action']} {text({k: v for k, v in step.items() if k != 'action'})}"
+               if isinstance(step, dict) and re.fullmatch(r"[a-z_]{1,32}", str(step.get("action"))) else text(step))
+              for index, step in enumerate(steps, 1))]
+
+
 def _tier_of(raw) -> int:
     """The task's declared tier, or the fail-closed default when it declares none.
 

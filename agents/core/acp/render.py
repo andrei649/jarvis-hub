@@ -145,6 +145,8 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     *diff* is ``{"path", "oldText", "newText"}`` when the real before/after was drawn;
     *note* is one line of Nerva's own words shown above the content (why there is no diff,
     say)."""
+    from agents.core.autonomy.dry_run import browser_request
+
     tool, args = _args(card)
     task_id = card.get("id")
     reversible = bool(card.get("reversible"))
@@ -168,8 +170,10 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
                         "newText": diff["newText"]})
         locations.append({"path": diff["path"]})
     else:
-        command = _command_text(args)
-        if command is not None:
+        command, plan = _command_text(args), browser_request(card)
+        if plan is not None:            # uncut: the card asks the owner to read every step
+            content.append(text_block("```\n" + "\n".join(f"{name}: {text}" for name, text in plan) + "\n```"))
+        elif command is not None:
             content.append(text_block("```\n" + safe_block(command) + "\n```"))
         elif args:
             try:
