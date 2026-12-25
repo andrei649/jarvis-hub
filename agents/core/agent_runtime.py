@@ -1092,7 +1092,8 @@ class AgentToolRuntime:
         # What it reads as far as is known; less than planned with only makes folding come sooner (H673).
         reads = effective_window.capacity(model).tokens if effective_window is not None else 0
         disclosure_window = known_window or planned_window
-        offer_ceiling = self._offer_ceiling(model, max_tokens, known_window)
+        # LM Studio and Ollama rarely pin a window: the offer is held to what the model reads.
+        offer_ceiling = self._offer_ceiling(model, max_tokens, known_window or reads)
         # A first plan over hundreds of new MCP tools cleans every description: off the loop.
         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
             contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
@@ -1809,11 +1810,12 @@ class AgentToolRuntime:
         needed += needed // 20 + _WIRE_ROW_TOKENS * len(rows)
         return needed <= self._context_budget(target.model, reply_limit(owner_limit, known), known)
 
-    def _offer_ceiling(self, model: str, max_tokens: int, known_window: int | None) -> int | None:
+    def _offer_ceiling(self, model: str, max_tokens: int, window: int | None) -> int | None:
         """H664 — what the tool definitions of one request may cost: three quarters of what
-        the loop has for it, the rest being the system prompt's and the conversation's. None
-        for a model whose window is not known: there is nothing to measure them against."""
-        return self._context_budget(model, max_tokens, known_window) * 3 // 4 if known_window else None
+        the loop has for it, the rest being the system prompt's and the conversation's. *window*
+        is the reported one, else the size the model reads as far as is known (H673). An estimate
+        only moves tools behind the search; it refuses no turn."""
+        return self._context_budget(model, max_tokens, window) * 3 // 4 if window else None
 
     def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None,
                         planned_window: int = 0) -> int:

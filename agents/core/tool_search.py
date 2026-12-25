@@ -31,7 +31,7 @@ ranking needs ``snowballstemmer``):
 * third-party MCP tools (``mcp__<server>__<tool>``) are deferred first; built-in tools are
   the core set, so the array the provider caches stays the same turn after turn while the
   MCP servers do;
-* the whole offer has a ceiling when the model's window is known (H664): three quarters of
+* the whole offer has a ceiling, from the size the model reads as far as is known (H664): three quarters of
   what the loop has for a request. Over it, Nerva's own tools go behind the bridge as well,
   a family at a time in a fixed order (:data:`GIVES_WAY`), until it fits. What a turn cannot
   do without stays direct (:data:`REQUIRED_TOOLS`), and no tool is lost: each one is named

@@ -25,8 +25,10 @@ Required operations are never what gives: with default settings every built-in t
 posture is sent direct and byte-identical on that model, and every MCP tool stays reachable
 through the bridge. The loop holds every offer to the ceiling when it runs: with the board on, or
 on an 8K model, Nerva's own tools go behind the bridge too, a family at a time, while the
-required ones stay direct and none is lost. A model so small that even that does not fit is
-refused before it is called, rather than sent with a tool missing.
+required ones stay direct and none is lost. That holds too when the model server pins no window
+(LM Studio, most Ollama models): the size it says is loaded counts, or else the listed or
+estimated one. A model so small that even that does not fit is refused before it is called when
+its window is reported, rather than sent with a tool missing.
 
 A change that grows a tool past its ceiling, or the default owner offer past the room a
 32K local model needs, fails here: growing the surface is then a reviewed decision, as a
@@ -43,6 +45,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+import httpx  # noqa: E402
 import pytest  # noqa: E402
 
 from agents.core import tool_profiles as tp  # noqa: E402
@@ -50,6 +53,8 @@ from agents.core.action_origin import bind_action_origin, reset_action_origin  #
 from agents.core.agent_runtime import AgentToolRuntime  # noqa: E402
 from agents.core.commands import Principal  # noqa: E402
 from agents.core.kernel import plan_mode  # noqa: E402
+from agents.core.llm.base import LMStudioBackend, OllamaBackend  # noqa: E402
+from agents.core.llm.effective_window import forget_loaded, read_window  # noqa: E402
 from agents.core.llm.tokenizer import estimate_tokens  # noqa: E402
 from agents.core.llm.tool_protocol import ToolCall, ToolSpec, ToolTurn  # noqa: E402
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal  # noqa: E402
@@ -229,18 +234,18 @@ def with_mcp(widest):
     return server, rows
 
 
-async def _owner_turn(server, window, *, settings=DEFAULTS, script=(), mode="auto"):
+async def _owner_turn(server, window, *, settings=DEFAULTS, script=(), mode="auto", backend=None, model="local-model"):
     resolver = tp.ToolProfileResolver(settings=settings,
                                       principal=lambda: Principal(channel="web", admin=True),
                                       origin=lambda: "generated")
     runtime = AgentToolRuntime(server, enabled=lambda: True, tool_profile=resolver,
                                tool_search=lambda: {"mode": mode})
-    backend = _LocalModel(window, script)
+    backend = backend or _LocalModel(window, script)
     events = []
     principal = bind_turn_principal(Principal(channel="web", admin=True))
     origin = bind_action_origin("generated")
     try:
-        result = await runtime.run_result(agent_id="jarvis", backend=backend, model="local-model",
+        result = await runtime.run_result(agent_id="jarvis", backend=backend, model=model,
                                           prompt="What is on my list today?", system="You are Nerva.",
                                           max_tokens=0, temperature=0.0, event_sink=events.append)
     finally:
@@ -314,6 +319,76 @@ async def test_an_offer_over_the_ceiling_keeps_the_required_tools_and_loses_none
     # Each of Nerva's own that left is named where the model reads about the bridge.
     listing = sent[TOOL_SEARCH_NAME].description
     assert all(name in listing for name in set(by_name) - set(sent))
+
+
+class _Server:
+    """What LM Studio and Ollama answer on the wire. Neither pins a window for a model: at most
+    they list the size it is *loaded* with."""
+
+    def __init__(self, kind, model, loaded):
+        self.kind, self.model, self.loaded, self.sent = kind, model, loaded, []
+        self.backend = kind(base_url="http://127.0.0.1:9")
+        self.unused = self.backend.client
+        self.backend.client = httpx.AsyncClient(
+            base_url="http://127.0.0.1:9", transport=httpx.MockTransport(self.answer))
+
+    def answer(self, request):
+        path = request.url.path
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": [
+                {"name": self.model, "model": self.model, "context_length": self.loaded}] if self.loaded else []})
+        if path == "/api/v0/models":
+            return httpx.Response(200, json={"data": [
+                {"id": self.model, "type": "llm", "state": "loaded",
+                 "loaded_context_length": self.loaded}] if self.loaded else []})
+        if path == "/api/show":
+            return httpx.Response(200, json={"parameters": ""})
+        body = json.loads(request.content)
+        self.sent.append(body["tools"])
+        answer = {"role": "assistant", "content": "done"}
+        if self.kind is OllamaBackend:
+            return httpx.Response(200, json={"message": answer, "done": True, "done_reason": "stop"})
+        return httpx.Response(200, json={"choices": [{"index": 0, "finish_reason": "stop", "message": answer}]})
+
+
+@pytest.mark.parametrize("kind", [LMStudioBackend, OllamaBackend])
+@pytest.mark.parametrize(("model", "loaded", "settings", "reads"), [
+    ("mystery-7b", REFERENCE_WINDOW, _board_on, REFERENCE_WINDOW),
+    ("mystery-7b", 8192, DEFAULTS, 8192),
+    ("llama3", None, DEFAULTS, 8192),
+    ("mystery-7b", None, _board_on, 32_000),
+], ids=["loaded with 32K", "loaded with 8K", "a family of 8K", "nobody knows"])
+async def test_a_model_whose_server_pins_no_window_is_held_to_the_size_it_reads(
+        with_mcp, kind, model, loaded, settings, reads):
+    server, rows = with_mcp
+    forget_loaded()
+    local = _Server(kind, model, loaded)
+    try:
+        window = await read_window(local.backend, model)
+        assert window.tokens is None and window.capacity(model).tokens == reads
+        result, _backend, events = await _owner_turn(server, None, settings=settings, backend=local.backend, model=model)
+    finally:
+        await local.backend.client.aclose()
+        await local.unused.aclose()
+        forget_loaded()
+    assert result.exit_reason is ToolLoopExitReason.MODEL_RESPONSE and result.reply == "done"
+    disclosed = next(event for event in events if event.get("event") == "tool_disclosure")
+    owner = {row["name"] for row in _posture(rows, "operator", "owner", settings)}
+    sent = {row["function"]["name"] for row in local.sent[0]}
+    ceiling = _loop_budget(reads, reads // 4) * 3 // 4
+    assert disclosed["ceiling"] == ceiling
+    assert disclosed["offer_tokens"] <= ceiling or sent == (REQUIRED_TOOLS & owner) | BRIDGE_TOOL_NAMES
+    assert sent >= REQUIRED_TOOLS & owner and owner - sent, "the case is about an offer that is too large"
+    listing = next(row["function"]["description"] for row in local.sent[0] if row["function"]["name"] == TOOL_SEARCH_NAME)
+    assert all(name in listing for name in owner - sent)
+
+
+async def test_a_model_nobody_knows_the_size_of_still_gets_every_default_tool_direct(with_mcp):
+    server, rows = with_mcp
+    result, backend, _events = await _owner_turn(server, None)
+    assert result.exit_reason is ToolLoopExitReason.MODEL_RESPONSE
+    assert {spec.name for spec in backend.calls[0]["tools"]} - BRIDGE_TOOL_NAMES == {
+        row["name"] for row in _posture(rows, "operator", "owner")}
 
 
 async def test_with_the_board_on_a_32k_model_finds_and_creates_a_card(with_mcp):
