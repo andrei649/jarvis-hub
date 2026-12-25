@@ -115,11 +115,13 @@ _REPLY_FORM: contextvars.ContextVar[dict | None] = contextvars.ContextVar("reply
 
 
 @contextmanager
-def reply_form():
+def reply_form(*, buttons: bool = False):
     """Watch one inbound message's reply; ``["literal"]`` once a command that quotes a
     request or a held fact (``SlashCommand.literal``) answered it, under whatever name it
-    was typed: a chat must show those words as they are, never render them as formatting."""
-    form = {"literal": False}
+    was typed: a chat must show those words as they are, never render them as formatting.
+    With *buttons* the channel can send a reply that carries some: ``["card"]`` is then what a
+    command left with :func:`offer_card`, or None (H106)."""
+    form = {"literal": False, "buttons": buttons, "card": None}
     token = _REPLY_FORM.set(form)
     try:
         yield form
@@ -132,6 +134,18 @@ def mark_reply_literal() -> None:
     form = _REPLY_FORM.get()
     if form is not None:
         form["literal"] = True
+
+
+def takes_buttons() -> bool:
+    """Whether the answer being composed may carry buttons (:func:`reply_form`)."""
+    return bool((_REPLY_FORM.get() or {}).get("buttons"))
+
+
+def offer_card(card: Any) -> None:
+    """Put *card*'s buttons under the answer being composed; its words are sent as they stand."""
+    form = _REPLY_FORM.get()
+    if form is not None and form["buttons"]:
+        form.update(card=card, literal=True)
 
 
 def reply_is_literal() -> bool:

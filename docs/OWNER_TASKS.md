@@ -199,6 +199,24 @@ Record: date, revision, the output of `python scripts/nerva.py channels trial te
 
 Unblocks: the live half of H070, and a live record for H018.
 
+<a id="step-telegram-buttons"></a>
+### Telegram buttons - approve, answer and pick a model from your phone
+
+About 10 minutes, after the [Telegram step](#step-telegram). Why this is yours: it needs your bot and your phone. The repository's tests press the same buttons on a running hub against a stand-in for Telegram.
+
+1. In **Console**, **Settings**, group **Channels**, turn on **Chat clarification preview** and restart the hub. This lets Nerva ask you a question and wait. It is off until you decide so.
+2. From your phone send the bot `Ask me with buttons whether I want tea or coffee, then tell me what I chose.` Tap an answer. The same turn must go on with it.
+3. In **Connect**, **Inbox**, choose the Telegram thread, write `approved from the phone` and press **Queue reply**. A card arrives in the chat. Tap the first button, read the request, and tap the button that approves it. The text must arrive once.
+4. Send `/model`. Tap a model that is not marked as in use, then send `hello`, then `/model status`.
+
+It worked if step 2 names what you tapped, the text of step 3 arrived only after the second tap, and `/model status` names the model you tapped as the one that answers and in its line "Last reply here used".
+
+To undo: send `/model default`, and turn the setting of step 1 off again if you do not want questions.
+
+Record: date, revision, yes or no for steps 2, 3 and 4, and the name of the model.
+
+Unblocks: a live record for H106.
+
 <a id="step-telegram-connection"></a>
 ### Telegram connection - formatting, topics, the command menu and a lost connection on the real bot
 

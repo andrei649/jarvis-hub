@@ -1018,6 +1018,7 @@ NOT_MEMORY = {
     "agents/core/browser_runtime.py: session",
     "agents/core/browser_session.py: self",
     "agents/core/channels/manager.py: self._platform_retired[cid]",
+    "agents/core/channels/model_picker.py: selection_guards",             # the audit row of a vendor's data policy (H106)
     "agents/core/channels/pending_input.py: bucket",
     "agents/core/channels/pending_input_cards.py: card.selected",
     "agents/core/checkpoint_payloads.py: pending",

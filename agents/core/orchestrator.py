@@ -3028,7 +3028,7 @@ class Orchestrator:
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
                     and side_question_command_name(text) is None):
                 self._interrupt_for_channel_source(source, cross_channel=cross_channel, principal=principal)
-            form = pending_scope.enter_context(reply_form())    # H065: how the answer must be sent
+            form = pending_scope.enter_context(reply_form(buttons=channel == "telegram"))    # H065: how the answer must be sent
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
             pending_scope.callback(getattr(draft, "abandon", lambda: None))
@@ -3112,6 +3112,7 @@ class Orchestrator:
                 exact = {"voice": False, "plain": True} if form["literal"] else {}
                 with turn_key.replying():
                     turn_sign.delivered(
+                        await form["card"].send(self, source, response, kwargs) if form["card"] is not None else
                         await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact}))
             return response
         finally:
@@ -3281,10 +3282,14 @@ class Orchestrator:
 
     async def channel_pending_callback(self, callback: dict, channel: str = "telegram"):
         """Button resolution under the verified inbound principal and origin."""
+        from .channels import model_picker
         from .channels.ephemeral import EphemeralReply
 
         pending = self.__dict__.get("_pending_inputs")
-        if pending is None or not isinstance(callback, dict):
+        if not isinstance(callback, dict):
+            return None
+        picks = str(callback.get("data")).startswith(model_picker.PREFIX)
+        if pending is None and not picks:
             return None
         if channel != "telegram":
             return None
@@ -3299,6 +3304,8 @@ class Orchestrator:
         principal_token = bind_turn_principal(
             self._channel_principal("telegram", str(sender["id"]), chat["id"], chat.get("type")))
         try:
+            if picks:
+                return await model_picker.tapped(self, callback, current_principal())
             result = pending.cards.handle(callback)
             if result.applied and result.status == "awaiting_text":
                 binding = pending._delivered.get(result.prompt_id)
@@ -3312,6 +3319,27 @@ class Orchestrator:
         finally:
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
+
+    @property
+    def model_cards(self):
+        """The open ``/model`` lists of this hub's chats (H106)."""
+        cards = self.__dict__.get("_model_cards")
+        if cards is None:
+            from .channels.model_picker import ModelCards
+
+            cards = self._model_cards = ModelCards()
+        return cards
+
+    @contextmanager
+    def on_session(self, session_id: str):
+        """Work for the conversation *session_id* outside a turn of it, such as a tap (H106)."""
+        token = _active_session.set(session_id)
+        shared_token = _session_is_shared.set(session_id == self._session_id_default)
+        try:
+            yield
+        finally:
+            _session_is_shared.reset(shared_token)
+            _active_session.reset(token)
 
     def _pending_input_service(self):
         if (self.__dict__.get("_pending_inputs_stopped", False)
@@ -5827,6 +5855,11 @@ class Orchestrator:
         if not backend or backend == "none":
             return ""
         model = getattr(router, "active_model", None) or "unknown"
+        from .llm import job_selection
+
+        chosen = None if job_selection.pinned() else session_runtime.current()
+        if chosen is not None and chosen.model:         # H106: what the owner picked answers, not what the server holds
+            model = f"{chosen.label} (chosen by the owner; {'howard keeps' if chosen.local else 'frigga, ultron and howard keep'} a local model)"
         return (
             "System runtime (ground truth — use this if asked which model, brain, "
             "or backend you run on; never invent model names or hardware):\n"
@@ -5918,7 +5951,12 @@ class Orchestrator:
         self, action: str, model: Optional[str], *, channel: str = "internal"
     ) -> Optional[str]:
         """Execute a detected LLM-control action (delegates to llm_control, CLN-2)."""
-        return await llm_control.run_llm_control(self, action, model, channel=channel)
+        reply = await llm_control.run_llm_control(self, action, model, channel=channel)
+        if reply and action == "status":        # what the server holds is not what answers a chat set to a model (H106)
+            from .runtime_commands import chosen_here
+
+            reply += chosen_here(self, current_principal(), channel)
+        return reply
 
     # H428 — Hermes bounds each memory prefetch at 8 s (_EXTERNAL_PREFETCH_TIMEOUT_S).
     _RECALL_TIMEOUT_DEFAULT_S = 8.0

@@ -472,6 +472,16 @@ without a recorded price is counted after the turn, not before it.
   `voice`) stops at once and stays off after a restart. When you set owner ids, the bot answers only those,
   also when you approve someone else; the card says so. A bot reads messages by asking Telegram for them; Nerva
   has no webhook mode and speaks only to `api.telegram.org`.
+- **From your phone, in the chat with your bot,** you decide with buttons. A request that waits for you arrives
+  as a card: the first button shows the whole request, and the message it opens has the button that approves it.
+  When Nerva has to ask you something, the answers are buttons too, with **Other** for your own words; for that,
+  turn on **Chat clarification preview** in Settings → Channels and restart the hub (it is off as shipped).
+  `/model` alone shows which model answers there and a list to tap: providers first when there are many models,
+  eight on a page, the one in use marked. A tap sets the model for that conversation, as
+  `/model <provider>:<model>` would, and **Let Nerva choose** takes it back. A model that would send your messages
+  off this machine asks once more, with the provider and the price, and is offered only when
+  `llm.chat_cloud_models` allows it. Only the owner gets the list. It works for 15 minutes, until you use it, ask
+  for a new one or restart the hub.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a
   declared network/data policy; nothing reaches the cloud unless you enable it.
 

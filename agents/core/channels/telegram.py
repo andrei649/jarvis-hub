@@ -41,6 +41,7 @@ from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy
 from . import inbound_place, inbound_policy
 from .line import Line, over_tls
+from .model_picker import PREFIX as PICKER_PREFIX
 from .inbound_media import (
     KIND_ANIMATION,
     KIND_AUDIO,
@@ -2068,6 +2069,26 @@ class TelegramChannel(ChannelAdapter):
                 return None
         return message_id
 
+    async def edit_pending_card(self, chat_id: int, message_id: int, text: str, reply_markup: dict) -> bool:
+        """Change a card this bot sent (H106): its words and its buttons, or without *text* the
+        buttons alone. True when the message is then as asked, also when it was before."""
+        parts = self._owner_once_parts(sanitize_outbound(text)) if text else ()
+        if parts is None or len(parts) > 1 or not self._running or self.client.is_closed:
+            return False
+        body = {"chat_id": chat_id, "message_id": message_id, "reply_markup": reply_markup}
+        if parts:
+            body.update(text=parts[0], link_preview_options={"is_disabled": True})
+        try:
+            response = await self._post(
+                f"{self.api_base}/{'editMessageText' if parts else 'editMessageReplyMarkup'}", json=body)
+            if response.status_code == 400 and "message is not modified" in response.text.lower():
+                return True
+            response.raise_for_status()
+            return response.json().get("ok") is True
+        except Exception as exc:
+            logger.warning("Telegram card could not be updated: %s", type(exc).__name__)
+            return False
+
     async def _handle_pending_callback(self, callback, generation, hook):
         """Owned fast ingress: no chat lease, batching, or model fallback."""
         if (not self._running or self.client.is_closed
@@ -2079,7 +2100,7 @@ class TelegramChannel(ChannelAdapter):
             if (not self._running or self.client.is_closed
                     or generation is not self._pending_callback_generation):
                 return
-            if applied:
+            if applied and getattr(result, "shown", False) is not True:
                 message = callback["message"]
                 markup = getattr(result, "markup", None) or {"inline_keyboard": []}
                 try:
@@ -2094,7 +2115,8 @@ class TelegramChannel(ChannelAdapter):
                     # Revision has advanced. Old buttons cannot mutate the prompt;
                     # the original text-reply fallback remains available.
                     logger.warning("Pending prompt buttons could not be updated")
-            notice = ("Type your answer in this chat." if applied
+            notice = getattr(result, "notice", "")[:200] or (
+                      "Type your answer in this chat." if applied
                       and getattr(result, "status", None) == "awaiting_text"
                       else "Applied." if applied else "Not applied.")
             await self._answer_callback(callback["id"], notice)
@@ -2573,7 +2595,7 @@ class TelegramChannel(ChannelAdapter):
 
             data = shown_first(cb.get("data"))
             cb = {**cb, "data": data, "message": _in_real_topic(cb.get("message"))}
-            if type(data) is str and data.startswith("h067:"):
+            if type(data) is str and data.startswith(("h067:", PICKER_PREFIX)):
                 callback_id = cb.get("id")
                 hook = self.pending_callback_handler
                 if (self._running and not self.client.is_closed and callable(hook)

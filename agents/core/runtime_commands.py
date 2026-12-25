@@ -330,19 +330,29 @@ async def model_command(ctx: Any) -> str:
         if not target or target.lower() in ("status", "show"):
             if scope != "session":
                 return f"Usage: /model {MODEL_USAGE}"
-            return await effective_report(ctx)
+            report = await effective_report(ctx)
+            if not target:                                  # H106: a chat with buttons gets the list to tap
+                from .channels.model_picker import offer
+
+                report = "\n\n".join(filter(None, (report, await offer(ctx))))
+            return report
         if target.lower() in ("default", "reset", "clear"):
             return _forget_model(ctx, store, target.lower(), scope)
         if store.unreadable:
             raise runtime.RuntimeChoiceError(runtime.UNREADABLE)
-        choice = await choose_model(ctx.orch, target, scope)
-        was = await _reads(ctx)
-        store.update(scope, _session(ctx), model=choice)
+        return await use_model(ctx, await choose_model(ctx.orch, target, scope), scope)
     except runtime.RuntimeChoiceError as exc:
         return str(exc)
     except OSError:
         logger.warning("/model could not save the choice", exc_info=True)
         return _NOT_SAVED
+
+
+async def use_model(ctx: Any, choice: dict[str, str], scope: str) -> str:
+    """Save *choice*, already checked by :func:`choose_model`, and say what it means. Raises
+    :class:`~.session_runtime.RuntimeChoiceError` or ``OSError`` when nothing was saved."""
+    was = await _reads(ctx)
+    runtime.default_store().update(scope, _session(ctx), model=choice)
     label = f"{choice['provider']}:{choice['model']}"
     if choice["provider"] == runtime.COMMITTEE:
         where = await _committee_words(choice["model"])
@@ -357,6 +367,19 @@ async def model_command(ctx: Any) -> str:
     smaller = await switch_warning(ctx.orch, _session(ctx), was, await _reads(ctx)) if was else ""      # H434
     return (f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
             + smaller + _still_next(ctx, scope, "model"))
+
+
+def back_to_routing(ctx: Any) -> str:
+    """``/model default``: this conversation has no model of its own any more."""
+    return _forget_model(ctx, runtime.default_store(), "default", "session")
+
+
+async def leaves_words(choice: dict[str, str]) -> str:
+    """What a choice that sends messages off this machine does, and its price, before it is made."""
+    if choice["provider"] == runtime.COMMITTEE:
+        return await _committee_words(choice["model"])
+    return ("Your messages in this conversation would leave this machine for "
+            f"{runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}." + _price_words(choice))
 
 
 async def _committee_words(name: str) -> str:
@@ -503,6 +526,14 @@ def effective(orch: Any, frame: runtime.TurnRuntime, *, session: object, agent: 
                channel_instructions=bool(runtime.instructions_block()),
                message_timestamps=frame.stamps, one_turn=sorted(frame.pending))
     return out
+
+
+def chosen_here(orch: Any, who: Any, channel: str) -> str:
+    """The sentence after "I am running …" in a conversation that is set to a model, else ""."""
+    with runtime.peek(orch, channel=channel, chat=who.chat, thread=who.thread,
+                      session=getattr(orch, "session_id", None)):
+        choice = runtime.choice_for(getattr(orch, "llm_router", None), "jarvis")
+    return f" Your messages here are answered by {choice.label} ({runtime.SOURCES[choice.model_source]})." if choice else ""
 
 
 async def _last_usage(orch: Any, session: str) -> str:
