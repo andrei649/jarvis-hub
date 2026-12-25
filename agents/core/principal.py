@@ -26,8 +26,8 @@ any other channel   nobody                                 the speaker in a chat
                                                            direct, else the room
 ==================  =====================================  ==================================
 
-A room of the desktop that a member on another hub keeps a copy of is read there too: its turns run
-inside :func:`read_by_a_room`, whoever wrote the message.
+A room of the desktop that another hub may keep a copy of is read there too: its turns run inside
+:func:`read_by_a_room`, whoever wrote the message.
 
 :meth:`Principal.for_surface` is how a door that receives chats builds one: a chat whose kind is
 missing or unknown is a room, so a door that forgets to say it narrows, never widens.

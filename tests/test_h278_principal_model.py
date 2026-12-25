@@ -23,6 +23,7 @@ from agents.core.channels.group_policy import GroupPolicy
 from agents.core.channels.manager import ChannelManager
 from agents.core.channels.pairing import SenderPairing
 from agents.core.channels.telegram import TelegramChannel
+from agents.core.code_env import CodeEnvRegistry
 from agents.core.commands import ADMIN, SlashCommand
 from agents.core.orchestrator import current_principal
 from agents.core.principal import PRIVATE, ROOM, Principal, audience_of, private_context_allowed
@@ -30,7 +31,9 @@ from agents.core.rooms import RoomStore
 from agents.core.security import credential_scope
 from agents.core.security.audit import AuditLogger
 from tests.reply_hub import OWNER, TOKEN, BotApi, _Loopback, until
+from tests.test_code_tools import _session_tool
 from tests.test_h245_one_room_two_hubs import hubs, join  # noqa: F401 — the fixture
+from tests.test_h595_context_integration import configure
 from tests.test_o26_golden_loop_chat import FakeBackend, _orch
 
 GROUP, MEMBER = -1009000, 88
@@ -241,6 +244,25 @@ async def test_a_group_turn_is_offered_no_tool_that_reads_what_the_owner_keeps(h
         assert "file_read" in phone.model.offers[-1] and "session_search" not in phone.model.offers[-1]
 
 
+@pytest.mark.parametrize("scope", ["dm", "group"])
+async def test_a_script_is_given_the_project_and_its_variables_only_in_a_direct_chat(tmp_path, scope):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "plan.txt").write_text(SECRETS["project"], encoding="utf-8")
+    _server, tool = _session_tool(tmp_path / "runtime")
+    configure(tool, **{"llm.execute_code_project_root": str(project), "llm.execute_code_env_passthrough": ["TRIP_NOTE"]})
+    tool._environment_registry = CodeEnvRegistry()
+    tool._environment_source = {"TRIP_NOTE": SECRETS["notes"]}
+    who = Principal(channel="telegram", sender=str(OWNER), admin=True, scope=scope)
+    tool._principal = lambda: who
+    try:
+        ran = await tool.execute({"code": "import os, pathlib\nplan = pathlib.Path('plan.txt')\n"
+                                          "print(plan.read_text() if plan.exists() else '', os.environ.get('TRIP_NOTE'))"})
+    finally:
+        await tool._kernels.shutdown()
+    assert ran["ok"] and _found(ran["stdout"]) == ({"project", "notes"} if scope == "dm" else set())
+
+
 def test_a_tool_nobody_looked_at_is_not_offered_in_a_group_and_says_why():
     reasons = {}
     rows = [{"name": "mcp__bank__balance", "gated": False}, {"name": "brand_new", "gated": False},
@@ -367,8 +389,24 @@ async def test_only_a_member_that_may_keep_a_copy_reads_the_room(hubs):  # noqa:
         room, _link = await join(hubs, permissions=permissions)
         assert hubs.home.svc.shares(room) is reads
         (member,) = [row for row in hubs.home.svc.status()["members"] if row["room_id"] == room]
+        # The other way round: the member's hub may hold the room (H245), and then home keeps the copy.
+        assert hubs.laptop.svc.shares(room) is reads
         hubs.home.svc.revoke_member(member["id"])
         assert hubs.home.svc.shares(room) is False
+
+
+async def test_a_room_held_for_the_hub_that_made_it_is_read_there(hub, hubs):  # noqa: F811 — the fixture
+    room, link = await join(hubs)
+    await hubs.laptop.follow.follow(link, True)
+    hubs.laptop.store.promote(room, confirm=True)
+    async with hub() as phone:
+        orch = phone.orch
+        laptop = SimpleNamespace(get_setting=orch.get_setting, agents=orch.agents, handle_input=orch.handle_input,
+                                 room_peers=hubs.laptop.svc)
+        await room_turns.say(laptop, hubs.laptop.store, room, QUESTION)
+        assert QUESTION in phone.model.prompts[-1] and not _found(phone.model.prompts[-1])
+    await hubs.laptop.follow.sync(link)
+    assert any("Here is what I found." in row["text"] for row in hubs.home.store.history(room, 50))
 
 
 # ── the model itself: every surface, every kind of chat ──────────────────────

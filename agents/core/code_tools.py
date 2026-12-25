@@ -61,6 +61,7 @@ from .environments.output_limits import (
     cap_lines,
     truncate_text,
 )
+from .principal import PRIVATE, audience_of
 from .sandbox_invocation import bind
 from .security.taint import is_untrusted_source
 from .tool_result_store import DEFAULT_PAGE_BYTES, page_recipe
@@ -357,7 +358,7 @@ class CodeExecutionTool:
         from .code_context import normalize_mode
         from .code_env import prepare_code_env
 
-        owner = invocation.principal == "owner"
+        owner = invocation.principal == "owner" and self._read_by_the_owner_alone()
         mode = normalize_mode(self._settings("llm.execute_code_mode", None))
         root = self._settings("llm.execute_code_project_root", "") if owner else ""
         if not isinstance(root, str):
@@ -400,6 +401,14 @@ class CodeExecutionTool:
         context["withheld_names"] = withheld
         context["report_only"] = report_only
         return context, revision
+
+    def _read_by_the_owner_alone(self) -> bool:
+        """H278: what a script prints goes into the answer, so where a group reads that, the
+        script is given neither the owner's project nor the owner's variables. Unknown is no."""
+        try:
+            return audience_of(None if self._principal is None else self._principal()) == PRIVATE
+        except Exception:
+            return False
 
     def _carries_context(self) -> bool:
         """The backend can take a context. Unknown is yes: it then refuses one itself."""

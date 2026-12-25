@@ -1681,7 +1681,7 @@ your direct chat with the bot would.
 | the hub's microphone | nobody: it is treated as a guest | whoever is near it |
 | a direct chat on Telegram, its topics included | your Telegram user id | you |
 | a group, a forum topic of a group or a channel on Telegram | your Telegram user id | everyone there |
-| a room in the HUD that a member on another hub keeps a copy of | the admin token | you and that member |
+| a room in the HUD that another hub may keep a copy of: a member's, or the one the room came from | the admin token | you and whoever is at that hub |
 | a chat whose kind the channel does not say | depends on the channel | taken as a group |
 
 Where others read the answer:
@@ -1689,7 +1689,8 @@ Where others read the answer:
 * The model is given no recalled memory, no core memory, no notes an agent keeps about you, no
   calendar, mail or other live data, nothing of your message archive and no files of your project.
 * It is offered only tools that show nothing of yours: web search, the time, a checklist, a picture and
-  the like, still under the approval rules. Name a tool in `llm.guest_tools` to have it in groups; its
+  the like, still under the approval rules. A script (`execute_code`) runs there without your project
+  files and your variables. Name a tool in `llm.guest_tools` to have it in groups; its
   guests may then use it too. `session_search` never works there.
 * `/sessions`, `/jobs`, `/usage`, `/context`, `/project`, `/diff`, a quick command that runs a program and
   every other command that is not known to show nothing of yours answer "Ask me in a direct chat", and the
