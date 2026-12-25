@@ -201,6 +201,26 @@ def test_a_poll_loop_that_dies_is_shown_and_begins_again_and_answers(hub, monkey
     hub.api.until(lambda sent: any(method == "sendMessage" for method, _body, _files in sent))
 
 
+def test_a_poll_loop_ended_by_something_else_that_was_cancelled_begins_again_and_answers(hub):
+    until(lambda: seen(hub, "telegram")[0]["state"] == "healthy")
+    adapter, handle, before = hub.adapter, hub.adapter._handle_update, hub.adapter._poll_task
+
+    async def cancelled_inside(*_args):
+        adapter._handle_update = handle
+        waited_for = asyncio.get_running_loop().create_future()
+        waited_for.cancel()
+        await waited_for
+
+    adapter._handle_update = cancelled_inside
+    hub.api.say(OWNER, "/status")
+    until(before.done)
+    assert before.cancelled() and not before.cancelling()             # nobody asked the loop itself to end
+    until(lambda: seen(hub, "telegram")[0]["state"] == "healthy")
+    hub.api.sent.clear()
+    hub.api.say(OWNER, "/status")
+    hub.api.until(lambda sent: any(method == "sendMessage" for method, _body, _files in sent))
+
+
 def test_a_poll_that_never_ends_is_a_loss(hub, monkeypatch):
     until(lambda: seen(hub, "telegram")[0]["state"] == "healthy")
     hang, updates = threading.Event(), hub.api.updates
@@ -289,3 +309,40 @@ def test_the_listener_outlives_the_time_a_channel_has_to_start(hub, voice, monke
 
 def test_the_ladder_of_the_microphone_is_the_one_of_every_channel():
     assert wake_word.WakeWordDetector()._backoff.ladder == Backoff().ladder == LADDER
+
+
+def test_a_lost_device_that_closes_slowly_does_not_hold_the_hub(hub, voice):
+    voice.call(voice.channel.start)
+    until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
+    release, closing = threading.Event(), []
+
+    def closes_slowly():
+        closing.append(threading.get_ident())
+        release.wait(5)
+
+    voice.channel.pipeline.detector._stream.stop_stream = closes_slowly
+    voice.device.plugged = False
+    try:
+        until(lambda: closing)
+        assert closing[0] != voice.call(threading.get_ident)          # not on the loop every chat uses
+        assert (seen(hub, "voice")[0]["state"], seen(hub, "voice")[0]["error"]) == ("retrying", "device")
+    finally:
+        voice.device.plugged = True
+        release.set()
+    until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
+
+
+def test_a_microphone_is_not_opened_again_while_its_last_read_still_hangs(hub, voice, monkeypatch):
+    monkeypatch.setattr(wake_word, "READ_TIMEOUT_S", 0.05)
+    voice.call(voice.channel.start)
+    until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
+    release = threading.Event()
+    voice.channel.pipeline.detector._stream.read = lambda _frames: release.wait(20) and b""
+    try:
+        until(lambda: seen(hub, "voice")[0]["failures"] >= 3)
+        # One lost thread, however often it is tried: more would use up the threads the whole hub shares.
+        assert voice.device.opened == 1 and climbs(voice.waits[:3])
+    finally:
+        release.set()
+    until(lambda: seen(hub, "voice")[0]["state"] == "healthy")
+    assert voice.device.opened == 2

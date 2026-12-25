@@ -54,6 +54,8 @@ class WakeWordDetector:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stopped = asyncio.Event()
         self._running = False
+        #: A thread waits in the device's read, also after the wait for it was given up.
+        self._reading = False
         self._owl = None
         self._stream = None
         self._audio = None
@@ -76,6 +78,8 @@ class WakeWordDetector:
         self._loop, self._stopped, self._halted = asyncio.get_running_loop(), asyncio.Event(), False
         while not self._halted:
             try:
+                if self._reading:                # one thread is lost to a device that hangs, not one for each try
+                    raise TimeoutError("the last read of the microphone has not ended")
                 # In a thread: loading the model and opening a device can take seconds.
                 await asyncio.to_thread(self._open)
                 self._running = True
@@ -89,13 +93,14 @@ class WakeWordDetector:
                 return
             except Exception as exc:
                 self._running = False
-                self._close()
                 if self._halted:
+                    self._close()
                     return
                 listening.set_state(listening.HUB, "off")
                 kind, wait = "device" if isinstance(exc, OSError) else "error", self._backoff.failure()
                 logger.warning("The microphone was lost (%s); opening it again in %.0f s", type(exc).__name__, wait)
                 self._report(kind, wait)
+                await asyncio.to_thread(self._close)      # a device that failed can take long to close
                 await _pause(self._stopped, wait)
 
     def _open(self) -> None:
@@ -118,12 +123,19 @@ class WakeWordDetector:
         # Both at once, when they are ready: a stop meanwhile finds nothing half open.
         self._audio, self._stream = audio, stream
 
+    def _frame(self, stream) -> bytes:
+        self._reading = True
+        try:
+            return stream.read(1280)
+        finally:
+            self._reading = False
+
     async def _read(self) -> bytes:
         """The next frame; ``OSError`` when the microphone gives none."""
         loop = asyncio.get_running_loop()
         for _ in range(_MAX_OVERFLOWS):
             try:
-                return await asyncio.wait_for(loop.run_in_executor(None, self._stream.read, 1280), READ_TIMEOUT_S)
+                return await asyncio.wait_for(loop.run_in_executor(None, self._frame, self._stream), READ_TIMEOUT_S)
             except OSError as exc:            # TimeoutError is one: the device is silent
                 if exc.errno != _OVERFLOWED or not self._running:
                     raise

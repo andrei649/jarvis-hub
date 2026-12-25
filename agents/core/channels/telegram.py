@@ -959,13 +959,14 @@ class TelegramChannel(ChannelAdapter):
         failure = None if task.cancelled() else task.exception()
         if not self._running or self._poll_task is not task:
             return
-        if task.cancelled():        # somebody ended it on purpose (the hub's loop closes): say so, no more
+        if task.cancelled() and task.cancelling():      # ended on purpose (the hub's loop closes): say so, no more
             self.health.stopped("poller_cancelled")
             return
         wait = self._ladder().failure()
         self.health.retrying("poller_exited", wait)
         logger.error("Telegram poll loop ended by itself (%s); it starts again in %.0f s",
-                     type(failure).__name__ if failure is not None else "no error", wait)
+                     type(failure).__name__ if failure is not None else
+                     "something it waited for was cancelled" if task.cancelled() else "no error", wait)
         self._keep_polling(self._poll_again(wait))
 
     async def _poll_again(self, wait: float) -> None:
