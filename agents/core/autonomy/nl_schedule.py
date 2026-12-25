@@ -143,12 +143,13 @@ _ROMANIAN = _words(
     "azi astazi maine poimaine raspoimaine diseara deseara seara serile dimineata diminetile noaptea noapte pranz amiaza "
     "fiecare zilnic peste ora orele ore zi zile zilele la pe si o fara luni lunea marti martea miercuri miercurea joi joia "
     "vineri vinerea sambata duminica ianuarie februarie martie aprilie mai iunie iulie septembrie octombrie noiembrie "
-    "decembrie")
+    "decembrie de minut")
 
 
 def said_in_romanian(text: str) -> bool:
-    """Whether a schedule was said in Romanian: it has a word only Romanian has."""
-    return not _ROMANIAN.isdisjoint(re.findall(r"[a-z]+", _fold(text)))
+    """Whether a schedule was said in Romanian: it has a word, or a letter, only Romanian has ("o'clock" is one word)."""
+    return (not _ROMANIAN.isdisjoint(re.findall(r"[a-z]+(?:'[a-z]+)*", _fold(text)))
+            or re.search("[ăâîșțşţ]", unicodedata.normalize("NFC", text.lower())) is not None)
 
 
 def _refuse(error: str, romanian: str) -> dict:

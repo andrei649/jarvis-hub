@@ -319,6 +319,15 @@ def test_a_job_keeps_a_schedule_it_already_has_when_only_its_name_is_edited(abro
         store.close()
 
 
+def test_only_words_said_in_romanian_are_answered_in_romanian(abroad):
+    from agents.core import owner_language
+
+    for words in ("tomorrow at 9 o'clock", "tomorrow at 9 o\u2019clock", "in 30 minutes", "every day at 9", ""):
+        assert owner_language.of(words) == owner_language.ENGLISH, words
+    for words in ("în 30 de minute", "in 30 de minute", "înainte de 9", "i\u0302nainte 9", "mâine la 9", "diseara"):
+        assert owner_language.of(words) == owner_language.ROMANIAN, words
+
+
 async def test_the_scheduler_answers_and_refuses_in_the_language_of_the_page(abroad, monkeypatch):
     """What the Jobs page shows after arming, or instead of it, is the hub's sentence."""
     from agents.core import appearance
@@ -408,6 +417,14 @@ def test_the_terminal_tells_the_same_hours(abroad):
                  "2026-10-25 03:30:00 → 2026-10-25 03:30:02", "s1  2026-10-25 01:30", "until 2026-10-25"):
         assert told in out, (told, out)
     assert "T01:3" not in out and "+00:00" not in out
+
+
+def test_a_board_card_tells_one_clock_in_the_terminal_and_to_its_worker(abroad):
+    from agents.core.kanban.cli_upstream import output
+    from agents.core.kanban.upstream import kanban_db
+
+    assert output._fmt_ts(int(SECOND_HALF_THREE)) == "2026-10-25 03:30" and output._fmt_ts(None) == ""
+    assert kanban_db._ctx_stamp(int(SECOND_HALF_THREE), int(SECOND_HALF_THREE) + 2 * HOUR).startswith("2026-10-25 03:30")
 
 
 def test_no_command_prints_the_computers_time():
@@ -534,8 +551,8 @@ def test_no_other_part_of_the_hub_asks_the_computer_what_day_or_hour_it_is():
     found = {}
     for path in sorted((ROOT / "agents" / "core").rglob("*.py")):
         name = path.relative_to(ROOT).as_posix()
-        if name.startswith(("agents/core/kanban/upstream/", "agents/core/kanban/cli_upstream/", "agents/core/workspace/")):
-            continue                        # adopted code, wrapped by the hub's own; companies with a clock of their own
+        if name.startswith("agents/core/workspace/"):
+            continue                        # companies with a clock of their own
         lines = [n for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
                  if ASKS.search(line) and not line.lstrip().startswith(("#", '"', "`"))]
         if lines:

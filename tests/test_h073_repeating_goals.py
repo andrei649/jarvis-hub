@@ -318,6 +318,27 @@ def test_a_repeating_goal_needs_its_steps_and_its_words_keep_their_time(goal_wor
     assert "repeats" not in once.as_payload()               # the fingerprint of an older card stays what it was
 
 
+async def test_a_goal_whose_card_kept_the_words_without_every_still_comes_back(weeks, monkeypatch):
+    """Cards made before H284 kept "monday at 9". Such words are now asked back in a reminder; the goal they stand for
+    goes on, and one whose words are refused altogether does not take the others off the screen."""
+    kept = {"text": "monday at 9", "cron": "0 9 * * 1", "seconds": goal_repeats.RUN_SECONDS}
+    monkeypatch.setattr(goal_repeats, "read", lambda _value: dict(kept))
+    said, result = await weeks.propose()
+    assert "repeats: every Mon at 09:00" in said and result["status"] == "ok"
+    store = weeks.jobs.store
+    (job,) = goal_repeats.jobs_of(weeks.world.orch)
+
+    def words(text):
+        store._conn.execute("UPDATE jobs SET schedule_text=? WHERE id=?", (text, job.id))
+        store._conn.commit()
+
+    words("monday at 9")
+    assert "every Mon at 09:00" in await weeks.world.say("/goal status")
+    assert await weeks.due() is not None
+    words("every other monday at 9")
+    assert "every other monday at 9" in await weeks.world.say("/goal status")
+
+
 async def test_the_ledger_opens_one_run_for_each_time_and_none_without_the_card(weeks):
     world = weeks.world
     await weeks.propose()

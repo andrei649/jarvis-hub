@@ -450,8 +450,9 @@ without a recorded price is counted after the turn, not before it.
   "28.10.2026 la 18:30"), "în fiecare seară la 9", "de luni până vineri la 8 și jumătate". A
   reminder with a word Nerva does not understand ("luni viitoare la 9") is refused and names the
   word; nothing is scheduled. "luni la 9" is asked back: once, or every week. In Romanian, the
-  reminder is confirmed or refused in Romanian; so are approvals, on the pages and in Telegram,
-  when EN/RO is set to RO. The `nerva` commands tell the hour on the same clock. In the two nights
+  reminder is confirmed or refused in Romanian; with EN/RO set to RO, so are the requests that wait for
+  your approval, in the Decision Inbox and in Telegram. Many other console pages, most chat commands and a few
+  kinds of request (a batch of skill changes, a lasting permission for terminal commands) are still in English. The `nerva` commands tell the hour on the same clock. In the two nights
   when the clock changes, see
   [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).
 - **Programs that take long:** an approved command can keep running in the background while you go on (a

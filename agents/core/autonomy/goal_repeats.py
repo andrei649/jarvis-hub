@@ -51,6 +51,18 @@ def _resolved(text: str) -> tuple[str, str]:
     return cron, said
 
 
+def _kept(text: str) -> str:
+    """The words of a card, readable now: one made before H284 may say "monday at 9", which meant every week and is
+    asked back today without the "every"."""
+    from .jobs import resolve_schedule
+
+    try:
+        resolve_schedule(text)
+    except ValueError:
+        return f"every {text}"
+    return text
+
+
 def read(value: str) -> dict[str, Any]:
     """The owner's ``every:`` line as what the card approves. ``every: monday at 9`` and ``every: 0 9 * * 1`` both do."""
     value = " ".join(value.split())
@@ -75,7 +87,7 @@ def valid(repeats: Any) -> bool:
             or type(repeats["text"]) is not str or len(repeats["text"]) > MAX_TEXT):
         return False
     try:
-        return _resolved(repeats["text"])[0] == repeats["cron"]
+        return _resolved(_kept(repeats["text"]))[0] == repeats["cron"]
     except ValueError:
         return False
 
@@ -84,7 +96,7 @@ def said(repeats: Mapping[str, Any]) -> str:
     """When it repeats, in words, on the owner's clock."""
     from agents.core import owner_clock
 
-    words = _resolved(repeats["text"])[1]
+    words = _resolved(_kept(repeats["text"]))[1]
     return f"{words if words.startswith(('every', 'cron', 'hourly', 'week')) else 'every ' + words} ({owner_clock.zone().key})"
 
 
@@ -107,7 +119,7 @@ def start(orch: Any, goal: Any, card: int) -> Any:
         raise ValueError("the scheduler is not available")
     key = f"goal card {card}"                       # a caller's own key has no space in it
     try:
-        return jobs.arm(name=goal.title[:MAX_NAME], schedule_text=goal.repeats["text"], first_run=False, approved_goal=True,
+        return jobs.arm(name=goal.title[:MAX_NAME], schedule_text=_kept(goal.repeats["text"]), first_run=False, approved_goal=True,
                         action={"type": ACTION, "approval": card}, options={"deliver": []}, create_key=key,
                         payload_hash=goal.approved_fingerprint)[0]
     except JobCreateReplay as made:
@@ -177,7 +189,10 @@ def view(orch: Any, ledger: Any, jobs: list[Any]) -> list[dict[str, Any]]:
     due = orch.jobs.snapshot()["next_runs"] if jobs else {}
     rows = []
     for job in jobs:
-        facts = [said({"text": job.schedule_text})]
+        try:
+            facts = [said({"text": job.schedule_text})]
+        except ValueError:                          # words that are refused by now must not hide the other goals
+            facts = [f"{job.schedule_text} ({job.cron})"]
         if not job.runnable:
             facts.append(f"paused ({job.paused_reason or 'switched off'}), so no run opens")
         elif job.id in due:
