@@ -32,6 +32,9 @@ only in a bounded in-memory cache keyed by Telegram's stable file identity and
 the current local reader configuration. Each reuse rechecks sender admission,
 vision policy, and the current byte limit; failed captions are never cached.
 
+A photo is decoded whole before the model is asked: one that is damaged, animated or no picture is
+refused with that reason, and what a camera wrote beside the picture is removed.
+
 ## What is read, and how
 
 | Sent on Telegram | Read by | What the model gets |

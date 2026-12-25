@@ -85,7 +85,7 @@ async def _answer(turn, work, actor, turn_id, session, agent, instance):
         result = json.loads(response.body)
         if response.status_code == 200 and result.get("ok") is True:
             return _event("end", **end, text=result["response"], notices=[], image={
-                key: result[key] for key in ("model", "backend", "destination", "local", "warning") if key in result})
+                key: result[key] for key in ("model", "backend", "destination", "local", "warning", "size_notice") if key in result})
         problem = result.get("error")
     except turn_interrupts.TurnIdInUse:
         problem = "Turn ID already in use"

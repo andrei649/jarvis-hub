@@ -135,6 +135,7 @@ import { IDENT, LABEL, MONO } from './theme/type';
 import { decide as decideRequest, decideConsent as consentRequest, demoActive, preview as previewRequest, rejectGroup as rejectGroupRequest } from './api/decisions';
 import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKreaEnhanceProposal, isKreaResumeProposal, kreaEnhanceDetails } from './docket/special';
 import { DOCKET_FEED_PATH } from './docket/types';
+import { isSvg, rasterizeSvg } from './picture';
 import { canCaptureScreen, captureScreen, imageBase64, policyNotices, visionRefusal } from './screen-ask';
 import { chordOf, displayChord, loadOverrides } from './shortcuts';
 import { phraseFor } from './docket/phrases';
@@ -3515,7 +3516,7 @@ export function VlmDescribePanel() {
   const isLocal = configured && vlmD.local === true;
   const destination = configured ? String(vlmD.base_url || 'an unnamed endpoint') : '';
   const policyMessages = [...new Set([vlmD?.data_policy_note, vlmD?.warning, vlmD?.retry_notice,
-    out?.data_policy_note, out?.warning, out?.retry_notice]
+    out?.data_policy_note, out?.warning, out?.retry_notice, out?.size_notice]
     .filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim().slice(0, 500)))];
   const described = out?.ok === true && typeof out?.response === 'string' && !!out.response.trim();
 
@@ -3531,12 +3532,16 @@ export function VlmDescribePanel() {
     });
     setNote(skipped.length ? `skipped · ${skipped.join(' · ')}` : '');
     taking.forEach((f: any) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
+      const take = (result: string) => {
         if (!result.startsWith('data:')) return;
         setImages((prev) => (prev.length >= VLM_MAX_IMAGES ? prev : prev.concat([{ name: f.name || 'image', data: result }])));
       };
+      if (isSvg(f)) {
+        rasterizeSvg(f).then(take, () => setNote(`skipped · ${f.name} · the SVG could not be drawn`));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => take(String(reader.result || ''));
       reader.readAsDataURL(f);
     });
   };

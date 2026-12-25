@@ -1,7 +1,7 @@
 import {startsNewChat, windowCommand} from './chat-window';
 import { appUrl } from './base-path';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
-import {ComposerImages,useComposerImages} from './composer-images';
+import {ComposerImages,IMAGE_ACCEPT,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
 import { ComposerModel, turnModelWords, type TurnModel } from './composer-model';
 import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
@@ -1095,7 +1095,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
           {!voice.error && voice.transcript && <span style={{color:'var(--ink-2)',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',maxWidth:220}}>“{voice.transcript}”</span>}
         </div>
       )}
-      <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple aria-label="Attach images" style={{display:'none'}} onChange={event=>{if(!currentHistory)draft.addFiles(Array.from(event.target.files||[]));event.target.value='';}}/>
+      <input ref={fileInput} type="file" accept={IMAGE_ACCEPT} multiple aria-label="Attach images" style={{display:'none'}} onChange={event=>{if(!currentHistory)draft.addFiles(Array.from(event.target.files||[]));event.target.value='';}}/>
       <div className="n-composer" data-composer-frame="" aria-label={recipientName ? fmt(s.composerLabel, { agent: recipientName }) : undefined} role="group">
         <div className="n-composer__head">
           <RecipientPicker agent={agent} agents={agents} demo={demo} recipientStatus={recipientStatus}

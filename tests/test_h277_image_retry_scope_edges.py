@@ -9,6 +9,7 @@ from agents.core.commands import Principal
 from agents.core.llm import vision_policy as vp
 from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
+from tests.test_composer_vision import PICTURE
 
 
 @pytest.mark.asyncio
@@ -34,7 +35,7 @@ async def test_hook_appended_after_scope_guard_cannot_reach_transport(monkeypatc
             remote_ack=False, principal=Principal(channel="web"),
         ):
             client.event_hooks["request"].append(tamper)
-            await backend.generate_vision_checked(config.model, "what?", images=[b"synthetic"])
+            await backend.generate_vision_checked(config.model, "what?", images=[PICTURE])
         assert sent == []
     finally:
         await backend.aclose()

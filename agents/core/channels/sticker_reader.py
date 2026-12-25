@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import io
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+from agents.core.image_source import ImageRefused, Limits, admit_now, sniff
 
 from .media_limits import MediaTooLarge
 from .media_reader import (
@@ -35,21 +36,13 @@ class _Cached:
 
 
 def _valid_static_webp(data: bytes) -> bool:
-    """Validate decoded pixels before VLM's permissive image encoding fallback."""
-    if len(data) < 20 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+    """One still WebP picture of a sticker's size, decoded whole (H520: by the shared reader)."""
+    if len(data) < 20 or sniff(data) != "WEBP":
         return False
     try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            if (image.format != "WEBP" or getattr(image, "n_frames", 1) != 1
-                    or not 0 < width <= MAX_STICKER_EDGE
-                    or not 0 < height <= MAX_STICKER_EDGE):
-                return False
-            image.load()
+        admit_now(data, Limits(len(data), MAX_STICKER_EDGE ** 2, max_side=MAX_STICKER_EDGE))
         return True
-    except Exception:
+    except ImageRefused:
         return False
 
 

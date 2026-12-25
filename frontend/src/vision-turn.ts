@@ -15,7 +15,8 @@ export function visionRequest(prompt:string,draft:VisionDraft){
 function visionAnswer(data:any,text:unknown):VisionAnswer{
   if(typeof text!=='string'||!text.trim()||text.length>128*1024||typeof data?.model!=='string'||typeof data.backend!=='string'||typeof data.destination!=='string'||typeof data.local!=='boolean')throw new Error('Invalid vision response');
   if(data.warning!==undefined&&(typeof data.warning!=='string'||data.warning.length>500))throw new Error('Invalid vision response');
-  return {text,model:data.model,backend:data.backend,destination:data.destination,local:data.local,...(data.warning?{warning:data.warning}:{})};
+  const notes=[data.warning,data.size_notice].filter(note=>typeof note==='string'&&note).map(note=>note.slice(0,500));
+  return {text,model:data.model,backend:data.backend,destination:data.destination,local:data.local,...(notes.length?{warning:notes.join(' ')}:{})};
 }
 /** The answer the hub kept, from the last event of its stream (agents/core/image_reply.py). */
 export function keptVisionAnswer(event:any):VisionAnswer{

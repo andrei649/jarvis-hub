@@ -126,6 +126,9 @@ class ToolTurn:
     finish_reason: str | None = None
     usage: TokenUsage = TokenUsage()
     provider_replay: Any = field(default=None, repr=False, compare=False)
+    #: H520: with ``PROVIDER_REJECTED_FINISH``, the request was refused for its size, so the loop
+    #: sends its images once more as smaller copies before it gives them up.
+    size_refused: bool = False
 
     def as_assistant_message(self) -> dict[str, Any]:
         message: dict[str, Any] = {"role": "assistant", "content": self.content}

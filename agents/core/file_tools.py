@@ -152,7 +152,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agents.core import project_context
+from agents.core import image_source, project_context
 from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.environments import SECRET_ENV_SUBSTRINGS
@@ -182,7 +182,6 @@ from agents.core.tool_rpc import (
     ToolRPCValidationError,
     current_tool_actor,
     current_tool_turn,
-    image_signature_ok,
 )
 
 logger = logging.getLogger("jarvis.file_tools")
@@ -239,12 +238,14 @@ _DOCUMENT_PARSERS: dict[str, str | None] = {
 }
 # H297 — an image inside the roots is read as the image itself: a ToolContent result
 # (a one-line summary plus the image part), which a model whose tool results carry
-# images sees as a picture and any other model reads as its descriptor. Bytes that do
-# not carry their suffix's signature are not an image and page like any other file;
-# ``raw=true`` (or an offset) always returns bytes.
+# images sees as a picture and any other model reads as its descriptor. The suffix only
+# says "try": the type comes from the bytes (H520), bytes of no image page like any other
+# file, and a type the providers do not take is handed on as PNG. ``raw=true`` (or an
+# offset) always returns bytes.
 IMAGE_SUFFIXES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".tif": "image/tiff", ".tiff": "image/tiff", ".avif": "image/avif",
 }
 DEFAULT_LIST_ENTRIES = 500
 # file_search bounds. Each is a ceiling the result reports hitting (``truncated``
@@ -2637,7 +2638,9 @@ MAX_IMAGE_SIDE = 8000
 #: The most pixels file_read decodes to check an image (about 160 MB as RGBA). A file
 #: past it is refused by name; ``raw=true`` still pages its bytes.
 MAX_IMAGE_DECODE_PIXELS = 40_000_000
-_PIL_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WEBP"}
+#: What file_read takes and hands on (H520): the shared reader does the rest.
+_READ_IMAGE = image_source.Limits(MAX_IMAGE_BYTES, MAX_IMAGE_DECODE_PIXELS, fit=MAX_IMAGE_SIDE,
+                                  animated=True)
 
 
 def _image_refusal(reason: str, detail: str, **fields: Any) -> dict:
@@ -2645,67 +2648,16 @@ def _image_refusal(reason: str, detail: str, **fields: Any) -> dict:
             "detail": f"{detail}; raw=true returns a bounded byte page"}
 
 
-def _fit_image(data: bytes, media_type: str) -> tuple[bytes, dict] | dict:
-    """Decode *data* and bring it within the provider's pixel limit (H297).
-
-    A provider rejects the whole request, not just the image, for an image it
-    cannot decode or one over :data:`MAX_IMAGE_SIDE` on a side, so a signature
-    check is not enough: the image is decoded here, off the event loop. Returns the
-    bytes to send (re-encoded only when scaled down) with their dimensions, or a
-    named refusal.
-    """
-    try:
-        from PIL import Image
-    except ImportError:  # pragma: no cover - pillow is a hard requirement
-        return _image_refusal("image_unreadable", "the image decoder is not installed")
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            if image.format != _PIL_FORMATS.get(media_type):
-                return _image_refusal("image_unreadable", "the bytes do not decode as " + media_type)
-            if width < 1 or height < 1 or width * height > MAX_IMAGE_DECODE_PIXELS:
-                return _image_refusal(
-                    "image_dimensions_too_large", "the image has too many pixels to send",
-                    width=width, height=height, max_pixels=MAX_IMAGE_DECODE_PIXELS)
-            image.load()
-            if max(width, height) <= MAX_IMAGE_SIDE:
-                return data, {"width": width, "height": height}
-            if media_type == "image/gif":
-                return _image_refusal(
-                    "image_dimensions_too_large", "a GIF over the side limit is not rescaled",
-                    width=width, height=height, max_side=MAX_IMAGE_SIDE)
-            scaled = image.copy()
-    except Image.DecompressionBombError:
-        return _image_refusal("image_dimensions_too_large", "the image has too many pixels to send",
-                              max_pixels=MAX_IMAGE_DECODE_PIXELS)
-    except Exception:  # noqa: BLE001 - any decoder failure means the provider would refuse it too
-        return _image_refusal("image_unreadable", "the image is corrupt or truncated")
-    scaled.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-    if media_type == "image/jpeg" and scaled.mode not in ("RGB", "L", "CMYK"):
-        scaled = scaled.convert("RGB")
-    out = io.BytesIO()
-    try:
-        scaled.save(out, format=_PIL_FORMATS[media_type])
-    except Exception:  # noqa: BLE001 - an encoder failure is a refusal, not a crash
-        return _image_refusal("image_unreadable", "the scaled image could not be encoded")
-    encoded = out.getvalue()
-    if len(encoded) > MAX_IMAGE_BYTES:
-        return _image_refusal("image_too_large", "the scaled image is over max_image_bytes",
-                              max_image_bytes=MAX_IMAGE_BYTES)
-    return encoded, {"width": scaled.width, "height": scaled.height,
-                     "original_width": width, "original_height": height}
-
-
 def _read_image(target: Path, size: int) -> ToolContent | dict | None:
     """An image file as a multimodal result (H297), a bounded refusal, or ``None``.
 
-    ``None`` means the bytes are not the image the suffix names, so the caller pages
-    them as an ordinary file. Over :data:`~agents.core.tool_rpc.MAX_IMAGE_BYTES` the
+    ``None`` means the bytes are no image, so the caller pages them as an ordinary
+    file. Over :data:`~agents.core.tool_rpc.MAX_IMAGE_BYTES` the
     read is refused by name rather than cut: half an image is a corrupt image. An
     image that does not decode is refused as ``image_unreadable``; one over
-    :data:`MAX_IMAGE_SIDE` on a side is scaled down to fit (see :func:`_fit_image`).
+    :data:`MAX_IMAGE_SIDE` on a side is scaled down to fit. A provider rejects the whole
+    request for an image it cannot take, so each one is decoded here, off the event loop.
     """
-    media_type = IMAGE_SUFFIXES[target.suffix.lower()]
     too_large = {
         "ok": False, "reason": "image_too_large", "size": size,
         "max_image_bytes": MAX_IMAGE_BYTES,
@@ -2717,16 +2669,22 @@ def _read_image(target: Path, size: int) -> ToolContent | dict | None:
         data = handle.read(MAX_IMAGE_BYTES + 1)
     if len(data) > MAX_IMAGE_BYTES:
         return too_large
-    if not data or not image_signature_ok(data, media_type):
+    if image_source.sniff(data) in ("", "SVG"):         # an SVG reads better as the text it is
         return None
-    fitted = _fit_image(data, media_type)
-    if isinstance(fitted, dict):
-        return {**fitted, "path": str(target), "size": size}
-    sent, dims = fitted
+    try:
+        image = image_source.admit_now(data, _READ_IMAGE)
+    except image_source.ImageRefused as refused:
+        return {**_image_refusal(refused.code, str(refused), **refused.facts), "path": str(target), "size": size}
+    sent, media_type = image.data, image.media_type
+    dims = {"width": image.width, "height": image.height}
+    if (image.width, image.height) != (image.original_width, image.original_height):
+        dims |= {"original_width": image.original_width, "original_height": image.original_height}
     digest = hashlib.sha256(data).hexdigest()
-    summary = f"{target.name}: {media_type} image, {dims['width']}x{dims['height']} px, {len(sent)} bytes."
-    if "original_width" in dims:
-        summary += (f" Scaled down from {dims['original_width']}x{dims['original_height']} px"
+    summary = f"{target.name}: {media_type} image, {image.width}x{image.height} px, {len(sent)} bytes."
+    if image.original_type != media_type:
+        summary += f" The file itself is {image.original_type}."
+    if max(image.original_width, image.original_height) > MAX_IMAGE_SIDE:
+        summary += (f" Scaled down from {image.original_width}x{image.original_height} px"
                     f" to fit the {MAX_IMAGE_SIDE} px provider limit.")
     return ToolContent(
         [ToolContent.text(summary), ToolContent.image(sent, media_type)],

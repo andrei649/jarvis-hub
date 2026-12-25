@@ -138,7 +138,7 @@ def test_a_raster_the_route_refuses_says_why(setup, tmp_path):  # noqa: F811
     hub = Routed(setup.client)
     code, out, err = _run(["-z", "--image", str(bad), "what?"], hub)
     assert code == nerva.EXIT_FAILED and out == ""
-    assert "invalid, animated or excessive raster image" in err and setup.calls == []
+    assert "the image is damaged or incomplete" in err and setup.calls == []
 
 
 def test_the_routes_refusal_never_echoes_the_images(setup):  # noqa: F811
@@ -146,8 +146,8 @@ def test_the_routes_refusal_never_echoes_the_images(setup):  # noqa: F811
     payload["images"] = ["data:image/png;base64," + base64.b64encode(PNG_BYTES[:8] + b"\x00" * 4096).decode()]
     response = setup.client.post("/api/vlm/composer/describe", json=payload)
     assert response.status_code == 422
-    assert response.json() == {"error": "invalid, animated or excessive raster image",
-                               "reason": "vlm_invalid_request"}
+    assert response.json() == {"error": "the image is damaged or incomplete",
+                               "reason": "vlm_invalid_request", "image_reason": "image_unreadable"}
 
 
 def test_the_client_reads_a_validation_reason():

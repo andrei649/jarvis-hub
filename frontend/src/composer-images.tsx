@@ -1,7 +1,10 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react';
 import {apiFetchOnce} from './api/client';
+import {isSvg,rasterizeSvg} from './picture';
 
-const TYPES=['image/png','image/jpeg','image/gif','image/webp'];
+/** The hub reads the type from the bytes and hands every other one on as PNG; an SVG is drawn here (H520). */
+const TYPES=['image/png','image/jpeg','image/gif','image/webp','image/bmp','image/tiff','image/avif','image/svg+xml'];
+export const IMAGE_ACCEPT=TYPES.join(',');
 const MAX_BYTES=4*1024*1024, MAX_IMAGES=8;
 type SelectionNeed='acknowledge_training'|'confirm_expensive';
 type SelectionRequirement={needs:SelectionNeed;message:string};
@@ -157,7 +160,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
     for(const file of files){
       const identity=[file.name,file.size,file.lastModified,file.type].join(':');
       if(records.current.some(item=>item.identity===identity))continue;
-      if(!TYPES.includes(file.type)){errors.push(`${file.name}: use PNG, JPEG, GIF or WebP`);continue;}
+      if(!TYPES.includes(file.type)){errors.push(`${file.name}: use PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF or SVG`);continue;}
       if(!file.size || file.size>MAX_BYTES){errors.push(`${file.name}: image must be between 1 byte and 4 MiB`);continue;}
       if(records.current.length+activeCount>=MAX_IMAGES){errors.push('At most eight images, including previous selections and images still reading');continue;}
       const reader=new FileReader();
@@ -166,6 +169,11 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
       records.current.push(entry);changed=true;
       reader.onload=()=>{if(!records.current.includes(entry))return;entry.data=typeof reader.result==='string'?reader.result:undefined;if(!entry.data)entry.error='Image could not be read';publish();};
       reader.onerror=()=>{if(records.current.includes(entry)){entry.error='Image could not be read';publish();}};
+      if(isSvg(file)){
+        rasterizeSvg(file).then(data=>{if(records.current.includes(entry)){entry.data=data;publish();}},
+          ()=>{if(records.current.includes(entry)){entry.error='The SVG could not be drawn';publish();}});
+        continue;
+      }
       try {reader.readAsDataURL(file);} catch {entry.error='Image could not be read';}
     }
     if(changed)invalidateReview();
@@ -237,7 +245,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
   },[images,selectedHandles,refreshId,prompt,agent,activeSession,sessionId,selectedTurn]);
   const requirements=destination?.selection_requirements||[];
   const xaiUnsupported=destination?.backend==='xai'&&images.some(image=>
-    !!image.data&&!/^data:image\/(png|jpeg);base64,/.test(image.data));
+    !!image.data&&/^data:image\/(gif|webp);base64,/.test(image.data));
   const ready=enabled&&(!selectedHandles.length||!!prompt.trim()||selectedTurn)&&reviewedSelection===selectionKey&&
     activeCount+images.length<=MAX_IMAGES&&images.every(image=>!!image.data&&!image.error)&&destination?.configured&&
     !xaiUnsupported&&(destination.local===true||ack===destination.binding)&&requirements.every(item=>consents[item.needs]===destination.binding);
@@ -322,6 +330,8 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
         ? (ro?'Întrebarea și răspunsul se salvează în conversație. Imaginea este păstrată local peste reporniri timp de cel mult 7 zile sau până când o ștergi.':
           'The question and answer are saved in this conversation. Retained locally across restarts for up to 7 days or until you delete it.')
         : (ro?'Imaginile sunt temporare și nu intră în memoria agentului.':'Images are temporary and are not added to agent memory.')}
+      {ro?' Dacă serverul modelului refuză imaginile din cauza mărimii, primește o singură dată copii mai mici.':
+        ' If the model’s server refuses the images for their size, it is sent smaller copies, once.'}
     </div>}
   </div>;
 }

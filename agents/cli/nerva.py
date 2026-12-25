@@ -1515,7 +1515,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="save the files the reply hands over in this folder (an existing file is never "
                            "written over); without it they are only named")
     chat.add_argument("--image", action="append", metavar="PATH",
-                      help="ask the vision model about this PNG/JPEG/GIF/WebP file (up to 8, 4 MiB "
+                      help="ask the vision model about this PNG/JPEG/GIF/WebP/BMP/TIFF/AVIF file (up to 8, 4 MiB "
                            "each); the turn goes to the hub's vision model only, never to an agent")
     chat.add_argument("--clipboard-image", action="store_true",
                       help="attach the image on the clipboard (wl-paste, xclip, pngpaste, "
@@ -10165,6 +10165,10 @@ _RASTER_MAGIC = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"),
+    # The hub reads these too and hands them to the model as PNG (H520).
+    (b"BM", "image/bmp"),
+    (b"II*\x00", "image/tiff"),
+    (b"MM\x00*", "image/tiff"),
 )
 
 
@@ -10175,6 +10179,8 @@ def _image_mime(raw: bytes) -> str | None:
             return mime
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp"
+    if raw[4:12] in (b"ftypavif", b"ftypavis"):
+        return "image/avif"
     return None
 
 
@@ -10213,7 +10219,7 @@ def _read_image(path: str) -> tuple[bytes | None, str]:
     if len(raw) > VISION_MAX_BYTES:
         return None, f"--image {path}: larger than 4 MiB"
     if _image_mime(raw) is None:
-        return None, f"--image {path}: not a PNG, JPEG, GIF or WebP image"
+        return None, f"--image {path}: not a PNG, JPEG, GIF, WebP, BMP, TIFF or AVIF image"
     return raw, ""
 
 
@@ -10401,7 +10407,7 @@ def _clipboard_image(environ: Mapping[str, str]) -> tuple[bytes | None, str]:
     if len(raw) > VISION_MAX_BYTES:
         return None, "--clipboard-image: the image is larger than 4 MiB"
     if _image_mime(raw) is None:
-        return None, "--clipboard-image: the clipboard's content is not a PNG, JPEG, GIF or WebP image"
+        return None, "--clipboard-image: the clipboard's content is not a PNG, JPEG, GIF, WebP, BMP, TIFF or AVIF image"
     return raw, ""
 
 
@@ -10529,6 +10535,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
         model = _plain(str(status.get("model") or "?"), 80)
         ctx.err.write(f"asking {model} at {_plain(destination, 200)} ({where}) about "
                       f"{len(images)} image(s)\n")
+        if not local:                       # H520: said before anything is sent there
+            ctx.err.write("if that server refuses them for their size, smaller copies go there once\n")
     except KeyboardInterrupt:
         finish(EXIT_INTERRUPTED, status="interrupted", reason="interrupted")
         raise
@@ -10566,6 +10574,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
     if len(reply["response"]) > VISION_MAX_ANSWER:
         return failed("the vision answer is longer than 128 KiB, the display limit")
     answer = _answer_text(reply["response"])
+    if isinstance(reply.get("size_notice"), str):          # H520: it read smaller copies
+        ctx.err.write(f"{_plain(reply['size_notice'], 500)}\n")
     if ns.json:
         ctx.dump(reply)
         return finish(EXIT_OK, status="completed" if answer.strip() else "refused",

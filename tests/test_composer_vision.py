@@ -14,6 +14,8 @@ from agents.core.llm import vlm
 STATUS = "/api/vlm/composer/status"
 DESCRIBE = "/api/vlm/composer/describe"
 PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
+#: The same picture as bytes, for tests that need one a decoder accepts.
+PICTURE = base64.b64decode(PNG.partition(",")[2])
 
 
 @pytest.fixture

@@ -469,6 +469,27 @@ without a recorded price is counted after the turn, not before it.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a
   declared network/data policy; nothing reaches the cloud unless you enable it.
 
+### Attach a picture
+
+Paste, drop or choose up to eight pictures of at most 4 MiB each in the desktop chat, or use
+`nerva chat --image PATH`.
+
+- **What it is comes from the file itself**, not from its name. PNG, JPEG, GIF and WebP go on as they
+  are; BMP, TIFF and AVIF become PNG. The desktop draws an SVG first; elsewhere export it as PNG.
+- A JPEG, PNG or WebP photo is turned the way the camera noted, and its EXIF, XMP and IPTC notes,
+  which can hold the place it was taken, are removed before it is stored or sent. A picture without
+  such notes, and with nothing to turn or convert, keeps its exact bytes.
+- An empty, damaged or animated picture, a TIFF of several pages, a HEIC photo, or one of more than
+  8,192 pixels on a side or about 17 million pixels is refused with the reason. The model is not
+  asked and nothing enters the conversation.
+- If the model's server refuses the question because the pictures are too large, Nerva sends smaller
+  copies once and says so with the answer. After any other refusal the pictures are not sent again.
+
+A picture the agent opens with `file_read` goes through the same reader, with the limits of that
+tool, and so do a Telegram photo and the **SCREEN REFLEX** and **VLM · DESCRIBE** panels. An
+image address given to `POST /api/vlm/describe` is read by Nerva, never by the model's server, and
+an address inside your network is refused.
+
 ## 7. Admin panel (`/admin`)
 
 Settings & secrets (encrypted at rest), the **security audit log** (verifiable), the

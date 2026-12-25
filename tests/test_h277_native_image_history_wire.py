@@ -2,10 +2,13 @@
 
 import base64
 import copy
+import io
 import json
+import os
 
 import httpx
 import pytest
+from PIL import Image
 
 from agents.core.llm.vision_gemini_wire import generate_content_payload
 from agents.core.llm.vision_nous_wire import messages_payload
@@ -13,6 +16,7 @@ from agents.core.llm.vision_ollama_wire import chat_payload
 from agents.core.llm.vision_responses_wire import responses_payload
 from agents.core.llm.vision_xai_wire import xai_payload
 from agents.core.llm.vlm import VLMBackend
+from tests.test_composer_vision import PICTURE
 
 IMAGE = "data:image/png;base64," + base64.b64encode(b"sample-image").decode()
 COMPATIBLE = {
@@ -121,7 +125,7 @@ async def test_selected_history_reaches_native_transport_in_order(provider, wire
     try:
         answer = await backend.generate_vision_checked(
             "vision-model", "What is its handle made of?", images=[],
-            history=[("What is here?", "A red door.", (b"sample-image",))],
+            history=[("What is here?", "A red door.", (PICTURE,))],
         )
     finally:
         await backend.aclose()
@@ -146,7 +150,7 @@ async def test_compatible_backend_sends_history_parts_on_selected_model():
     try:
         answer = await backend.generate_vision_checked(
             "vision-model", "What is its handle made of?", images=[],
-            history=[("What is here?", "A red door.", (b"sample-image",))],
+            history=[("What is here?", "A red door.", (PICTURE,))],
         )
     finally:
         await backend.aclose()
@@ -177,6 +181,8 @@ async def test_malformed_history_refuses_before_transport():
 
 @pytest.mark.asyncio
 async def test_combined_history_request_over_wire_cap_refuses_before_transport():
+    noise = io.BytesIO()
+    Image.frombytes("RGBA", (1024, 1024), os.urandom(4 << 20)).save(noise, format="PNG", compress_level=0)
     sent = []
     client = httpx.AsyncClient(base_url="http://127.0.0.1:1234/v1",
                                transport=httpx.MockTransport(lambda request: sent.append(request)
@@ -186,7 +192,7 @@ async def test_combined_history_request_over_wire_cap_refuses_before_transport()
         with pytest.raises(ValueError, match="active image request too large"):
             await backend.generate_vision_checked(
                 "vision-model", "Follow up", images=[],
-                history=[("question", "answer", (b"x" * 3_800_000,) * 4)],
+                history=[("question", "answer", (noise.getvalue(),) * 4)],
             )
     finally:
         await backend.aclose()

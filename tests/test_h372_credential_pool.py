@@ -18,6 +18,7 @@ import pytest
 from agents.core import integration_keys, managed_scope
 from agents.core.llm import key_pools
 from tests.key_pool_world import ADAPTERS, ADMIN, MODELS, key, world  # noqa: F401
+from tests.test_composer_vision import PICTURE
 
 VARS = {p.id: p.auth_env for p in key_pools.pooled_profiles()}
 CONSENT = {"acknowledge_training": True}
@@ -374,7 +375,7 @@ def test_an_image_question_moves_past_a_key_the_provider_refused_for_an_image(wo
             with composer_request_scope(config, backend, resolve_config=resolve_vlm_config, remote_ack=True,
                                         principal=SimpleNamespace(channel="web")):
                 return await backend.generate_vision_checked(config.model, "what is this?",
-                                                             ["https://example.com/cat.png"])
+                                                             [PICTURE])
         finally:
             await backend.aclose()
 

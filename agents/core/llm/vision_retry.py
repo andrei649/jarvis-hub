@@ -56,6 +56,18 @@ class VisionRetryScope:
         if self.started:
             raise RuntimeError("vision retry operation already started")
         self.started = True
+        self._prepare(payload)
+
+    def resize(self, payload: dict):
+        """H520: the same question with smaller copies of its images, after the server refused the
+        first request for its size. Together with an empty answer: two model calls, never three."""
+        self._alive()
+        if not self.started or self.attempts != 1:
+            raise RuntimeError("vision retry limit exceeded")
+        self.max_attempts = 2
+        self._prepare(payload)
+
+    def _prepare(self, payload: dict):
         self.prepared_json = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False)

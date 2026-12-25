@@ -1094,3 +1094,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-25 (H472):** `/kanban notify-subscribe <card>` in the desktop chat or the owner's Telegram chat tells that conversation how a card goes on, or wakes it when the card ends or stops (`--delivery-mode notify|wake|notify+wake`); the card on the desktop board shows it. mobile: frozen, 2026-11-25.
 **2026-12-25 (H111):** the desktop's Channels panel says who is answered in each chat and topic and at what hours, and what was left unanswered (`GET`/`PUT /api/admin/channels/rules`, admin). mobile: frozen, 2026-11-25.
 **2026-12-25 (H105):** a Telegram message that takes a while is marked while Nerva works on it and when its turn ends (answered, waiting for a person, not done). mobile: frozen, 2026-11-25.
+**2026-12-25 (H520):** the desktop chat takes BMP, TIFF, AVIF and SVG pictures too, and says when the model read smaller copies because its server refused their size. mobile: frozen, 2026-11-25.

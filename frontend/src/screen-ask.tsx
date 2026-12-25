@@ -12,6 +12,7 @@ import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
 import { defineStrings, pick, type Lang } from './frame/strings';
 import { note, notDone } from './panel-kit';
+import { isSvg, rasterizeSvg } from './picture';
 import { LABEL } from './theme/type';
 
 const PANEL_PATH = '/v2/console/screen-reflex';
@@ -56,11 +57,12 @@ export function visionRefusal(status: any): string | null {
 
 /** The hub's data-handling and retry notices in *answers*, each once. */
 export const policyNotices = (...answers: any[]): string[] => [...new Set(answers
-  .flatMap((a) => [a?.data_policy_note, a?.warning, a?.retry_notice])
+  .flatMap((a) => [a?.data_policy_note, a?.warning, a?.retry_notice, a?.size_notice])
   .filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim().slice(0, 500)))];
 
 /** A picture's bytes as base64, without the data: prefix. */
 export function imageBase64(blob: Blob): Promise<string> {
+  if (isSvg(blob)) return rasterizeSvg(blob).then((url) => url.slice(url.indexOf(',') + 1));
   return new Promise((done, fail) => {
     const reader = new FileReader();
     reader.onload = () => { const url = String(reader.result || ''); done(url.slice(url.indexOf(',') + 1)); };

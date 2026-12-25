@@ -16,6 +16,7 @@ from agents.core.llm import vlm
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.vision_retry import RETRY_NOTICE
 from agents.core.routers import composer_vision, multimodal
+from tests.test_composer_vision import PICTURE
 from tests.test_h513_interactive_local_vision import PNG, invoke, rig
 from tests.test_h513_unattended_media_reader import grant as media_grant
 from tests.test_h513_unattended_media_reader import state as media_state
@@ -114,7 +115,7 @@ async def test_unattended_media_reader_recovers_under_role_grant(media_state, mo
     media_grant(media_state)
     sent = install_sequence(monkeypatch, media_state.built,
                             [reply(""), reply("Recovered private image.")])
-    out = await InboundImageReader.from_env()(b"synthetic image")
+    out = await InboundImageReader.from_env()(PICTURE)
     assert out.ok and "Recovered private image." in out.text
     assert len(sent) == 2 and sent[0].content == sent[1].content
     assert media_state.built[0].client.is_closed
@@ -162,7 +163,7 @@ async def test_media_grant_becomes_stale_when_budget_enabled(media_state, monkey
     new = vp.describe_media_data_target()
     assert old.binding != new.binding
     assert RETRY_NOTICE in new.note and len(new.note) <= 500
-    out = await InboundImageReader.from_env()(b"synthetic image")
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and media_state.built == []
 
 
@@ -368,7 +369,7 @@ async def test_inherited_child_cannot_send_after_vision_scope_closes(monkeypatch
 
     async def late():
         await release.wait()
-        return await backend.generate_vision_checked(config.model, "late", images=[b"fake image"])
+        return await backend.generate_vision_checked(config.model, "late", images=[PICTURE])
 
     try:
         with vp.composer_request_scope(config, backend, resolve_config=lambda: config,
@@ -410,7 +411,7 @@ async def test_parallel_scopes_keep_each_backend_and_model_independent(monkeypat
         try:
             with vp.composer_request_scope(config, backend, resolve_config=lambda: config,
                                            remote_ack=False, principal=Principal(channel="web")):
-                return await backend.generate_vision_checked(model, "what?", images=[b"synthetic"])
+                return await backend.generate_vision_checked(model, "what?", images=[PICTURE])
         finally:
             await backend.aclose()
 

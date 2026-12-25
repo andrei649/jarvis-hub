@@ -1394,6 +1394,16 @@ class AgentToolRuntime:
                     # says why — and the request is sent once more without them. A
                     # transient failure (429, 5xx/529, timeout, auth) is not marked:
                     # the turn ends with its error and the images stay attached.
+                    # H520: refused for its size, and only for that, the request goes out
+                    # once more with smaller copies of the images before they are given up.
+                    if (images_supported and not turn.tool_calls and turn.size_refused
+                            and await _shrink_all_images(messages)):
+                        await self._emit(event_sink, {
+                            "event": "tool_result_images_shrunk",
+                            "agent_id": _bounded_identity(agent_id),
+                            "reason": "provider_size_limit",
+                        })
+                        turn = await round_again()
                     if (images_supported and not turn.tool_calls
                             and turn.finish_reason == PROVIDER_REJECTED_FINISH
                             and _detach_all_images(messages, "provider_rejected")):
@@ -3250,6 +3260,30 @@ def _detach_all_images(messages: list[dict[str, Any]], reason: str) -> int:
         message.clear()
         message.update(trimmed)
     return detached
+
+
+async def _shrink_all_images(messages: list[dict[str, Any]]) -> int:
+    """Replace each attached image by a smaller copy, in place, and say so in its text (H520).
+    Returns how many got smaller; one that cannot be made smaller stays as it is."""
+    from .image_source import shrunk
+
+    count = 0
+    for message in messages:
+        images = message.get("images")
+        if not isinstance(images, list) or not images:
+            continue
+        copies = [await shrunk(base64.b64decode(image["data"])) for image in images]
+        smaller = sum(copy is not None for copy in copies)
+        if not smaller:
+            continue
+        count += smaller
+        message["images"] = [image if copy is None else
+                             {"media_type": copy.media_type, "data": base64.b64encode(copy.data).decode("ascii")}
+                             for image, copy in zip(images, copies, strict=True)]
+        message["content"] = (
+            f"{message.get('content') or ''}\n[Nerva: {smaller} image(s) of this result are attached as smaller "
+            "copies, because the provider refused their size; small text in them may be unreadable.]")
+    return count
 
 
 def _tool_result_images_supported(backend: Any) -> bool:

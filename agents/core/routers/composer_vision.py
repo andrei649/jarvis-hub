@@ -1,16 +1,14 @@
 """Explicit, transient browser vision turns; legacy VLM inputs stay separate."""
 
 import asyncio
-import base64
-import binascii
 import hashlib
-import io
 import json
 import logging
 import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from typing import Annotated
 from urllib.parse import urlsplit, urlunsplit
 
@@ -19,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from agents.core import session_runtime
+from agents.core import image_source, session_runtime
 from agents.core.commands import Principal
 from agents.core.image_reply import ImageTurn, respond
 from agents.core.llm.local_keys import authorization as server_key
@@ -53,47 +51,23 @@ router = APIRouter(tags=["multimodal"], dependencies=[Depends(user_guard)],
                    route_class=_BoundedValidationRoute)
 _REVIEWS = VisionReviewStore()
 _SELECTED_REVIEWS = VisionReviewStore()
-MAX_IMAGE_BYTES = 4 * 1024 * 1024
-MAX_URI = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 32
-# Accept ordinary 4K screenshots/panoramas, bound decode before allocation, then
-# let the existing bytes encoder downscale to its 1024-pixel model-input edge.
-MAX_IMAGE_EDGE = 8192
-MAX_IMAGE_PIXELS = 16 * 1024 * 1024
+MAX_IMAGE_BYTES = image_source.ATTACHED.max_bytes
+MAX_URI = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 64
 
 
-def validate_raster(raw, mime):
-    from PIL import Image, UnidentifiedImageError
+#: The size a selected question's pictures are sent in, as the bytes encoder of ``VLMBackend`` does.
+_FOR_MODEL = replace(image_source.VISION, fit=1024)
 
-    expected = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WEBP"}[
-        mime
-    ]
-    try:
-        with Image.open(io.BytesIO(raw)) as image:
-            width, height = image.size
-            if image.format != expected:
-                raise ValueError("raster format differs from MIME type")
-            if (
-                width < 1
-                or height < 1
-                or max(width, height) > MAX_IMAGE_EDGE
-                or width * height > MAX_IMAGE_PIXELS
-            ):
-                raise ValueError("raster dimensions exceed bounded decode limit")
-            if getattr(image, "is_animated", False):
-                raise ValueError("animated images are not supported")
-            image.verify()
-        # verify() alone does not fully decode JPEG/GIF. Allocation is now bounded
-        # to one static image, at most 16 MP, independent of attacker header sizes.
-        with Image.open(io.BytesIO(raw)) as image:
-            image.load()
-    except (
-        UnidentifiedImageError,
-        OSError,
-        SyntaxError,
-        ValueError,
-        Image.DecompressionBombError,
-    ) as error:
-        raise ValueError("invalid, animated or excessive raster image") from error
+
+async def _admitted(images) -> list[bytes]:
+    """The submitted pictures as they may be stored and sent (H520), read off the event loop."""
+    return [picture.data for picture in
+            await image_source.resolve_all(images, image_source.ATTACHED)]
+
+
+def _not_admitted(refused):
+    return nocache_json({"error": str(refused), "reason": "vlm_invalid_request",
+                         "image_reason": refused.code}, status_code=422)
 
 
 def _reviewed(identity):
@@ -193,34 +167,9 @@ class ComposerVisionBody(BaseModel):
     @classmethod
     def raster_data(cls, images):
         for image in images:
-            header, sep, payload = image.partition(",")
-            mime = header.removeprefix("data:").removesuffix(";base64")
-            if (
-                not sep
-                or header != f"data:{mime};base64"
-                or mime not in ("image/png", "image/jpeg", "image/gif", "image/webp")
-            ):
-                raise ValueError("bounded raster data URI required")
-            try:
-                raw = base64.b64decode(payload, validate=True)
-            except (ValueError, binascii.Error):
-                raise ValueError("invalid image encoding") from None
-            if not raw or len(raw) > MAX_IMAGE_BYTES:
-                raise ValueError("image exceeds 4 MiB")
-            valid = (
-                mime == "image/png"
-                and raw.startswith(b"\x89PNG\r\n\x1a\n")
-                or mime == "image/jpeg"
-                and raw.startswith(b"\xff\xd8\xff")
-                or mime == "image/gif"
-                and raw[:6] in (b"GIF87a", b"GIF89a")
-                or mime == "image/webp"
-                and raw[:4] == b"RIFF"
-                and raw[8:12] == b"WEBP"
-            )
-            if not valid:
-                raise ValueError("image signature does not match raster MIME type")
-            validate_raster(raw, mime)
+            # What it is comes from its bytes, read later in a worker thread; its label is not asked.
+            if not image[:128].partition(",")[0].endswith(";base64") or not image.startswith("data:"):
+                raise ValueError("an image must be a base64 data: address")
         return images
 
 
@@ -526,11 +475,15 @@ async def _composer_prepare(body: ComposerPrepareBody, refresh_catalog: bool):
 async def composer_describe_prepared(body: PreparedComposerVisionBody, request: Request):
     """Consume a reviewed route before invoking the existing physical guard."""
     async with _selected_owner_scope(request, body.selected_turn):
-        return await respond(request, lambda turn: _composer_describe_prepared(body, turn),
+        try:
+            images = await _admitted(body.images)
+        except image_source.ImageRefused as refused:
+            return _not_admitted(refused)
+        return await respond(request, lambda turn: _composer_describe_prepared(body, images, turn),
                              session=body.session_id, question=body.prompt, agent=body.agent, saves=False)
 
 
-async def _composer_describe_prepared(body: PreparedComposerVisionBody, asked: ImageTurn):
+async def _composer_describe_prepared(body: PreparedComposerVisionBody, images, asked: ImageTurn):
     """Consume a reviewed route before invoking the existing physical guard."""
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
     from agents.core.llm.vlm import VLMNotConfigured
@@ -548,9 +501,9 @@ async def _composer_describe_prepared(body: PreparedComposerVisionBody, asked: I
     if turn is not None:
         return await _composer_describe_with_config(
             body, config, resolve_config=lambda: _selected_resolver(turn, sent=asked.sent),
-            image_prompt=turn.prompt, asked=asked,
+            image_prompt=turn.prompt, asked=asked, images=images,
         )
-    return await composer_describe(body)
+    return await _describe_standalone(body, images)
 
 
 async def _consume_prepared_review(body: PreparedComposerVisionBody, *, require_main: bool = False):
@@ -613,11 +566,15 @@ async def _consume_prepared_review(body: PreparedComposerVisionBody, *, require_
 async def composer_chat_prepared(body: PreparedComposerVisionBody, request: Request):
     """Commit one reviewed selected image reply to the actual conversation."""
     async with _selected_owner_scope(request, body.selected_turn):
-        return await respond(request, lambda turn: _composer_chat_prepared(body, turn),
+        try:
+            images = await _admitted(body.images)
+        except image_source.ImageRefused as refused:
+            return _not_admitted(refused)
+        return await respond(request, lambda turn: _composer_chat_prepared(body, images, turn),
                              session=body.session_id, question=body.prompt, agent=body.agent, saves=True)
 
 
-async def _composer_chat_prepared(body: PreparedComposerVisionBody, asked: ImageTurn):
+async def _composer_chat_prepared(body: PreparedComposerVisionBody, images, asked: ImageTurn):
     """Commit one reviewed selected image reply to the actual conversation."""
     from agents.core.app_state import get_orch
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
@@ -668,9 +625,7 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, asked: Image
                     instance = conversation.active_image_instance(turn.session_id)
                     if instance:
                         conversation.active_images.remember(
-                            turn.session_id, instance, turn.agent_id, body.prompt, answer,
-                            [base64.b64decode(image.partition(",")[2]) for image in body.images],
-                        )
+                            turn.session_id, instance, turn.agent_id, body.prompt, answer, images)
                 except Exception:
                     # This cache is optional and runs after the durable pair was
                     # committed. Never turn a committed success into a 502.
@@ -681,12 +636,20 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, asked: Image
                 turn, active_check=active_check, sent=asked.sent),
             image_prompt=turn.prompt, on_success=commit, asked=asked,
             disconnected=asked.disconnected,
-            history_turns=active_turns or None,
+            history_turns=active_turns or None, images=images,
         )
 
 
 @router.post("/api/vlm/composer/describe")
 async def composer_describe(body: ComposerVisionBody):
+    try:
+        images = await _admitted(body.images)
+    except image_source.ImageRefused as refused:
+        return _not_admitted(refused)
+    return await _describe_standalone(body, images)
+
+
+async def _describe_standalone(body: ComposerVisionBody, images):
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
     from agents.core.llm.vlm import VLMNotConfigured, resolve_vlm_config
 
@@ -696,7 +659,7 @@ async def composer_describe(body: ComposerVisionBody):
         return nocache_json(
             {"error": "Vision model unavailable", "reason": "vlm_not_configured"}, status_code=503
         )
-    return await _composer_describe_with_config(body, config, resolve_config=resolve_vlm_config)
+    return await _composer_describe_with_config(body, config, resolve_config=resolve_vlm_config, images=images)
 
 
 async def _await_image_or_disconnect(operation_factory, disconnected):
@@ -720,7 +683,7 @@ async def _await_image_or_disconnect(operation_factory, disconnected):
 
 async def _composer_describe_with_config(body, config, *, resolve_config, image_prompt=None,
                                          on_success=None, disconnected=None,
-                                         history_turns=None, asked=None):
+                                         history_turns=None, asked=None, images):
     from agents.core.commands import Principal
     from agents.core.llm import selection_guards as sg
     from agents.core.llm.vision_policy import (
@@ -780,13 +743,11 @@ async def _composer_describe_with_config(body, config, *, resolve_config, image_
             with composer_request_scope(config, backend, resolve_config=resolve_config,
                                         remote_ack=body.remote_ack, principal=Principal(channel="web", admin=False),
                                         frozen=identity, cleared_findings=identity.selection_findings) as recheck:
-                image_bytes = [base64.b64decode(image.partition(",")[2]) for image in body.images]
-
                 def send():
                     return backend.generate_vision_checked(
                         config.model,
                         image_prompt if image_prompt is not None else body.prompt,
-                        images=image_bytes,
+                        images=images,
                         **({"history": history_turns} if history_turns is not None else {}),
                     )
 
@@ -803,6 +764,8 @@ async def _composer_describe_with_config(body, config, *, resolve_config, image_
         return nocache_json(
             dict(ok=True, response=answer,
                  **({"committed": True} if on_success is not None else {}),
+                 **({"size_notice": image_source.SMALLER_NOTICE}
+                    if getattr(backend, "sent_smaller", False) else {}),
                  **{k: v for k, v in public.items() if k != "binding"})
         )
     except VisionDestinationChanged:
@@ -1071,7 +1034,7 @@ async def composer_selected_prepare(body: SelectedImagePrepare,
         reset_turn_principal(principal_token)
 
 
-async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, profile):
+async def _composer_selected_chat(body: SelectedImageSend, images, asked: ImageTurn, profile):
     from agents.core.app_state import get_orch
     from agents.core.llm.data_handling import physical_request_scope
     from agents.core.llm.direct_transport import require_direct_async_transport
@@ -1098,7 +1061,6 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
                     orch, body.session_id, body.agent, body.active_image_handles)
             except ValueError:
                 raise VisionReviewRefused("vlm_active_image_unavailable") from None
-            images = [base64.b64decode(image.partition(",")[2]) for image in body.images]
             count = len(images) + sum(len(row.images) for row in active_turns)
             if count > 8:
                 raise VisionReviewRefused("vlm_image_limit")
@@ -1108,21 +1070,26 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
                 prompt=body.prompt, model=turn.model, route=turn.route,
                 binding=_selected_binding(turn, destination, digests, signature),
                 principal=profile)
+            async def question(text, pictures):
+                shown = await image_source.resolve_all(pictures, _FOR_MODEL)
+                return {"role": "user", "content": [{"type": "text", "text": text},
+                                                    *(encode_image_block(image) for image in shown)]}
+
             messages = []
             for prior in active_turns:
-                messages.append({"role": "user", "content": [
-                    {"type": "text", "text": prior.question},
-                    *(encode_image_block(image) for image in prior.images)]})
-                messages.append({"role": "assistant", "content": prior.answer})
-            messages.append({"role": "user", "content": [
-                {"type": "text", "text": turn.prompt},
-                *(encode_image_block(image) for image in images)]})
-            payload = chat_payload({"model": turn.model, "messages": messages,
-                                    "max_tokens": 1024, "temperature": 0.2})
-            if len(json.dumps(payload, separators=(",", ":")).encode()) > 20_000_000:
-                raise VisionReviewRefused("vlm_image_limit")
+                messages.extend((await question(prior.question, prior.images),
+                                 {"role": "assistant", "content": prior.answer}))
+            messages.append(await question(turn.prompt, images))
             client = turn.backend.client
-            expected = client.build_request("POST", "/api/chat", json=payload)
+
+            def request_for(messages):
+                payload = chat_payload({"model": turn.model, "messages": messages,
+                                        "max_tokens": 1024, "temperature": 0.2})
+                if len(json.dumps(payload, separators=(",", ":")).encode()) > 20_000_000:
+                    raise VisionReviewRefused("vlm_image_limit")
+                return payload, client.build_request("POST", "/api/chat", json=payload)
+
+            payload, expected = request_for(messages)
 
             def check():
                 if history_fingerprint(orch, body.session_id) != turn.history_digest:
@@ -1158,14 +1125,26 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
             if await asked.disconnected():
                 raise VisionReviewRefused("vlm_client_disconnected")
             started = time.perf_counter()
+            size_notice = {}
             with physical_request_scope(check, request_check=request_check):
-                async with client.stream("POST", "/api/chat", json=payload, follow_redirects=False) as response:
-                    response.raise_for_status()
-                    result = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        result.extend(chunk)
-                        if len(result) > 128 * 1024:
-                            raise ValueError("vision response too large")
+                while True:
+                    async with client.stream("POST", "/api/chat", json=payload, follow_redirects=False) as response:
+                        result = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            result.extend(chunk)
+                            if len(result) > 128 * 1024:
+                                raise ValueError("vision response too large")
+                        # H520: refused for its size, and only for that, it is sent once more, smaller.
+                        smaller = (await image_source.shrunk_messages(messages)
+                                   if not size_notice and image_source.is_size_refusal(
+                                       response.status_code, result[:4096].decode("utf-8", "replace")) else None)
+                        if smaller is None:
+                            response.raise_for_status()
+                            break
+                    payload, expected = request_for(smaller)
+                    size_notice = {"size_notice": image_source.SMALLER_NOTICE}
+                    if await asked.disconnected():
+                        raise VisionReviewRefused("vlm_client_disconnected")
             check()
             if await asked.disconnected():
                 raise VisionReviewRefused("vlm_client_disconnected")
@@ -1187,7 +1166,7 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
             return nocache_json({"ok": True, "committed": True, "response": answer,
                                  "model": turn.model, "backend": "ollama",
                                  "destination": destination, "local": True,
-                                 "active_image_handle": handle})
+                                 "active_image_handle": handle, **size_notice})
         except VisionReviewRefused as exc:
             with suppress(VisionReviewRefused):
                 _SELECTED_REVIEWS.cancel(body.review_token, session_id=body.session_id)
@@ -1208,7 +1187,11 @@ async def composer_selected_chat(body: SelectedImageSend, request: Request,
     profile = _owner_profile(principal)
     principal_token = bind_turn_principal(principal)
     try:
-        return await respond(request, lambda turn: _composer_selected_chat(body, turn, profile),
+        try:
+            images = await _admitted(body.images)
+        except image_source.ImageRefused as refused:
+            return _not_admitted(refused)
+        return await respond(request, lambda turn: _composer_selected_chat(body, images, turn, profile),
                              session=body.session_id, question=body.prompt, agent=body.agent, saves=True)
     finally:
         reset_turn_principal(principal_token)

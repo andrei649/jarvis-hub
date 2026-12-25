@@ -47,6 +47,7 @@ from agents.core.channels.media_reader import (
     REASON_NOT_LOCAL,
     REASON_POLICY,
     REASON_TOO_LARGE,
+    REASON_UNREADABLE,
     VLM_ERROR_SENTINEL,
     Description,
     InboundImageReader,
@@ -338,7 +339,7 @@ async def test_an_empty_answer_is_a_failure_not_an_empty_description():
 
 def test_every_reason_has_a_sentence_for_the_sender():
     reasons = {REASON_NOT_LOCAL, REASON_NO_VLM, REASON_EMPTY,
-               REASON_TOO_LARGE, REASON_FAILED, REASON_DOWNLOAD, REASON_POLICY}
+               REASON_TOO_LARGE, REASON_FAILED, REASON_DOWNLOAD, REASON_POLICY, REASON_UNREADABLE}
     assert set(NOTES) == reasons
     for reason in reasons:
         clause = note(Description(False, reason=reason))

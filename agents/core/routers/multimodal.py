@@ -27,6 +27,7 @@ from agents.core.app_state import get_orch
 from agents.core.desktop_drivers import driver_for_host
 from agents.core.env_config import env_flag
 from agents.core.image_generation_view import ImageTaskView, project_image_task
+from agents.core.image_source import SMALLER_NOTICE, admit
 from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import error_json, nocache_json, shown_json
@@ -94,11 +95,14 @@ async def _run_interactive_local_vision(config, invoke, *, resolve_config):
 
 
 def _interactive_vision_failure(exc, *, screen=False):
+    from agents.core.image_source import ImageRefused
     from agents.core.llm.data_handling import DataHandlingRefused
     from agents.core.llm.selection_guards import SelectionRefused
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
 
     flags = {"ok": False, **({"generated": False} if screen else {})}
+    if isinstance(exc, ImageRefused):
+        return JSONResponse({**flags, "error": str(exc), "reason": exc.code}, status_code=422)
     if isinstance(exc, SelectionRefused):
         return JSONResponse({**exc.payload(), **flags}, status_code=409)
     if isinstance(exc, VisionPolicyUnavailable):
@@ -130,17 +134,20 @@ async def vlm_describe(body: VLMDescribeBody):
         return replace(current, model=body.model) if body.model else current
 
     async def generate(backend):
-        # The native encoder still accepts only bytes/data/http images, never file paths.
+        # H520: data: and http(s) images only, never file paths. The backend reads each one (an
+        # address through Nerva's own checked client) before the model server is asked.
         text = await backend.generate_vision_checked(effective.model, body.prompt, images=body.images)
         if not isinstance(text, str) or not text.strip() or text.strip() == "[VLM error]":
             raise ValueError('VLM produced no answer')
-        return text
+        return text, getattr(backend, "sent_smaller", False)
 
     try:
-        out, policy = await _run_interactive_local_vision(effective, generate, resolve_config=live_config)
+        (out, smaller), policy = await _run_interactive_local_vision(effective, generate,
+                                                                     resolve_config=live_config)
     except Exception as exc:
         return _interactive_vision_failure(exc)
-    return nocache_json({"ok": True, "model": effective.model, "response": out, **policy})
+    return nocache_json({"ok": True, "model": effective.model, "response": out, **policy,
+                         **({"size_notice": SMALLER_NOTICE} if smaller else {})})
 
 
 class ScreenReflexBody(BaseModel):
@@ -202,7 +209,9 @@ async def screen_reflex(body: ScreenReflexBody):
         )
     async def observe(backend):
         reflex = ScreenReflex.from_backend(backend, model=config.model)
-        return await reflex.observe(image, body.question, mode=body.mode)
+        # H520: a picture that cannot be read is refused by its own reason, not as a failed model.
+        shown = (await admit(image)).data if 0 < len(image) <= reflex.max_image_bytes else image
+        return await reflex.observe(shown, body.question, mode=body.mode)
 
     try:
         result, policy = await _run_interactive_local_vision(config, observe, resolve_config=resolve_vlm_config)

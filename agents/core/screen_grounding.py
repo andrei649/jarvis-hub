@@ -114,7 +114,7 @@ def parse_grounding(vlm_output: str) -> "list[dict]":
                         out.append(element)
             if out:
                 return out
-    except Exception:
+    except Exception:  # nosec B110 - the free-text form below reads it instead
         # not valid JSON → fall through to the free-text grounding parse below
         pass
     # free-text form
@@ -150,7 +150,7 @@ def _pair(value, name: str) -> tuple[int, int]:
 
 
 def resized_dims(image_size, max_dim: int) -> tuple[int, int]:
-    """Dimensions the VLM adapter hands the model (mirrors ``vlm._downscale``)."""
+    """Dimensions the VLM adapter hands the model (mirrors ``image_source.scaled_size``)."""
     width, height = _pair(image_size, "image_size")
     if max_dim <= 0 or max(width, height) <= max_dim:
         return width, height

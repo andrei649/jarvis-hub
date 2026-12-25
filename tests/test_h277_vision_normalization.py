@@ -7,6 +7,7 @@ from agents.core.commands import Principal
 from agents.core.llm import vision_policy as vp
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.vlm import VLMBackend, VLMConfig
+from tests.test_composer_vision import PICTURE
 from tests.test_h277_video_analysis import rig
 from tests.test_h277_video_provider_chain import approved_run
 
@@ -36,9 +37,9 @@ async def _image(payload, *, retry_setting=False, monkeypatch=None):
                     config, backend, resolve_config=lambda: config,
                     remote_ack=False, principal=Principal(channel="web")):
                 return await backend.generate_vision_checked(
-                    config.model, "What is here?", images=[b"image"]), sent
+                    config.model, "What is here?", images=[PICTURE]), sent
         return await backend.generate_vision_checked(
-            config.model, "What is here?", images=[b"image"]), sent
+            config.model, "What is here?", images=[PICTURE]), sent
     finally:
         await backend.aclose()
 

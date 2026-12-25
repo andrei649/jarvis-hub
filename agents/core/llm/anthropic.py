@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 import httpx
 
+from ..image_source import is_size_refusal
 from . import cloud_ledger
 from .auth_rotation import AuthLease
 from .base import LLMBackend, _emit, cloud_cap
@@ -67,6 +68,17 @@ def _safe_http_status(exc: BaseException) -> int | None:
         return None
     status = exc.response.status_code
     return status if type(status) is int and 100 <= status <= 599 else None
+
+
+def _said(response) -> str:
+    """The start of a refusal's body, for telling its kind only; empty when it was not read."""
+    head = getattr(response, "nerva_error_head", None)
+    if isinstance(head, str):
+        return head
+    try:
+        return response.text[:4096]
+    except Exception:  # noqa: BLE001 - a body that was never read says nothing
+        return ""
 
 
 def _error_marker(exc: BaseException | None, *, stream: bool = False,
@@ -408,7 +420,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         raises. ``status`` is the HTTP error status that ended the call, and ``None`` when
         no HTTP error did (a transport error, the shared 429 guard refusing before
         sending, every profile exhausted) — H297 tells a request the provider refused as
-        invalid from a transient failure by it.
+        invalid from a transient failure by it. A refusal for the request's size is always 413.
 
         With *live* the answer is streamed (H362); once it began, no other key is asked.
         """
@@ -433,6 +445,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 note_provider_failure(self.provider, model, e)
                 if self._all_refused(tried):
                     return None, self._marker(e, exhausted=True), None
+                if status in _REJECTED_REQUEST_STATUSES and is_size_refusal(status, _said(e.response)):
+                    status = 413            # H520: whichever number it came with, it says "too large"
                 return None, self._marker(e), status
             except ProviderRateLimited as e:
                 # H373 — held by the shared 429 guard, refused before sending: the next key.
@@ -501,7 +515,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             # failure (429, 5xx/529, timeout, auth) ends the turn with its error as
             # before and the images stay attached for the owner's retry.
             if status in _REJECTED_REQUEST_STATUSES:
-                return ToolTurn(content=error, finish_reason=PROVIDER_REJECTED_FINISH)
+                return ToolTurn(content=error, finish_reason=PROVIDER_REJECTED_FINISH,
+                                size_refused=status == 413)
             return ToolTurn(content=error)
         cloud_ledger.settle(anthropic_usage(data))
         blocks = data.get("content") or []
