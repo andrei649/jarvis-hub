@@ -485,15 +485,20 @@ def propose(
             reason = getattr(verdict, "reason", "") or "denied"
             raise GoalContractError(f"kernel_denied:{reason}")
 
-    task_id = govern_enqueue(
-        agent=agent,
-        kind=KIND,
-        title=f"Approve {'a repeating goal' if draft.repeats else 'goal'}: {draft.title}",
-        payload=payload,
-        risk_tier=int(RiskTier.EXTERNAL),
-        autonomy_level=ASK,
-        origin="generated",
-    )
+    from .queue import KernelRefused
+
+    try:
+        task_id = govern_enqueue(
+            agent=agent,
+            kind=KIND,
+            title=f"Approve {'a repeating goal' if draft.repeats else 'goal'}: {draft.title}",
+            payload=payload,
+            risk_tier=int(RiskTier.EXTERNAL),
+            autonomy_level=ASK,
+            origin="generated",
+        )
+    except KernelRefused as exc:      # the intake's kernel also holds the loop breaker
+        raise GoalContractError(f"kernel_denied:{exc.kernel_reason}") from None
     logger.info("goal proposed for approval: %s (task %s)", draft.title, task_id)
     return int(task_id)
 

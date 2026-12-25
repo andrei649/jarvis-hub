@@ -1077,6 +1077,7 @@ async def admin_put_category(category: str, body: AdminPutBody):
         pending = await _request_retention_approval({category: body.values}, stored, approved)
         if "refused" in pending:
             return nocache_json({"error": "retention_needs_approval", "reason": pending["refused"],
+                                 **({"detail": pending["detail"]} if pending.get("detail") else {}),
                                  "gated": gated}, status_code=503)
         if not pending.get("existing"):
             await _audit_row(f"settings.{category} retention change sent to approval (task {pending['pending']}): "

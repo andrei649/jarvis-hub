@@ -979,7 +979,7 @@ def _request_purge(orch: Any, set_id: str) -> dict:
     queued = irreversible.enqueue(orch, PURGE_KIND, payload=payload, preview=card, private=True,
                                   title=f"Erase the kept copies of {chats} deleted chat{'' if chats == 1 else 's'}")
     if "pending" not in queued:
-        raise PruneRefused(queued["refused"], 503)
+        raise PruneRefused(queued["refused"], 503, {"detail": queued["detail"]} if queued.get("detail") else None)
     return {"ok": True, "pending": str(queued["pending"]), "existing": False}
 
 

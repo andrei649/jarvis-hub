@@ -247,11 +247,21 @@ def test_desktop_step_is_registered_as_kernel_mediated():
 
 
 class _SpyKernel:
-    """Stand-in for the bound kernel.authorize — records the Action it's handed."""
+    """Stand-in for the bound kernel.authorize — records the Action it's handed, and what
+    got past it: ``effects`` is what the exerciser saw happen behind the gate."""
 
     def __init__(self, verdict=Verdict.GRANT):
         self.calls = []
+        self.effects = []
         self._verdict = verdict
+
+    def past(self, effect, answer=None):
+        """Note *effect*, and answer as the thing it stands for (a queue: task 1)."""
+        self.effects.append(effect)
+        return answer
+
+    def enqueue(self, *args, **kwargs):
+        return self.past("queued", 1)
 
     def __call__(self, action, capability=None, budget=None):
         self.calls.append(action)
@@ -265,20 +275,21 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
         with suppress(RuntimeDenied):
             HermesGate(kernel=spy).authorize("rpc", "session.list", {}, "test-generation")
+            spy.past("authorized")
     elif kind == "call.outbound":
         from agents.core.autonomy.call_broker import CallBroker
 
-        CallBroker(enqueue=lambda *a, **k: 1, kernel=spy).request(
+        CallBroker(enqueue=spy.enqueue, kernel=spy).request(
             to="+15551234567", message="hi", provider="twilio"
         )
     elif kind == "social.*":
         from agents.core.social import SocialBroker
 
-        SocialBroker(enqueue=lambda *a, **k: 1, kernel=spy).request("x", "post", {"text": "hi"})
+        SocialBroker(enqueue=spy.enqueue, kernel=spy).request("x", "post", {"text": "hi"})
     elif kind == "writeback.*":
         from agents.core.writeback import WriteBackBroker
 
-        wb = WriteBackBroker(enqueue=lambda *a, **k: 1, kernel=spy)
+        wb = WriteBackBroker(enqueue=spy.enqueue, kernel=spy)
         tgt = wb.targets()[0]
         wb.request(tgt["target"], tgt["action"], dict.fromkeys(tgt["required"], "x"))
     elif kind == "node.dispatch":
@@ -288,7 +299,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         nm = NodeMesh(
             capability_broker=CapabilityBroker(),
             kill_switch=KillSwitch(tmp_path / "kill.json"),
-            enqueue=lambda *a, **k: 1,
+            enqueue=spy.enqueue,
             kernel=spy,
         )
         nm.register_node("n1", ["run"])
@@ -300,7 +311,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         # Only an *admissible* request reaches the kernel hook (mandate hard-caps gate
         # first), so set up a mandate that permits the request.
         m = pb.create_mandate(["acme"], per_payment_cap=100, total_cap=100, currency="EUR")
-        pb.request_payment(m["id"], "acme", 10, currency="EUR")
+        if pb.request_payment(m["id"], "acme", 10, currency="EUR")["ok"]:
+            spy.past("payment waiting")
     elif kind == "plugin.egress":
         # Not broker-backed: egress is mediated in http_client via an injected hook bound
         # to kernel.authorize. Drive the real _guard funnel with the production hook
@@ -311,7 +323,9 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         client = hc.PluginHTTPClient(plugin_name="egress_matrix_probe")
         hc.set_egress_kernel_hook(make_egress_kernel_hook(lambda: spy))
         try:
-            client._guard("GET", "https://example.com/x")
+            with suppress(hc.PluginEgressError):
+                client._guard("GET", "https://example.com/x")
+                spy.past("sent")
         finally:
             hc.set_egress_kernel_hook(None)
     elif kind == "mcp.mutating":
@@ -328,7 +342,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         )
 
         async def _invoke(_kwargs):
-            return {"ok": True}
+            return spy.past("route called", {"ok": True})
 
         tool = MutatingRouteTool(
             spec=MUTATING_ROUTE_ALLOWLIST[0],
@@ -340,7 +354,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         try:
             asyncio.run(tool.call({"text": "x"}, token="ok"))
         except MutatingKernelError:
-            if kernel_enabled():
+            if kernel_enabled() and spy._verdict is not Verdict.DENY:
                 raise
     elif kind == "host.control":
         # Local-model start/load/unload crosses the shared lifecycle authorizer
@@ -359,7 +373,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             ),
             audit=SimpleNamespace(log=lambda _event: None),
         )
-        authorize_local_model_lifecycle(
+        refused = authorize_local_model_lifecycle(
             orch,
             "lmstudio",
             "load",
@@ -367,6 +381,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             channel="web",
             kernel=spy,
         )
+        if refused is None:
+            spy.past("model loaded")
     elif kind == "tool.rpc":
         # A gated Tool-RPC call is mediated by the kernel before it can enqueue.
         import asyncio
@@ -376,7 +392,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         async def _gated(_a):
             return {"ok": True}
 
-        srv = ToolRPCServer(enqueue=lambda *a, **k: 1, kernel=spy)
+        srv = ToolRPCServer(enqueue=spy.enqueue, kernel=spy)
         srv.register_tool("danger", _gated, gated=True)
         asyncio.run(srv.handle({"tool": "danger", "args": {}}))
     elif kind == "repo.sync":
@@ -391,7 +407,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr(oracle_bridge, "SESSION_FILE", tmp_path / "oracle-sessions.json")
         monkeypatch.setattr(oracle_bridge, "FILE_HASH_FILE", tmp_path / "oracle-file-hashes.json")
         bridge = OracleBridgePlugin(github_token="", kernel=spy)
-        bridge._git_pull = lambda: (True, "")
+        bridge._git_pull = lambda: spy.past("pulled", (True, ""))
         bridge._scan_file_hashes = lambda: None
         bridge._run_tests = lambda: (1, 1, 0, "")
         asyncio.run(
@@ -433,8 +449,12 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         assert secmod.get_orch() is not None, "stub orch not visible to the handler"
         if kind == "admin.kill_switch":
             asyncio.run(secmod.kill_switch_set(_Req({"engage": True, "scope": "global"})))
+            if web.orch.kill_switch.is_halted():
+                spy.past("halted")
         else:
-            asyncio.run(secmod.capabilities_issue(_Req({"capabilities": ["x"]})))
+            reply = asyncio.run(secmod.capabilities_issue(_Req({"capabilities": ["x"]})))
+            if reply.status_code == 200:
+                spy.past("token issued")
     elif kind == "admin.agent_roster":
         # H202: a roster change (here a restore) crosses the kernel through the same admin
         # helper before the roster is read; the stub orch has no registry, so the change
@@ -458,7 +478,9 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr(web, "orch", _Orch())
         monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda orch: spy)
         reply = asyncio.run(agents_api.agent_restore("vega", _Req()))
-        assert reply.status_code == 503
+        assert reply.status_code == (403 if spy.calls and spy._verdict is Verdict.DENY else 503)
+        if reply.status_code != 403:
+            spy.past("change attempted")
     elif kind == "admin.provider_key_pool":
         # H372: a key pool change crosses the kernel before the audit row and the store; the
         # stub orch has no audit log, so the change itself is refused afterwards (503).
@@ -481,7 +503,9 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr(web, "orch", _Orch())
         monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda orch: spy)
         reply = asyncio.run(key_pools.llm_pool_logout(_Req(), "openrouter"))
-        assert reply.status_code == 503
+        assert reply.status_code == (403 if spy.calls and spy._verdict is Verdict.DENY else 503)
+        if reply.status_code != 403:
+            spy.past("change attempted")
     elif kind == "kg.write":
         # Externally-driven KG write (HTTP route): drive the REAL kg_upsert_entity handler.
         # The stub orch must carry memory.graph so _kg() resolves (else 503 before the gate).
@@ -513,7 +537,9 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr(web, "orch", _Orch())
         monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda o: spy)
         assert memkg._kg() is not None, "stub graph not visible to the handler"
-        asyncio.run(memkg.kg_upsert_entity(_Req({"name": "Probe", "type": "person"})))
+        reply = asyncio.run(memkg.kg_upsert_entity(_Req({"name": "Probe", "type": "person"})))
+        if reply.status_code == 200:
+            spy.past("written")
     elif kind in ("media.present", "media.restore"):
         # O29: Media Director actuation routes through the O27 facade. Drive the REAL
         # route handlers with an in-memory director + fake driver; the facade builds
@@ -537,7 +563,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
         class _Driver:
             def play(self, device, content):
-                return {"ok": True, "state": "playing"}
+                return spy.past("playing", {"ok": True, "state": "playing"})
 
             def status(self, device):
                 return {"ok": True, "state": "playing", "content": {}}
@@ -549,7 +575,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                 return {"ok": True, "state": "playing"}
 
             def stop(self, device):
-                return {"ok": True, "state": "idle"}
+                return spy.past("stopped", {"ok": True, "state": "idle"})
 
         class _Orch:
             kill_switch = KillSwitch(tmp_path / "kill.json")
@@ -571,7 +597,10 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             body = media_routes.PresentBody(
                 content={"type": "url", "value": "https://example.local/x"}, target="tv-1"
             )
-            asyncio.run(media_routes.media_present(body))
+            reply = asyncio.run(media_routes.media_present(body))
+            # Past the gate, and refused only for the address: no governed browser is here.
+            if json.loads(reply.body)["status"] == "completed":
+                spy.past("handler ran")
         else:
             director.sessions.set(
                 MediaSession(
@@ -591,9 +620,9 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
         inbox = ChannelInboxStore(tmp_path / "inbox.json")
         message = inbox.record_inbound("telegram", "ping", metadata={"chat_id": 42})
-        broker = ChannelReplyBroker(inbox=inbox, enqueue=lambda *a, **k: 1, kernel=spy)
+        broker = ChannelReplyBroker(inbox=inbox, enqueue=spy.enqueue, kernel=spy)
         result = broker.request(message["thread_id"], "pong")
-        assert result["ok"] is True, result
+        assert result["ok"] is not (bool(spy.calls) and spy._verdict is Verdict.DENY), result
     elif kind == "skill.install":
         # O32: promoting an acquired capability crosses the kernel via the SAME
         # production gate binding (make_skill_install_kernel_gate) before a
@@ -608,6 +637,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         )
         from agents.core.acquisition.promotion import (
             PromotionBroker,
+            PromotionError,
             PromotionJournal,
             PromotionStore,
             make_skill_install_kernel_gate,
@@ -678,8 +708,13 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             profile=profile,
             kernel_gate=make_skill_install_kernel_gate(spy),
         )
-        proposal = broker.propose(package.artifact_id, contract=contract)
-        assert proposal.status == "pending"  # the owner floor holds even on GRANT
+        try:
+            proposal = broker.propose(package.artifact_id, contract=contract)
+        except PromotionError:
+            assert spy.calls and spy._verdict is Verdict.DENY
+        else:
+            spy.past("proposed")
+            assert proposal.status == "pending"  # the owner floor holds even on GRANT
     elif kind == "skill.generation":
         # H330: every write of a skill's bytes crosses the kernel through the SAME
         # production gate binding (make_skill_generation_kernel_gate): a generated
@@ -699,6 +734,17 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         skills.kernel_gate = make_skill_generation_kernel_gate(spy)
         name = skills.generate_skill(agent_id="pepper", task_description="organize the morning inbox",
                                      solution_steps=["read inbox", "label", "archive"], command_name="tidy_inbox")
+        if spy.calls and spy._verdict is Verdict.DENY:
+            assert name is None
+            created = run_batch([{"name": "matrix-notes", "action": "create", "content": "---\nname: matrix-notes\n"
+                                  "description: Use when testing\n---\n## Steps\n\nDo the thing.\n"}],
+                                skills, create_root=root, write_gate=make_skill_generation_kernel_gate(spy),
+                                holders=Holders())
+            assert created["ok"] is False
+            if list(root.rglob("SKILL.md")):
+                spy.past("skill written")
+            return
+        spy.past("skill written")
         assert name is not None and (root / name / "PENDING_REVIEW").exists()
         assert skills.approve_generated_skill(name, skills.pending_skill_fingerprint(name)) is True
         created = run_batch([{"name": "matrix-notes", "action": "create",
@@ -735,6 +781,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
         with contextlib.suppress(ProviderPackageError):
             packages.promote(proposal)
+            spy.past("loaded")
     elif kind == "provider.credential":
         # Drive the real signed owner service through its credential mutation.
         from dataclasses import replace
@@ -762,6 +809,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         with suppress(ProviderPackageError):
             svc.put_credential("synthetic-addon", artifact["package_hash"],
                                "synthetic-matrix-key", actor=owner())
+            spy.past("key stored")
     elif kind == "provider.selection":
         # The real owner service must reach its sealed selection Action with a
         # current signed record, Vault generation, and exact model. The spy
@@ -808,6 +856,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                                 expected_revision=provider_selection.current_revision(),
                                 acknowledge_unknown_price=True,
                                 acknowledge_data_policy=True, actor=owner())
+            spy.past("selected")
     elif kind == "provider.custom_endpoint":
         # Exercise the owner service through a real sealed Action Kernel. The
         # spy observes the post-receipt decision, including a DENY, without
@@ -849,6 +898,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         with suppress(ProviderPackageError):
             svc.create('matrix', 'Synthetic', 'http://127.0.0.1:1234/v1',
                        'model', 'none', 'local', actor=owner())
+        if read_endpoint('matrix') is not None:
+            spy.past("endpoint stored")
         assert (read_endpoint('matrix') is not None) == (enabled and spy._verdict is Verdict.GRANT)
         assert bool(events) == (enabled and spy._verdict is Verdict.GRANT)
     elif kind == "desktop.step":
@@ -867,7 +918,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
             async def perform(self, action, args):
                 self.calls.append((action, args))
-                return {"ok": True}
+                return spy.past("clicked", {"ok": True})
 
         async def _allow(_action, _args):
             return True
@@ -881,7 +932,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                 approver=_allow,
             )
         )
-        if spy.calls:
+        if spy.calls and spy._verdict is Verdict.GRANT:
             assert driver.calls == [("click", {"query": "OK"})]
             assert result["ran"][0]["status"] == "ran"
         else:
@@ -932,7 +983,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                 assert self.execution_guard()
                 assert physical_browser_step_allowed("click", kw)
                 self.calls.append(("click", kw))
-                return {"ok": True}
+                return spy.past("clicked", {"ok": True})
 
             async def close(self):
                 self.closed = True
@@ -1024,7 +1075,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         # 1.1.0: widening the consent ledger is itself privileged. The ask crosses
         # the kernel before it can reach the decision inbox; the grant row is only
         # ever written later, from the owner-approved task's execution.
-        from agents.core.permission_ledger import PermissionLedger
+        from agents.core.permission_ledger import PermissionLedger, PermissionRequestError
 
         class _Secrets:
             def __init__(self):
@@ -1043,9 +1094,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             tmp_path / "permissions.db", enabled=True, authorizer=spy, secret_store=_Secrets()
         )
         try:
-            ledger.request(
-                "site", "example.com", "once", "browser", lambda **kwargs: 1
-            )
+            with suppress(PermissionRequestError):
+                ledger.request("site", "example.com", "once", "browser", spy.enqueue)
         finally:
             ledger.close()
     elif kind == "terminal.exec":
@@ -1076,7 +1126,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
             async def run(self, argv, *, cwd=None, timeout=None, max_output=None):
                 self.runs.append(list(argv))
-                return {"ok": True, "exit_code": 0, "stdout": "", "stderr": ""}
+                return spy.past("ran", {"ok": True, "exit_code": 0, "stdout": "", "stderr": ""})
 
         class _Sandbox:
             def active_backend(self):
@@ -1113,7 +1163,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                 cwd=str(tmp_path),
             )
         )
-        if spy.calls:
+        if spy.calls and spy._verdict is Verdict.GRANT:
             assert transport.runs == [["git", "status"]], result
         else:
             assert transport.runs == []
@@ -1132,6 +1182,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             authorizer=spy,
         )
         asyncio.run(tools.write_file({"path": str(root / "note.txt"), "content": "hi"}))
+        if (root / "note.txt").exists():
+            spy.past("written")
     elif kind == "model.pull":
         # 1.1.0: pulling a local model crosses the O27 facade, whose authorizer is the
         # production kernel binding. The pull itself is stubbed — the gate is the point.
@@ -1144,7 +1196,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setenv("JARVIS_UNIFIED_ACTION_API", "1")
 
         async def _handle(_params, _context=None):
-            return {"ok": True, "started": False, "already_installed": True}
+            return spy.past("pulled", {"ok": True, "started": False, "already_installed": True})
 
         api = CapabilityActionAPI(
             authorizer=spy, manifests=list(ACTION_CAPABILITY_MANIFESTS.values())
@@ -1166,11 +1218,18 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         exporter = DayReportExporter(tmp_path / "reports", authorizer=spy)
         # Default-off is the pre-kernel path, not a refusal: the export still
         # writes with the flag unset (the outer test proves the spy stayed idle).
-        assert exporter.export(report, "json")["ok"] is True
+        assert exporter.export(report, "json")["ok"] is not (bool(spy.calls) and spy._verdict is Verdict.DENY)
+        if any(path.is_file() for path in (tmp_path / "reports").rglob("*")):
+            spy.past("exported")
     elif kind == "goal.approve":
         # E5.0: proposing a goal for approval crosses the kernel before the card
         # can reach the decision inbox. A DENY refuses the night's work outright.
-        from agents.core.autonomy.goal_contract import GoalDraft, SuccessCheck, propose
+        from agents.core.autonomy.goal_contract import (
+            GoalContractError,
+            GoalDraft,
+            SuccessCheck,
+            propose,
+        )
         from agents.core.autonomy.work_runs import Budget
 
         draft = GoalDraft(
@@ -1181,7 +1240,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             stop_conditions=("the source data goes stale",),
             checks=(SuccessCheck(id="brief", describe="the brief exists"),),
         )
-        propose(draft, lambda **kwargs: 1, authorizer=spy, now=0.0)
+        with suppress(GoalContractError):
+            propose(draft, spy.enqueue, authorizer=spy, now=0.0)
     elif kind in {"checkpoint.restore", "checkpoint.maintenance"}:
         import asyncio
 
@@ -1274,7 +1334,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         import asyncio
         from types import SimpleNamespace
 
-        from agents.core.autonomy.queue import TaskQueue
+        from agents.core.autonomy.queue import KernelRefused, TaskQueue
         from agents.core.autonomy.worker import AutonomyWorker
         from agents.core.kernel.binding import MediationKernelBridge
 
@@ -1287,10 +1347,15 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
                 )),
                 kernel=MediationKernelBridge(spy),
             )
-            asyncio.run(worker.submit(
-                "jarvis", kind, f"Governed {kind} probe",
-                {"query": "local probe"}, attention_mode="none",
-            ))
+            with suppress(KernelRefused):
+                asyncio.run(worker.submit(
+                    "jarvis", kind, f"Governed {kind} probe",
+                    {"query": "local probe"}, attention_mode="none",
+                ))
+            # The other door to the same queue: brokers, routes and tools come through here.
+            with suppress(KernelRefused):
+                worker.govern_enqueue("friday", kind, f"Governed {kind} probe",
+                                      {"query": "local probe"}, attention_mode="none")
         finally:
             queue.close()
     elif kind in {
@@ -1322,7 +1387,10 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
             worker = AutonomyWorker(queue, kernel=MediationKernelBridge(spy))
             queued = irreversible.enqueue(SimpleNamespace(autonomy=worker), kind, title="Card",
                                           payload={"operation": kind}, preview={"action": "Card"})
-            assert queue.get(queued["pending"]).status == "blocked"
+            if spy.calls and spy._verdict is Verdict.DENY:
+                assert queued["refused"] == "approval_queue_refused" and "Action Kernel" in queued["detail"]
+            else:
+                assert queue.get(queued["pending"]).status == "blocked"
         finally:
             queue.close()
     elif kind == "memory.forget":
@@ -1339,6 +1407,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         _, plan = asyncio.run(removal.request(orch, "review", None))
         code, _ = asyncio.run(removal.request(orch, "review", plan["review"]))
         assert code in (403, 503)  # Denied or no approval queue. Neither may remove anything.
+        if code != 403:
+            spy.past("asked for approval")
         assert orch.decay.ranking()
     elif kind == "settings.voice_command":
         import asyncio
@@ -1443,7 +1513,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 
         class _Transport:
             async def run(self, argv, **_kw):
-                ran.append(argv)
+                ran.append(spy.past("hook ran", argv))
                 return {"ok": True, "exit_code": 0, "stdout": "", "stderr": ""}
 
         monkeypatch.setattr(runner, "admin_credential_configured", lambda: True)
@@ -1459,7 +1529,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         from agents.core.session_loops import tick_decision
 
         state = SimpleNamespace(created_at=0.0, max_ticks=0, ticks_fired=0)
-        tick_decision(SimpleNamespace(), "matrix-session", state, kernel=spy, kind=kind)
+        if tick_decision(SimpleNamespace(), "matrix-session", state, kernel=spy, kind=kind)[0]:
+            spy.past("turn started")
     elif kind == "a2a.outbound":
         import asyncio
 
@@ -1478,7 +1549,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         client = PluginHTTPClient(
             "a2a", circuit_breaker=CircuitBreaker(key="a2a-matrix"),
             resolver=lambda host, *, mode: (["93.184.216.34"], None),
-            transport_factory=lambda _t: httpx.MockTransport(lambda _r: httpx.Response(404)))
+            transport_factory=lambda _t: httpx.MockTransport(
+                lambda _r: spy.past("sent", httpx.Response(404))))
         asyncio.run(A2AOutbound(lambda: reg, kernel=lambda: spy, client=lambda: client,
                                 home=tmp_path / "a2a-home").run(
             "a2a_call", {"agent": "peer", "message": "hi"}))
@@ -1490,14 +1562,33 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
 _HISTORY_KINDS = ("checkpoint.maintenance", "checkpoint.restore")
 
 
-@pytest.mark.parametrize("kind", [
+_POSIX_MARKED_KINDS = [
     pytest.param(kind, marks=checkpoint_history_posix) if kind in _HISTORY_KINDS else kind
-    for kind in _KERNEL_KINDS])
+    for kind in _KERNEL_KINDS]
+
+
+def _note_stored_tasks(watched, spy, monkeypatch):
+    """Note each task of the *watched* kind that any queue of this process stores. A denied task has to
+    leave no row at all: the store cannot tell a denied row from one that waits."""
+    from agents.core.autonomy.queue import TaskQueue
+
+    def noting(real):
+        def store(queue, agent, kind, *args, **kwargs):
+            task_id = real(queue, agent, kind, *args, **kwargs)
+            return spy.past(f"task {kind}", task_id) if kind == watched else task_id
+        return store
+
+    for name in ("enqueue", "enqueue_mediated"):
+        monkeypatch.setattr(TaskQueue, name, noting(getattr(TaskQueue, name)))
+
+
+@pytest.mark.parametrize("kind", _POSIX_MARKED_KINDS)
 def test_kernel_kinds_actually_invoke_kernel(kind, monkeypatch, tmp_path):
     """Ground truth: a kind declared KERNEL must really route through the facade —
     a snapshot can't claim 'kernel' while the broker bypasses it."""
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     spy = _SpyKernel()
+    _note_stored_tasks(kind, spy, monkeypatch)
     _exercise(kind, spy, tmp_path, monkeypatch)
     assert spy.calls, f"{kind} is classified KERNEL but request() did not invoke the kernel"
     if kind.endswith(".*"):
@@ -1508,6 +1599,21 @@ def test_kernel_kinds_actually_invoke_kernel(kind, monkeypatch, tmp_path):
         assert any(action.kind == kind for action in spy.calls)
     else:
         assert spy.calls[-1].kind == kind
+    # What the next test looks for is there when the kernel allows it.
+    assert spy.effects, f"{kind}: the exerciser saw nothing happen behind a kernel that grants"
+
+
+@pytest.mark.parametrize("kind", _POSIX_MARKED_KINDS)
+def test_a_denial_stops_every_kernel_kind_and_leaves_no_task_that_can_run(kind, monkeypatch, tmp_path):
+    """The kernel on, task mediation off (the setting of the dogfood weeks): what the kernel
+    denies has no effect and no row in the queue, which a policy or the owner could let run."""
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    monkeypatch.delenv("JARVIS_TASK_MEDIATION", raising=False)
+    spy = _SpyKernel(Verdict.DENY)
+    _note_stored_tasks(kind, spy, monkeypatch)
+    _exercise(kind, spy, tmp_path, monkeypatch)
+    assert spy.calls, f"{kind}: nobody asked the kernel"
+    assert spy.effects == [], f"{kind}: denied, and still {spy.effects}"
 
 
 @checkpoint_history_posix

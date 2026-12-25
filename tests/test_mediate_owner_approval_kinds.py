@@ -286,8 +286,8 @@ def test_a_denied_request_and_a_lookalike_kind_store_nothing(make_queue, monkeyp
     queue, signer = make_queue()
     worker, _asked = _worker(queue, signer, Verdict.DENY)
     orch = SimpleNamespace(autonomy=worker)
-    assert irreversible.enqueue(orch, kind, title="Card", payload={}, preview={}) == {
-        "refused": "approval_queue_refused"}
+    answer = irreversible.enqueue(orch, kind, title="Card", payload={}, preview={})
+    assert answer["refused"] == "approval_queue_refused" and "Action Kernel refused it" in answer["detail"]
     for lookalike in (f"{kind}.extra", kind.upper(), kind.rsplit(".", 1)[0] + ".unknown"):
         assert classify(lookalike) is None
         with pytest.raises(TaskQueueError, match="requires mediation"):

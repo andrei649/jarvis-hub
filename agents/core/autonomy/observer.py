@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from enum import IntEnum
 from typing import Callable, Optional
 
+from ..kernel.budget import one_request
 from .policy import RiskTier
 
 logger = logging.getLogger("jarvis.autonomy.observer")
@@ -304,12 +305,14 @@ class ProactiveObserver:
         signals = await asyncio.to_thread(self._gather)
         findings = self.evaluate(signals)
         submitted = 0
-        for finding in findings:
-            try:
-                await self._submit(finding)
-                submitted += 1
-            except Exception as e:                  # never let submission break the loop
-                logger.warning(f"observer submit failed for {finding.signal.key}: {e}")
+        # One sample is one action per kind to the loop breaker, however many probes changed.
+        with one_request():
+            for finding in findings:
+                try:
+                    await self._submit(finding)
+                    submitted += 1
+                except Exception as e:                  # never let submission break the loop
+                    logger.warning(f"observer submit failed for {finding.signal.key}: {e}")
         return {
             "sampled": len(signals),
             "findings": len(findings),

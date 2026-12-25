@@ -147,12 +147,12 @@ def _signable(payload: dict) -> bool:
 def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict, private: bool = False) -> dict:
     """Queue the owner's request for a human decision: ``{"pending": task id}``, or
     ``{"refused": reason}`` (``unknown_kind``, ``approval_queue_unavailable``,
-    ``approval_queue_refused``; under ``enforce`` also ``request_cannot_be_signed``, with a
-    ``detail`` for the owner) — never a write. A *private* card is not pushed to a channel."""
+    ``approval_queue_refused``, with a ``detail`` when the Action Kernel denied it; under
+    ``enforce`` also ``request_cannot_be_signed`` with one) — never a write. A *private* card is not pushed to a channel."""
     if kind not in kinds():
         return {"refused": "unknown_kind"}
     from .mediation import CANNOT_BE_SIGNED
-    from .queue import HubRestartActive, HubRestartReplay, HubUpdateActive
+    from .queue import HubRestartActive, HubRestartReplay, HubUpdateActive, KernelRefused
 
     worker = getattr(orch, "autonomy", None) if orch is not None else None
     govern = getattr(worker, "govern_enqueue", None)
@@ -177,6 +177,9 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict, p
         return {"refused": "restart_in_progress"}
     except HubRestartReplay:
         return {"refused": "restart_request_seen"}
+    except KernelRefused as exc:
+        logger.warning("the Action Kernel refused a %s request (%s)", kind, exc.kernel_reason)
+        return {"refused": KernelRefused.REASON, "detail": str(exc)}
     except Exception as exc:  # noqa: BLE001 — TaskQueueError (mediation), a store error: never write
         logger.warning("the approval queue refused a %s request (%s)", kind, type(exc).__name__)
         return {"refused": "approval_queue_refused"}

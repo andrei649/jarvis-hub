@@ -191,7 +191,8 @@ def request_install(orch: Any, server_id: str, *, requested_by: str = "owner") -
                                       title=f"Install language server {row.id} ({row.recipe.version})",
                                       payload=payload, preview=preview)
         if "pending" not in queued:
-            raise InstallRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+            raise InstallRefused(str(queued.get("refused") or "approval_queue_unavailable"),
+                                 str(queued.get("detail") or ""))
         rows[row.id] = {"status": "pending", "task_id": queued["pending"], "version": row.recipe.version,
                         "requested_by": requested_by, "requested_at": time.time(),
                         "payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()}

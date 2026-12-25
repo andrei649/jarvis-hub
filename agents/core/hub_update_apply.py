@@ -966,7 +966,7 @@ def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse
     queued = irreversible.enqueue(orch, APPROVAL_KIND, title=f"Update Nerva to {p['to'][:12]}",
                                   payload=payload, preview=preview)
     if "pending" not in queued:
-        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
     _remember_card(APPROVAL_KIND, queued["pending"], payload)
     _audit(orch, requested_by, "hub.update.requested", f"update to {p['to']} requested",
            {"from": p["from"], "to": p["to"], "task_id": queued["pending"]})
@@ -2334,7 +2334,7 @@ def request_rollback(orch: Any, restore_data: bool | None = None, *, requested_b
     queued = irreversible.enqueue(orch, ROLLBACK_KIND, title=f"Roll Nerva back to {str(rp['to'])[:12]}",
                                   payload=payload, preview=preview)
     if "pending" not in queued:
-        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+        raise UpdateRefused(str(queued.get("refused") or "approval_queue_unavailable"), queued.get("detail") or "")
     _remember_card(ROLLBACK_KIND, queued["pending"], payload)
     _audit(orch, requested_by, "hub.update.rollback_requested", f"rollback to {rp['to']} requested",
            {"receipt": rp["receipt"], "task_id": queued["pending"]})

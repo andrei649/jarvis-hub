@@ -24,6 +24,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
 from .observer import Signal, Severity, Finding, RiskTier, notice_title
+from ..kernel.budget import one_request
 from ..plugins.degradation import is_degraded
 from ..security.taint import TaintedStr
 
@@ -442,19 +443,21 @@ class EventWatcher:
         signals = await self._gather()
         findings = self.evaluate(signals)
         submitted = 0
-        for finding in findings:
-            try:
-                if finding.is_alert and self._already_submitted(finding.signal.key):
-                    # Durable dedupe: a process restart wipes self._state, so every
-                    # still-due event would re-fire as a fresh "alert" transition.
-                    # The autonomy queue persists across restarts, so we suppress an
-                    # alert whose key was already submitted inside the debounce
-                    # window — no re-flood on boot.
-                    continue
-                await self._submit(finding)
-                submitted += 1
-            except Exception as e:
-                logger.warning(f"EventWatcher submit failed for {finding.signal.key}: {e}")
+        # One pass is one action per kind to the loop breaker, however many events are due.
+        with one_request():
+            for finding in findings:
+                try:
+                    if finding.is_alert and self._already_submitted(finding.signal.key):
+                        # Durable dedupe: a process restart wipes self._state, so every
+                        # still-due event would re-fire as a fresh "alert" transition.
+                        # The autonomy queue persists across restarts, so we suppress an
+                        # alert whose key was already submitted inside the debounce
+                        # window — no re-flood on boot.
+                        continue
+                    await self._submit(finding)
+                    submitted += 1
+                except Exception as e:
+                    logger.warning(f"EventWatcher submit failed for {finding.signal.key}: {e}")
         return {
             "sampled": len(signals),
             "findings": len(findings),

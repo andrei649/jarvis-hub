@@ -2679,22 +2679,26 @@ class Orchestrator:
         queue = getattr(self, "autonomy_queue", None)
         if queue is None:
             return None, None
-        if queue.mediation_mode == "off":
+        from .kernel import kernel_enabled
+
+        if queue.mediation_mode == "off" and not kernel_enabled():
             return queue, None
-        if queue.mediation_mode in {"enforce", "hold"}:
+        if queue.mediation_mode in {"off", "enforce", "hold"}:
             enqueue = getattr(getattr(self, "autonomy", None), "govern_enqueue", None)
             return (queue, enqueue) if callable(enqueue) else (None, None)
         return None, None
 
     async def _run_learning_loop(self) -> list[dict]:
         """Propose agent promotions into the decision inbox (gated, reversible)."""
+        from .kernel.budget import one_request
         from .learning.scheduler import propose_promotions
         queue, enqueue = self._learning_proposal_intake()
         if queue is None:
             return []
-        return propose_promotions(
-            self.learning, queue, list(self.agents.keys()), enqueue=enqueue,
-        )
+        with one_request():      # one pass over the agents, not a runaway loop
+            return propose_promotions(
+                self.learning, queue, list(self.agents.keys()), enqueue=enqueue,
+            )
 
     async def _run_prompt_evolution(self) -> list[dict]:
         """Propose prompt optimizations into the decision inbox (gated, DRA-41).
@@ -2702,13 +2706,15 @@ class Orchestrator:
         The H20.4 self-evolution twin of `_run_learning_loop`: nothing self-
         applies — approval routes the owner to the prompt-VC commit surface.
         """
+        from .kernel.budget import one_request
         from .learning.evolution import propose_prompt_optimizations
         queue, enqueue = self._learning_proposal_intake()
         if queue is None:
             return []
-        return await propose_prompt_optimizations(
-            self.learning, self.agents, queue, enqueue=enqueue,
-        )
+        with one_request():      # one pass over the agents, not a runaway loop
+            return await propose_prompt_optimizations(
+                self.learning, self.agents, queue, enqueue=enqueue,
+            )
 
 
     async def register_channel(self, channel: ChannelAdapter):

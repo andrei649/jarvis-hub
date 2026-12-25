@@ -414,9 +414,10 @@ async def request(orch: Any, side: str, argv: list[str], *, dry_run: bool = Fals
     )
     if "refused" in queued:
         return 503, {"error": "approval_unavailable", "reason": queued["refused"],
-                     "detail": "setting a command provider needs an available approval queue "
-                               "and, in enforce mode, signed kernel authority; hold mode refuses "
-                               "intake; nothing was written"}
+                     "detail": queued.get("detail") or (
+                         "setting a command provider needs an available approval queue "
+                         "and, in enforce mode, signed kernel authority; hold mode refuses "
+                         "intake; nothing was written")}
     if not await asyncio.to_thread(_record_request, queued["pending"], {**payload, "preview": preview}):
         return 503, {'error': 'approval_record_unavailable', 'pending': queued['pending']}
     await _audit(orch, f"{_target(side, provider_id, named.get('provider_revision'), role='based_on')} change sent to approval "

@@ -811,6 +811,7 @@ class VideoToolDispatcher:
 
     def intake(self, actor, args):
         from ..action_origin import current_action_origin
+        from ..autonomy.queue import KernelRefused
         from ..tool_rpc import ToolRPCValidationError
 
         runtime = self.runtime()
@@ -822,6 +823,8 @@ class VideoToolDispatcher:
             raise ToolRPCValidationError(exc.reason) from None
         except vp.VideoRequestError as exc:
             raise ToolRPCValidationError(str(exc)) from None
+        except KernelRefused:                # Tool-RPC answers it with the kernel's reason
+            raise
         except Exception:
             raise ToolRPCValidationError("video_proposal_refused") from None
 

@@ -388,7 +388,8 @@ def _ask(orch: Any, row: dict, requested_by: str, *, title: str, about: dict) ->
         payload = _payload(row)
         queued = irreversible.enqueue(orch, APPROVAL_KIND, title=title, payload=payload, preview=about)
         if "pending" not in queued:
-            raise TapRefused(str(queued.get("refused") or "approval_queue_unavailable"))
+            raise TapRefused(str(queued.get("refused") or "approval_queue_unavailable"),
+                             str(queued.get("detail") or ""))
         row["task_id"] = queued["pending"]
         row["payload_sha256"] = hashlib.sha256(
             json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()

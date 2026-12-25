@@ -116,7 +116,8 @@ def request(orch: Any) -> dict:
                 return {"pending": int(task.id), "detail": gate.detail}
         queued = irreversible.enqueue(orch, KIND, title=TITLE, payload=dict(PAYLOAD), preview=dict(PREVIEW))
         if "pending" not in queued:
-            return {"refused": str(queued.get("refused") or "approval_queue_unavailable"), "detail": gate.detail}
+            return {"refused": str(queued.get("refused") or "approval_queue_unavailable"),
+                    "detail": "; ".join(filter(None, (gate.detail, queued.get("detail"))))}
         hub_update_apply._remember_card(KIND, queued["pending"], dict(PAYLOAD))
     return {"pending": queued["pending"], "detail": gate.detail}
 

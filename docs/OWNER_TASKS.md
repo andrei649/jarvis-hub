@@ -899,11 +899,13 @@ Unblocks: choosing the next first-run fix from evidence, and deciding when to op
 <a id="step-kernel"></a>
 ### Kernel default - the numbers that decide whether the kernel is on for everyone
 
-Four weeks of normal use with about 10 minutes a week. Do not start them yet: an agent has to correct two counts first. Today each of these is counted as an action around the kernel and starts the four weeks again: a card that runs more than 24 hours after it was asked for, a card whose text you edit, a card with a text of more than 16,384 characters, a card that was already waiting when you set the two switches, and a task that the kernel denied, for example while the emergency stop was on. [The 72-hour soak](#step-soak) can run now. Nerva has to run every day, if only for a short while. A day without it also starts the four weeks again. Update Nerva before you begin.
+Four weeks of normal use with about 10 minutes a week. Do not start them yet: an agent has to correct one count first. Today each of these is counted as an action around the kernel and starts the four weeks again: a card that runs more than 24 hours after it was asked for, a card whose text you edit, a card with a text of more than 16,384 characters, and a card that was already waiting when you set the two switches. A request that the kernel denies, for example while the emergency stop is on, is no longer one of them: it is refused at once and never becomes a card. Before this correction it could still run. [The 72-hour soak](#step-soak) can run now. Nerva has to run every day, if only for a short while. A day without it also starts the four weeks again. Update Nerva before you begin.
 
 Why this is yours: [your September 1 decision](decisions/2026-09-01-action-kernel-default-rail.md) asks for four consecutive weeks on your own machine with both switches on, no wrong denial and no ungoverned action, and one 72-hour soak that passes with both switches on. Only you can say whether a denial was wrong.
 
 While the switches are on, an action that the policy allows runs at once instead of waiting for you. Irreversible actions, money above your limits, content from an untrusted source and the emergency stop still stop for you.
+
+Two denials are normal, and you can mark them as expected. While the emergency stop is on, every new request is refused, also the hub's own alerts, and those do not come later. More than ten requests of one kind in a minute, for example eleven file deletes, open the loop breaker: from then on every new request is refused until you open **Trust**, **Loop Breaker** and press **reset**.
 
 1. In `C:\dev\jarvis-hub\.env` set these two lines, which ship as 0. If the file also names the same switch with the prefix `JARVIS_` and another value, the hub refuses to start.
    ```

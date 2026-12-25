@@ -1082,15 +1082,20 @@ class PermissionLedger:
             )
             if getattr(verdict, "verdict", None) is Verdict.DENY:
                 raise PermissionRequestError(f"kernel_denied:{getattr(verdict, 'reason', '') or 'denied'}")
-        task_id = govern_enqueue(
-            agent=agent,
-            kind=KIND,
-            title=finalized_title,
-            payload=payload,
-            risk_tier=int(RiskTier.EXTERNAL),
-            autonomy_level=ASK,
-            origin="generated",
-        )
+        from agents.core.autonomy.queue import KernelRefused
+
+        try:
+            task_id = govern_enqueue(
+                agent=agent,
+                kind=KIND,
+                title=finalized_title,
+                payload=payload,
+                risk_tier=int(RiskTier.EXTERNAL),
+                autonomy_level=ASK,
+                origin="generated",
+            )
+        except KernelRefused as exc:
+            raise PermissionRequestError(f"kernel_denied:{exc.kernel_reason}") from None
         with self._lock:
             self._audit(
                 "grant.requested",

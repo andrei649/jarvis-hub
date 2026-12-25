@@ -342,9 +342,13 @@ class CompanySupervisor:
         try:
             task_id = await _maybe_await(self._enqueue(**dict(action.task)))
         except Exception as exc:
+            from .queue import KernelRefused
+
+            # A denial says why the run is stuck; other errors are named, never quoted.
+            why = str(exc) if isinstance(exc, KernelRefused) else exc.__class__.__name__
             return self._record_failure(
                 run_id, action.kind,
-                f"the governed intake refused it: {exc.__class__.__name__}",
+                f"the governed intake refused it: {why}",
                 summary=action.summary,
             )
         if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0:

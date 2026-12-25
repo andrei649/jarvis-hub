@@ -581,7 +581,7 @@ async def autonomy_submit(body: AutonomyTaskBody, request: Request):
     from agents.core.autonomy.inbox import OwnerTaskRegistrationContext
 
     context = OwnerTaskRegistrationContext.from_request(await request.json())
-    from agents.core.autonomy.queue import TaskApprovalExpired
+    from agents.core.autonomy.queue import IntakeRefused, TaskApprovalExpired, intake_refusal
     try:
         task = await orch.autonomy.submit(
             agent=body.agent.strip().lower(), kind=body.kind.strip(),
@@ -593,6 +593,8 @@ async def autonomy_submit(body: AutonomyTaskBody, request: Request):
         # Return committed durable IDs, never raw exception text or an implied approval.
         return nocache_json({"error": "approval deadline elapsed",
                              "expired_task_ids": [task.id for task in exc.batch.tasks]}, status_code=409)
+    except IntakeRefused as exc:
+        return nocache_json({"error": str(exc), **intake_refusal(exc)}, status_code=403)
     return shown_json({"ok": True, "task": task.to_dict()})
 
 

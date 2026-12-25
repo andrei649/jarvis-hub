@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from .action_origin import current_action_origin
+from .autonomy.queue import KernelRefused
 from .image_generation_runtime import INPUT_SCHEMA as LOCAL_SCHEMA
 from .llm.provider_routing import ProviderRoutingInvalid
 from .media_backends import deepinfra_image, krea_image, openrouter_image, xai_image
@@ -249,6 +250,8 @@ class ImageToolDispatcher:
             }, current_action_origin(), actor=actor)
         except ProviderRoutingInvalid:      # H583: the owner's setting, not the request
             raise ToolRPCValidationError('openrouter_routing_settings_refused') from None
+        except KernelRefused:                # Tool-RPC answers it with the kernel's reason
+            raise
         except Exception:
             # Provider configuration and prompt screening failures are private.
             # An ambiguous enqueue must never trigger another submission here.

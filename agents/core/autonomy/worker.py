@@ -50,6 +50,7 @@ from .policy import ACT, ASK, NOTIFY, AutonomyPolicy, RiskTier
 from .queue import (
     MAX_ATTEMPTS,
     EditHoldsMask,
+    KernelRefused,
     MediationStateUnavailable,
     Task,
     TaskNotSignable,
@@ -1159,7 +1160,9 @@ class AutonomyWorker:
             raise TaskQueueError("pending kernel decision does not match finalized task") from exc
         except Exception:
             logger.warning("Action Kernel mediation failed closed", exc_info=True)
-            return action, None
+            from ..kernel import Decision, Verdict
+
+            return action, Decision(Verdict.DENY, reason="the kernel could not decide")
 
     @staticmethod
     def _apply_kernel_floor(kernel_decision, tier: int, effective: str) -> tuple[int, str]:
@@ -1171,6 +1174,16 @@ class AutonomyWorker:
         if kernel_decision.verdict is Verdict.QUEUE:
             effective = ASK
         return tier, effective
+
+    @staticmethod
+    def _refuse_denied(kernel_decision) -> None:
+        """Raise the kernel's denial of this request, before anything is stored."""
+        if kernel_decision is None:
+            return
+        from ..kernel import Verdict
+
+        if kernel_decision.verdict is Verdict.DENY:
+            raise KernelRefused(kernel_decision.reason)
 
     def _classified_mediated_enqueue(
         self,
@@ -1190,7 +1203,7 @@ class AutonomyWorker:
             raise TaskQueueError("classified task mediation authority is unavailable")
         if decision.verdict is Verdict.DENY:
             self.queue.record_mediation_refusal(action.kind)
-            raise TaskQueueError(f"kernel denied classified task: {decision.reason or 'denied'}")
+            raise KernelRefused(decision.reason)
         try:
             # The queue signs exactly these fields; a task over its bounds is named as such.
             canonical_digest(self.queue._task_binding(
@@ -1834,6 +1847,8 @@ class AutonomyWorker:
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
         self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
+        if not mediated:                # with mediation on, the signed enqueue refuses it
+            self._refuse_denied(kernel_decision)
         deadline = self._ask_deadline(effective)
         if mediated:
             task_id = self._classified_mediated_enqueue(
@@ -2071,6 +2086,8 @@ class AutonomyWorker:
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
         self._refuse_unanswerable(unattended, effective, origin, agent=agent, kind=kind)
+        if not mediated:                # with mediation on, the signed enqueue refuses it
+            self._refuse_denied(kernel_decision)
         deadline = self._ask_deadline(effective, approval_deadline_at)
         if mediated:
             task_id = self._classified_mediated_enqueue(

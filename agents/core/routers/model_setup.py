@@ -87,6 +87,7 @@ async def _ask_owner(service, model: str) -> dict:
     if "pending" in asked:
         return {"status": "queued", "task_id": asked["pending"]}
     return {"status": "failed", "reason": asked["refused"],
+            **({"detail": asked["detail"]} if asked.get("detail") else {}),
             **({"task_id": asked["task_id"]} if "task_id" in asked else {})}
 
 

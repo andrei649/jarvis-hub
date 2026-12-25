@@ -121,7 +121,8 @@ async def _ask(ctx, sid: str) -> str:
     queued = await asyncio.to_thread(queue)
     if "pending" not in queued:
         return ("The conversation was not saved: this hub asks for your approval before it writes the file, "
-                f"and its approval queue did not take the request ({queued['refused'].replace('_', ' ')}).")
+                "and its approval queue did not take the request "
+                f"({queued.get('detail') or queued['refused'].replace('_', ' ')}).")
     record_pending_approval(queued["pending"])
     return (f"Not saved yet: approval #{queued['pending']} waits for your decision. Once you approve it, the "
             f"conversation is written to {payload['path']}" + (" and sent here." if attached else "."))

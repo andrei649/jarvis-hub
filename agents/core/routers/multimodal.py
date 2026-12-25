@@ -507,6 +507,7 @@ async def media_generate(body: MediaGenBody):
         )
     if body.cloud and body.kind == "image":
         from agents.core.action_origin import current_action_origin
+        from agents.core.autonomy.queue import KernelRefused, intake_refusal
         from agents.core.llm.provider_routing import ProviderRoutingInvalid
         runtime = getattr(get_orch(), 'cloud_images', None)
         if runtime is None:
@@ -534,6 +535,8 @@ async def media_generate(body: MediaGenBody):
                 task_id = runtime.submit(body.prompt, options, current_action_origin())
         except ProviderRoutingInvalid as exc:      # H583: names the setting, never its value
             return nocache_json({'ok': False, 'reason': exc.why}, status_code=422)
+        except KernelRefused as exc:
+            return nocache_json({'ok': False, **intake_refusal(exc)}, status_code=422)
         except Exception:
             return nocache_json({'ok': False, 'reason': 'cloud image proposal refused'}, status_code=422)
         return nocache_json({'ok': False, 'reason': 'approval_required', 'task_id': task_id}, status_code=202)

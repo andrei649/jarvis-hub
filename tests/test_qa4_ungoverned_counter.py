@@ -6,6 +6,9 @@ import asyncio
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from agents.core.autonomy.mediation import (
     MAX_INTAKE_EVIDENCE_AGE_MS,
@@ -13,11 +16,14 @@ from agents.core.autonomy.mediation import (
     issue_intake_evidence,
     verify_intake_evidence,
 )
-from agents.core.autonomy.queue import TaskQueue
+from agents.core.autonomy.observer import ProactiveObserver, Signal
+from agents.core.autonomy.policy import AutonomyPolicy
+from agents.core.autonomy.queue import KernelRefused, TaskQueue
 from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.kernel import Decision, Verdict
-from agents.core.kernel.binding import MediationKernelBridge
+from agents.core.kernel.binding import MediationKernelBridge, make_action_kernel
 from agents.core.kernel.metrics import KERNEL_METRICS
+from agents.core.security.capability import KillSwitch
 
 _KEY = b"qa4-stable-owner-held-test-key"
 _NOW_MS = 1_786_662_000_000
@@ -105,6 +111,7 @@ def test_editing_live_task_fields_invalidates_intake_evidence_without_blocking_d
 
 
 def test_one_bridge_decision_cannot_bless_two_qa4_tasks(tmp_path, monkeypatch):
+    """The second task gets its own answer from the kernel; that one is no, so it is no task."""
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     calls = []
 
@@ -128,13 +135,52 @@ def test_one_bridge_decision_cannot_bless_two_qa4_tasks(tmp_path, monkeypatch):
 
     bridge(worker._kernel_action("jarvis", "draft_email", "Draft one", {"body": "one"}, "generated"))
     first_id = worker.govern_enqueue("jarvis", "draft_email", "Draft one", {"body": "one"})
-    second_id = worker.govern_enqueue("jarvis", "draft_email", "Draft two", {"body": "two"})
+    with pytest.raises(KernelRefused, match="the Action Kernel refused it: kernel"):
+        worker.govern_enqueue("jarvis", "draft_email", "Draft two", {"body": "two"})
 
-    first = queue.get(first_id)
-    second = queue.get(second_id)
-    assert first.kernel_intake_evidence is not None
-    assert second.kernel_intake_evidence is None
+    assert queue.get(first_id).kernel_intake_evidence is not None
+    assert [task.id for task in queue.list()] == [first_id]
     assert calls == [1, 1]
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["running", "emergency stop"])
+def test_a_notice_denied_under_the_emergency_stop_does_not_run_after_the_release(
+    tmp_path, monkeypatch, stopped
+):
+    """The hub's own alert, from the observer that makes it, through the kernel the hub binds."""
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    monkeypatch.delenv("JARVIS_TASK_MEDIATION", raising=False)
+    ran = []
+
+    async def execute(task):
+        ran.append(task.kind)
+        return {"status": "ok"}
+
+    queue = TaskQueue(str(tmp_path / "tasks.db")).initialize()
+    stop = KillSwitch(path=tmp_path / "kill.json")
+    worker = AutonomyWorker(queue, policy=AutonomyPolicy(mode="auto"), executor=execute, kill_switch=stop)
+    orch = SimpleNamespace(autonomy=worker, kill_switch=stop)
+    worker.bind_mediation(
+        make_action_kernel(orch),
+        DetachedHMACSigner(lambda data: hmac.new(_KEY, data, hashlib.sha256).hexdigest()),
+    )
+    observer = ProactiveObserver(worker, [lambda: [Signal("disk", healthy=False, detail="Disk is full")]])
+    KERNEL_METRICS.reset()
+
+    if stopped:
+        stop.engage("global", reason="check")
+    seen = asyncio.run(observer.observe())
+    assert seen["submitted"] == (0 if stopped else 1) and seen["unhealthy"] == ["disk"]
+    assert len(queue.list()) == seen["submitted"]
+    asyncio.run(worker.tick())
+    stop.disengage("global")
+    asyncio.run(worker.tick())
+
+    assert ran == ([] if stopped else ["monitor.alert"])
+    counted = KERNEL_METRICS.snapshot()
+    assert counted["by_verdict"] == {"grant": int(not stopped), "deny": int(stopped), "queue": 0}
+    assert (counted["ungoverned_actions"], counted["ungoverned_by_kind"]) == (0, {})
+    queue.close()
 
 
 def test_valid_qa4_evidence_survives_restart_with_a_stable_signer(tmp_path, monkeypatch):

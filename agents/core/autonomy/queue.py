@@ -289,7 +289,7 @@ def intake_refusal(exc: Exception) -> dict:
     if isinstance(exc, TaskNotSignable):
         return {"reason": "request_cannot_be_signed", "detail": str(exc)}
     if isinstance(exc, UnattendedRefused):
-        return {"reason": UnattendedRefused.REASON, "detail": str(exc)}
+        return {"reason": exc.REASON, "detail": str(exc)}
     if isinstance(exc, TaskQueueError):
         return {"reason": "approval_queue_refused", "detail": str(exc)}
     return {"reason": "enqueue_failed"}
@@ -299,17 +299,41 @@ class TaskNotSignable(TaskQueueError):
     """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
 
 
-class UnattendedRefused(TaskQueueError):
+class IntakeRefused(TaskQueueError):
+    """The governed intake said no before anything was stored: the request made no task, and a
+    caller that keeps its own record may close it. The text says why and what to do."""
+
+    REASON = "approval_queue_refused"
+
+
+class UnattendedRefused(IntakeRefused):
     """H676: the request came through a door nobody answers at, and that door refuses instead
     of queueing (``kernel/unattended.py``). Raised before anything is stored."""
 
     REASON = "unattended_origin_denied"
 
 
+class KernelRefused(IntakeRefused):
+    """The Action Kernel denied this exact request, with task mediation on or off. A denial
+    is no card: neither the policy nor the owner's yes can run what the kernel denied."""
+
+    #: Which stop denied it, by the words of the kernel's reason, and what lifts that stop.
+    _LIFTED_BY = (
+        ("kill-switch engaged", "The owner can lift it in Trust, Emergency stop."),
+        ("loop circuit breaker", "The owner can reset it in Trust, Loop Breaker."),
+    )
+
+    def __init__(self, reason: str = "") -> None:
+        self.kernel_reason = str(reason or "") or "denied"
+        way_out = next((text for words, text in self._LIFTED_BY if words in self.kernel_reason), "")
+        super().__init__(f"the Action Kernel refused it: {self.kernel_reason}. Nothing was queued. "
+                         f"{way_out}".rstrip())
+
+
 def broker_refusal(exc: Exception) -> dict:
-    """What a broker answers when its card was not queued: ``enqueue_failed``, or the door's
-    own refusal with its reason (H676)."""
-    return intake_refusal(exc) if isinstance(exc, UnattendedRefused) else {"reason": "enqueue_failed"}
+    """What a broker answers when its card was not queued: ``enqueue_failed``, or the intake's
+    own refusal with its reason (H676, a kernel denial)."""
+    return intake_refusal(exc) if isinstance(exc, IntakeRefused) else {"reason": "enqueue_failed"}
 
 
 class EditHoldsMask(TaskQueueError):

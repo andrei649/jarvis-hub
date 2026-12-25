@@ -30,6 +30,24 @@ That flips the downstream outcome: `act` tasks auto-approve
 (`agents/core/autonomy/worker.py:634`); `ask` tasks land BLOCKED in your decision
 inbox (`agents/core/autonomy/worker.py:643`).
 
+**A denial is no task.** A request for a new task that the kernel denies is refused where it is
+made, with `JARVIS_TASK_MEDIATION` on or off. No card is stored, so neither the policy nor your
+approval can run it later, and whoever asked gets the kernel's reason. This holds for your own
+requests that cannot be undone, for a scheduled job's task and for the hub's own notices. A kernel
+that fails to answer counts as a denial. Three denials to know:
+
+- **The emergency stop** (Trust, Emergency stop). A notice the hub would have sent you meanwhile is
+  not kept and does not come after the release. A problem that is still open stays in the
+  observer's list (`GET /autonomy/observer`).
+- **The loop breaker.** More than ten requests of one kind in a minute open it, for example the
+  eleventh file delete. From then on every new task is refused, of any kind, until you reset it in
+  Trust, Loop Breaker (`POST /api/security/loop-breaker/reset`) or restart the hub. One meeting
+  transcript, one import, one pass of the hub's watchers and one pass of the learning jobs each
+  count as one request per kind.
+- **A budget** (`JARVIS_BUDGET_MAX_TOKENS` and its siblings).
+
+A card that was already waiting when the denial came is not touched.
+
 **What stays gated anyway (honest limits of ON):**
 
 - Policy floor survives: the worker keeps the *stricter* of requested level and
@@ -2466,7 +2484,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 
 | Flag | Default | Effect ON | Cost / risk | Revert story |
 |---|---|---|---|---|
-| `JARVIS_ACTION_KERNEL` | off (`kernel/flags.py:14`) | Broker GRANTs enqueue as `act` (auto-run) instead of inbox-blocked; DENY blocks early | Autonomous execution of reversible actions; money/taint/owner floors remain | Unset + restart: hooks no-op structurally (`http_client.py:48`), tasks return to ask-floor |
+| `JARVIS_ACTION_KERNEL` | off (`kernel/flags.py:14`) | Broker GRANTs enqueue as `act` (auto-run) instead of inbox-blocked; DENY refuses the request and stores no task | Autonomous execution of reversible actions; money/taint/owner floors remain | Unset + restart: hooks no-op structurally (`http_client.py:48`), tasks return to ask-floor |
 | `JARVIS_TASK_MEDIATION` | `off` (`autonomy/mediation_head_store.py`) | `enforce`: a task runs only with a signed record of the kernel's decision; `hold`: none does | Without `JARVIS_ACTION_KERNEL=1` every task that needs a record is refused, and older waiting tasks are quarantined at the start: run `nerva doctor` first (row `task_mediation`) | `hold` + restart stops new and signed tasks and keeps the records; `off` runs tasks without one again |
 | `JARVIS_UNIFIED_ACTION_API` | off (`capability_actions.py:17`) | Arms house/media/desktop facade; without it those routes refuse forever | Real-world side effects (lights, playback, desktop input) on GRANT | Unset + restart: `perform()` returns `disabled` (`capability_actions.py:129`) |
 | `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane (`environments/execution.py`) | Approved commands actually execute: docker targets in the containment sandbox, the local host only with `JARVIS_TERMINAL_LOCAL_HOST`, and an SSH target only with `JARVIS_TERMINAL_SSH_HOST`; those two also need `JARVIS_ACTION_KERNEL` and a durable approval (rows below), and refuse without them | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |

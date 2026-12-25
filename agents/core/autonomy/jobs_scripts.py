@@ -19,7 +19,7 @@ from pathlib import Path
 
 from agents.core.paths import data_path
 
-from .queue import UnattendedRefused
+from .queue import IntakeRefused
 
 MAX_SOURCE = 2000
 LEASE_SECONDS = 300
@@ -401,7 +401,7 @@ class ScriptRuntime:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('governed script intake returned no task')
             self.attempts.transition(row, 'pending', {**data, 'task_id': task_id})
-        except (ScriptSubmissionRefused, UnattendedRefused) as exc:      # H676: nothing was queued
+        except (ScriptSubmissionRefused, IntakeRefused) as exc:      # H676, a kernel denial: nothing was queued
             self.finish(row, error=str(exc))
         except Exception as exc:
             # Enqueue may have persisted before raising. Leave its correlation
@@ -426,7 +426,7 @@ class ScriptRuntime:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('URL monitor intake returned no task')
             self.attempts.transition(row, 'pending', {**data, 'task_id': task_id})
-        except UnattendedRefused as exc:      # H676: the owner refuses these; nothing was queued
+        except IntakeRefused as exc:      # H676, a kernel denial: nothing was queued
             self.finish(row, error=str(exc))
         except ScriptSubmissionRefused:
             self.finish(row, error='URL monitor proposal refused')
