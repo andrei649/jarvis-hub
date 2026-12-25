@@ -129,8 +129,10 @@ test holds the two lists equal. Override one or both of:
 An engine answers for one request and cannot write: when to act, the images, the first and the
 latest messages, the required copy and the lineage row are the same for every engine. An answer
 with a message that is not in the conversation, a failure or an answer that takes longer than
-`ENGINE_SECONDS` sends the request to the default engine and tells the owner. Engines are part
-of Nerva's code; none is loaded from a folder or a package.
+`ENGINE_SECONDS` (or half of `memory.compression_preflight_timeout_seconds`, when that is less)
+sends the request to the default engine and tells the owner. `select` and `stay` get copies of the
+messages and run in a thread. Engines are part of Nerva's code; none is loaded from a folder or a
+package.
 
 ## The life of a memory provider
 

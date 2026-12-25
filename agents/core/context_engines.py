@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from .context_compressor import ContextCompressor, _strip_image
@@ -101,7 +102,8 @@ class ContextEngine(ContextCompressor):
         first, recent = rows[:self.keep_first], rows[-self.keep_recent:]
         older = rows[self.keep_first:-self.keep_recent]
         room = self.max_tokens - self.cost([*first, *recent]) - _NOTE_TOKENS
-        chosen = set(self.stay(older, room)) if room > 0 else set()
+        # In a thread, so an engine that computes for long holds up this request and not the hub.
+        chosen = set(await asyncio.to_thread(self.stay, older, room)) if room > 0 else set()
         staying = [row for at, row in enumerate(older) if at in chosen]
         leaving = [row for at, row in enumerate(older) if at not in chosen]
         if not leaving:
@@ -261,16 +263,25 @@ def _tell(text: str) -> None:
 
 
 def _same(shown: dict, given: dict) -> bool:
-    return shown.get("role") == given.get("role") and shown.get("content") in (
+    return all(shown.get(key) == given.get(key) for key in ("role", "agent_id")) and shown.get("content") in (
         given.get("content"), _strip_image(given)["content"])
+
+
+def _is_note(row: dict) -> bool:
+    number = re.match(r"\[(\d{1,9}) ", str(row.get("content")))
+    return number is not None and row == _note(int(number[1]))
 
 
 def check(rows: Any, given: list[dict]) -> list[dict]:
     """*rows* when they are messages out of *given*, in their order, with the last one last;
-    raises :class:`EngineAnswerRefused` otherwise. A line of Nerva's own may stand between them."""
+    raises :class:`EngineAnswerRefused` otherwise. The line that counts what is not shown, and a
+    summary that *given* already has, may stand between them."""
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise EngineAnswerRefused("not a list of messages")
     told = [row for row in rows if not row.get("synthetic_summary")]
+    lines = [row for row in given if row.get("synthetic_summary")]
+    if not all(_is_note(row) or any(_same(row, one) for one in lines) for row in rows if row.get("synthetic_summary")):
+        raise EngineAnswerRefused("a line that is not the hub's")
     source = iter([row for row in given if not row.get("synthetic_summary")])
     if not all(any(_same(row, one) for one in source) for row in told):
         raise EngineAnswerRefused("a message that is not in the conversation, or in another order")
@@ -284,12 +295,15 @@ class Guarded:
     """The engine the owner chose, for one request, with the default one behind it.
 
     It takes the place of the ``ContextCompressor`` the turn works with, so the turn does not
-    know which engine it has."""
+    know which engine it has. *limit* is how long the turn waits for the whole pass before it is
+    refused: the engine gets at most half of it, so the default one still has its time."""
 
-    def __init__(self, name: str, default: ContextCompressor, **options: Any) -> None:
+    def __init__(self, name: str, default: ContextCompressor, *, limit: float = 2 * ENGINE_SECONDS,
+                 **options: Any) -> None:
         self.name = name
         self.default = default
         self.engine: Any = None
+        self.seconds = min(ENGINE_SECONDS, limit / 2)
         self.max_tokens = default.max_tokens
         self._used = default._used
         try:
@@ -308,8 +322,10 @@ class Guarded:
         if self.engine is None:
             return window
         try:
-            async with asyncio.timeout(ENGINE_SECONDS):
-                rows = await asyncio.to_thread(self.engine.select, list(window), list(saved), budget)
+            # Copies: what an engine writes into a message is seen by `check` and never by the default engine.
+            async with asyncio.timeout(self.seconds):
+                rows = await asyncio.to_thread(
+                    self.engine.select, [dict(row) for row in window], [dict(row) for row in saved], budget)
             return check(list(rows), saved)
         except Exception as exc:  # noqa: BLE001
             self._stand_in(exc)
@@ -318,7 +334,7 @@ class Guarded:
     async def compact(self, rows: list[dict], **how: Any) -> dict:
         if self.engine is not None:
             try:
-                async with asyncio.timeout(ENGINE_SECONDS):
+                async with asyncio.timeout(self.seconds):
                     result = await self.engine.compact([dict(row) for row in rows], **how)
                 check([*result["kept_first"], *result["kept"]], rows)
                 if not isinstance(result["summary"], str) or type(result["tokens"]) is not int:

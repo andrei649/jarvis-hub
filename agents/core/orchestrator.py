@@ -8310,10 +8310,12 @@ class Orchestrator:
             untrusted_history=tainted_history,
         )
         saved = []
+        value = self.get_setting("memory.compression_preflight_timeout_seconds", 120)
+        pass_limit = float(value) if type(value) in (int, float) and 0 < value <= 600 else 120.0
         if not summarises:
             saved = await self.memory.get_history(sid, None)
             compressor = context_engines.Guarded(
-                engine, compressor, question=str((current_user or {}).get("content") or ""), saved=len(saved),
+                engine, compressor, limit=pass_limit, question=str((current_user or {}).get("content") or ""), saved=len(saved),
                 max_tokens=compressor.max_tokens, keep_first=compressor.keep_first,
                 keep_recent=max(1, self._compaction_policy().protect_last_n),
                 checkpoint=compressor._checkpoint, untrusted_history=tainted_history)
@@ -8418,15 +8420,13 @@ class Orchestrator:
         async def bounded_compact(rows, *, retry=False, **kwargs):
             nonlocal rows_in_play
             rows_in_play = rows
-            value = self.get_setting("memory.compression_preflight_timeout_seconds", 120)
-            timeout = float(value) if type(value) in (int, float) and 0 < value <= 600 else 120.0
             args = ({**compact_args, "prior": None, "anchor": None} if retry else compact_args)
             task = asyncio.create_task(compressor.compact(rows, **args, **kwargs))
             def consume_late_result(future):
                 with suppress(asyncio.CancelledError, Exception):
                     future.result()
             try:
-                done, _ = await asyncio.wait({task}, timeout=timeout)
+                done, _ = await asyncio.wait({task}, timeout=pass_limit)
             except asyncio.CancelledError:
                 task.cancel()
                 task.add_done_callback(consume_late_result)
