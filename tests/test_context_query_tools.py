@@ -399,7 +399,8 @@ def test_an_open_row_says_who_it_waits_for_and_its_newest_note_decides(tmp_path:
   **2026-12-01:** Waits for the owner: [A-1](docs/OWNER_TASKS.md#a).
   **2026-12-02:** The owner answered. An agent owes the page.
 - [ ] **A-2** — sign it
-  **2026-12-02:** Built. Waits for the owner: [A-2](docs/OWNER_TASKS.md#b).
+  **2026-12-02:** Built. Waits
+  for the owner: [A-2](docs/OWNER_TASKS.md#b).
 - [ ] **A-3** — frozen
   **2026-12-02:** Blocked by decision: [frozen](docs/decisions/x.md).
 - [x] **A-4** — done. Waits for the owner: [A-4](docs/OWNER_TASKS.md#c).
@@ -425,7 +426,7 @@ def test_an_open_row_says_who_it_waits_for_and_its_newest_note_decides(tmp_path:
 def test_a_row_that_waits_for_the_owner_leads_to_a_step_that_exists():
     """Without the step it would wait for ever: nobody else takes such a row."""
     steps = (REPO / "docs/OWNER_TASKS.md").read_text(encoding="utf-8")
-    text = BACKLOG.read_text(encoding="utf-8")
+    text = " ".join(BACKLOG.read_text(encoding="utf-8").split())
     linked = re.findall(r"Waits for the owner:\s*\[[^\]]+\]\(docs/OWNER_TASKS\.md#([^)]+)\)", text)
     assert len(linked) == len(re.findall(r"Waits for the owner:", text))
     assert [anchor for anchor in linked if f'<a id="{anchor}"></a>' not in steps] == []

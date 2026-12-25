@@ -106,6 +106,7 @@ SHOW_CHARS = 500
 
 def waits_for(text: str) -> str:
     """``agent``, ``owner`` or ``decision``: what the newest dated note of an open row says of it."""
+    text = " ".join(text.split())                       # a note may break the line anywhere
     newest = [found.start() for found in _NOTE.finditer(text)]
     text = text[newest[-1]:] if newest else text
     return "owner" if _OWNER.search(text) else "decision" if _DECISION.search(text) else "agent"

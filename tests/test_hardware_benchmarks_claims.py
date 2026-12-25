@@ -191,6 +191,15 @@ def test_every_current_page_gives_a_mac_tester_the_same_support_statement(rel: s
     assert any(_plain(said) in text for said in (APPLE_EN, APPLE_RO)), rel
 
 
+def test_the_sentence_about_ci_on_a_mac_is_the_one_the_workflows_make_true() -> None:
+    """Some jobs run on macOS, each of one part that touches the system. The whole suite on a Mac, or no job
+    there at all, needs another sentence."""
+    on_a_mac = {path.name for path in (REPO / ".github/workflows").glob("*.yml")
+                if re.search(r"\bmacos-(?:latest|\d+)", path.read_text(encoding="utf-8"))}
+    assert on_a_mac and "CI runs only the parts that touch the system itself" in APPLE_EN
+    assert "ci.yml" not in on_a_mac and all("native" in name for name in on_a_mac), on_a_mac
+
+
 def test_the_support_matrix_lists_apple_silicon_and_no_page_for_testers_denies_it() -> None:
     row = next(line for line in (REPO / "docs/COMPATIBILITY.md").read_text(encoding="utf-8").splitlines()
                if line.startswith("| **OS (hub)**"))
