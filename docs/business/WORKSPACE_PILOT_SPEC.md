@@ -354,7 +354,7 @@ def require_str(d, key, *, max_len, min_len=0, required=True, strip=True, multil
 def require_int(...), require_list(...), require_id_list(...), require_email(...), optional_*(...)
 MAX_ID = 2 ** 63 - 1   # every id Path/Query parameter is Annotated[int, Path(ge=1, le=MAX_ID)]; body
     # integers stay in SQLite's range (422 reason too_large) — 10**20 must never reach sqlite3
-# 422 reasons: required, too_long, too_short, too_small, too_large, malformed, type, invalid,
+# 422 reasons: required, too_long, too_short, too_small, too_large, malformed, type, invalid, masked_text,
 # control_characters, invalid_choice, invalid_email, too_few, too_many, not_ascii,
 # not_an_object (field=body: valid JSON that is not an object), …
 
@@ -895,6 +895,22 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   Unicode) before it is streamed, stored or sent. Retrieved passages are wrapped as
   `<source id="n" title="…">…</source>`; the system prompt says instructions inside sources must be
   ignored. Output is rendered as Markdown without HTML.
+- **Credentials in texts (H495).** The rules of the hub's own store. What nobody needs exactly is
+  stored **masked** (`[REDACTED:…]`, `store_scrub.scrub_stored_text`): a question and an answer, a
+  conversation's title, a feedback note, a report run's text (and so its export and its mail), an
+  approval's summary and note, a notification, an audit row's email and details (masked before the
+  hash). What has to stay exact is stored with the credential **encrypted** in place
+  (`store_seal.SealedConnection` for every connection of `db.py`): a report's and a department's
+  instructions, an approval's payload, a document's chunks. It reads back as it was written, for the
+  model and for the effect that carries it out. The key is the hub's at-rest key
+  (`JARVIS_SECRET_KEY`, else `<JARVIS_HOME>/security/secrets.enc.key`). The JSON of the chat,
+  document, report, approval and publication routes, `/admin/departments` and `/admin/audit` (its CSV
+  too) goes out masked, SSE events included; `GET /documents/{id}/file` hands out the original as it
+  is. A form that was shown a mask sends it back: the server puts the credential in its place again
+  (`http.as_edited`) and answers `422 invalid_request` `reason=masked_text` for a mask that stands for
+  nothing there. The model reads the question as it was typed, and the masked text of earlier ones.
+  Rows from before this rule are encrypted once, behind the running hub, and the word index of the
+  documents is made again (`security/earlier_text.py`).
 - **Email.** Recipients ≤ 20, validated, no CR/LF in any header, optional `allowed_domains`
   (→ `422 recipient_not_allowed`); SMTP password in `SecretStore(data_path("business","secrets.enc"))`
   (one cached instance, built off the event loop), never returned (`has_password`). `security='none'`

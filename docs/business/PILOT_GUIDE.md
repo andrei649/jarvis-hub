@@ -803,6 +803,13 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
   generată în `secrets.enc.key`, chiar lângă ele, în directorul de date; fără `JARVIS_BACKUP_KEY`,
   copiile de siguranță nocturne sunt criptate cu `JARVIS_SECRET_KEY` sau cu un fișier-cheie generat în
   `JARVIS_KEY_DIR`, pe care trebuie să îl păstrați separat ca să le puteți deschide.
+- **Parole și chei scrise în texte:** ce scrie un om sau răspunde modelul se păstrează cu parola
+  ascunsă (`[REDACTED:…]`), iar ce trebuie să rămână exact (instrucțiunile unui raport sau ale unui
+  departament, textul documentelor) se păstrează cu parola criptată, cu `JARVIS_SECRET_KEY`. Pe
+  pagini, în exporturi și în emailuri apare ascunsă; documentul original se descarcă așa cum a fost
+  încărcat. Dacă `JARVIS_SECRET_KEY` se schimbă, acele valori nu mai pot fi citite: păstrați cheia
+  împreună cu cea de backup. Ce s-a scris înainte de această versiune se criptează singur, în
+  fundal, după prima pornire.
 - **Datele companiei au directorul lor: `<JARVIS_HOME>/business/`** (baza `workspace.db`,
   originalele `files/`, `secrets.enc`, codul de configurare). Nu îl folosește niciun alt modul al
   hub-ului — în special **nu** `<JARVIS_HOME>/workspace/`, care este rădăcina implicită a

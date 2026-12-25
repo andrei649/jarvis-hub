@@ -48,6 +48,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import (
     approvals,
     assistant,
@@ -62,6 +63,7 @@ from agents.core.workspace import (
 from agents.core.workspace.effects_api import EffectSpec, ValidatedRequest, register_effect
 from agents.core.workspace.errors import WorkspaceError
 from agents.core.workspace.http import (
+    as_edited,
     invalid,
     offload,
     optional_id_list,
@@ -588,8 +590,8 @@ def update_report(conn: sqlite3.Connection, user: WorkspaceUser, report_id: int,
                   else _loads(row["delivery_emails_json"], []))
         next_run = _next_run_after_edit(row, schedule, changed=schedule != _schedule_of(row),
                                         now=stamp)
-        new = {"department_id": department_id, "name": changes.name or row["name"],
-               "instructions": changes.instructions or row["instructions"],
+        new = {"department_id": department_id, "name": as_edited("name", row["name"], changes.name) or row["name"],
+               "instructions": as_edited("instructions", row["instructions"], changes.instructions) or row["instructions"],
                "document_ids_json": json.dumps(document_ids), "schedule_kind": schedule.kind,
                "schedule_time": schedule.time, "schedule_weekday": schedule.weekday,
                "timezone": schedule.timezone, "delivery_emails_json": json.dumps(emails)}
@@ -1306,7 +1308,8 @@ def _approved_recipients(conn: sqlite3.Connection, report_id: int) -> list[str]:
 def _store_success(job: _Job, result: Any, text: str, citations: list[dict]) -> list[str] | None:
     """Write the finished report; returns the approved recipients (``None``: run was lost).
 
-    The run becomes ``succeeded`` and, when it will be mailed, its delivery ``pending`` in
+    What it says has its credentials masked, also in the mail (H495). The run becomes
+    ``succeeded`` and, when it will be mailed, its delivery ``pending`` in
     the same statement: no reader ever sees a finished run with no delivery state while a
     delivery is still to come (a live run page polls for as long as it is pending). The same
     statement records how many recipients the delivery is addressed to (``delivery_attempted``),
@@ -1459,7 +1462,7 @@ async def _execute(run_id: int) -> None:
         await offload(_fail_run, run_id, exc.code, failure_reason(exc))
         return
     # llm.complete never returns an empty or failure answer (it raises instead).
-    text = result.text.strip()
+    text = scrub_stored_text(result.text.strip())
     recipients = await offload(_store_success, job, result, text,
                                assistant.filter_citations(text, job.citations))
     if recipients:
@@ -1858,9 +1861,10 @@ def export_run(conn: sqlite3.Connection, user: WorkspaceUser, run_id: int, fmt: 
             f"{labels['generated']} {when} · {labels['model']}: {model}")
     sources = _source_lines(_stored_citations(conn, row["citations_json"])[0], labels)
     filename = export_filename(row["report_name"], when[:10], fmt, fallback=labels["fallback"])
+    written = scrub_stored_text(row["content_md"])       # H495: also what an earlier version had kept
     if fmt == "md":
         tail = (f"\n\n**{labels['sources']}:** " + "; ".join(sources)) if sources else ""
-        content = f"{row['content_md'].rstrip()}\n\n---\n\n_{meta}_{tail}\n"
+        content = f"{written.rstrip()}\n\n---\n\n_{meta}_{tail}\n"
         return Export(content, "text/markdown; charset=utf-8", filename)
     header = (f'<p class="brand">Nerva Workspace · {_escape(org_name)}</p>'
               f"<p>{_escape(row['department_name'])} · {_escape(row['report_name'])}</p>"
@@ -1872,7 +1876,7 @@ def export_run(conn: sqlite3.Connection, user: WorkspaceUser, run_id: int, fmt: 
                    + "".join(f"<li>{_escape(line)}</li>" for line in sources) + "</ol>")
     footer += f"<p>{_escape(labels['exported'])}</p>"
     page = html_page(title=row["report_name"], lang=language, header=header,
-                     body=render_markdown(row["content_md"]), footer=footer)
+                     body=render_markdown(written), footer=footer)
     return Export(page, "text/html; charset=utf-8", filename)
 
 

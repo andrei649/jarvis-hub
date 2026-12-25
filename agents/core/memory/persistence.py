@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from agents.core.paths import data_root
 from agents.core.persistence import atomic_write_json
 from agents.core.persistence.private_file import replace_file
 from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.session_files import is_session_stem, looks_like_session_snapshot
 from agents.core.validation import is_valid_session_id
 
@@ -385,6 +387,99 @@ def load_memory_snapshot(session_id: str, *, as_written: bool = False) -> dict:
     except Exception as e:
         logger.warning(f"Failed to load memory: {e}")
         return {}
+
+
+# ── a chat from before its credentials were masked (H495) ─────────────────────
+
+#: Held while a line is added to a chat's append log, and while that log is put in place masked.
+LOG_LOCK = threading.Lock()
+
+
+def mask_earlier_chat(session_id: str, checkpoint_mgr=None) -> bool:
+    """Write the files of one chat as they are read since: with each credential in them masked. Its
+    snapshot, the messages it no longer keeps there, and its append log; then the search index follows.
+    Whether one of them held any. A chat that is written to meanwhile is read again."""
+    from agents.core.memory import earlier_turns
+
+    if not is_valid_session_id(session_id):
+        return False
+    root = _memory_dir()
+    found = any([_mask_lines(root / f"{session_id}.jsonl", LOG_LOCK),
+                 _mask_lines(earlier_turns.path_for(root, session_id), session_snapshot_lock(session_id)),
+                 _mask_snapshot(session_id, checkpoint_mgr)])
+    if found:
+        _reindex(session_id)
+    return found
+
+
+def _masked_line(line: str) -> str:
+    try:
+        value = json.loads(line)
+    except ValueError:                  # cut short by a crash
+        return scrub_stored_text(line)
+    masked = scrub_record(value)
+    return line if masked == value else json.dumps(masked, ensure_ascii=False)
+
+
+def _mask_lines(path: Path, held) -> bool:
+    from agents.core.security.earlier_text import rewrite
+
+    if path.is_symlink() or not path.is_file():
+        return False
+    data = path.read_bytes()
+    text = data.decode("utf-8", "replace")
+    masked = "\n".join(_masked_line(line) if line.strip() else line for line in text.split("\n"))
+    if masked == text:
+        return False
+    with held:
+        before, now = path.stat(), path.read_bytes()
+        if not now.startswith(data):
+            return _changed_meanwhile()
+        rewrite(path, masked + now[len(data):].decode("utf-8", "replace"), before=before)      # and what was added since
+    return True
+
+
+def _changed_meanwhile() -> bool:
+    raise RuntimeError("the chat was written meanwhile")       # the next start looks at it again
+
+
+def _mask_snapshot(session_id: str, checkpoint_mgr) -> bool:
+    from agents.core.security.earlier_text import rewrite
+
+    path = _memory_dir() / f"{session_id}.json"
+    if path.is_symlink() or not path.is_file():
+        return False
+    data = path.read_bytes()
+    document = json.loads(data)
+    masked = scrub_record(document) if isinstance(document, dict) else document
+    if masked == document:
+        return False
+    with (checkpoint_mgr._lock if checkpoint_mgr is not None else nullcontext()), session_snapshot_lock(session_id):
+        before = path.stat()
+        if path.read_bytes() != data:
+            return _changed_meanwhile()
+        conn = getattr(checkpoint_mgr, "_conn", None)
+        digest, new = snapshot_digest(document), snapshot_digest(masked)
+        head = conn is not None and conn.execute(
+            "SELECT 1 FROM session_history_rewinds WHERE session_id=? AND snapshot_sha256=?", (session_id, digest)).fetchone()
+        if document.get("rewound") is True and not head:
+            return _changed_meanwhile()         # the file and its durable head do not agree: not for this to settle
+        text = json.dumps(masked, ensure_ascii=False, indent=2)
+        if not head:
+            rewrite(path, text, before=before)
+            return True
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE session_history_rewinds SET snapshot_sha256=? WHERE session_id=? AND snapshot_sha256=?",
+                         (new, session_id, digest))
+            rewrite(path, text, before=before)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            if path.read_bytes() != data:
+                rewrite(path, data.decode("utf-8"), before=before)
+            raise
+    return True
 
 
 def load_memory(session_id: str) -> list[dict]:

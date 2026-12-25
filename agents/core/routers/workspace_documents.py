@@ -24,6 +24,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from agents.core.web_helpers import MaskedRoute
 from agents.core.workspace import auth, documents
 from agents.core.workspace.auth import WsUser
 from agents.core.workspace.db import Db
@@ -31,7 +32,7 @@ from agents.core.workspace.http import MAX_ID, ws_json, ws_no_content
 
 logger = logging.getLogger("nerva.workspace.routers.documents")
 
-router = APIRouter(prefix="/api/workspace")
+router = APIRouter(prefix="/api/workspace", route_class=MaskedRoute)      # H495: a file is handed out as it is
 
 DocumentId = Annotated[int, Path(ge=1, le=MAX_ID)]
 DepartmentFilter = Annotated[str | None, Query(max_length=32)]

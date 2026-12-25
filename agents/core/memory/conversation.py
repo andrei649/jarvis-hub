@@ -24,6 +24,7 @@ from ..turn_notices import (
 from . import earlier_turns, persist_lane
 from .local_hold import validated_contributors, validated_exchange
 from .persistence import (
+    LOG_LOCK,
     RewindPersistenceError,
     lane_key,
     list_sessions,
@@ -917,7 +918,7 @@ class ConversationMemory:
         try:
             _memory_dir().mkdir(parents=True, exist_ok=True)
             log_path = _memory_dir() / f"{session_id}.jsonl"
-            with open(log_path, "a", encoding="utf-8") as f:
+            with LOG_LOCK, open(log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(turn_dict, ensure_ascii=False) + "\n")
         except Exception as e:
             logger.warning(f"Failed to persist turn: {e}")

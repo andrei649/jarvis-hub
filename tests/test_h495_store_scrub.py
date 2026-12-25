@@ -18,6 +18,7 @@ hub's stores and the modules that write files: a new one has to say what it does
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -27,7 +28,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from agents.core import settings_db
+from agents.core import checkpoint, settings_db
 from agents.core.persistence import JsonStore
 from agents.core.security import log_redaction, store_scrub, store_seal
 from agents.core.security.store_scrub import holds_credential, scrub_stored_text
@@ -86,12 +87,13 @@ class Walk(Hub):
         return json.dumps(self.model.requests[since:], ensure_ascii=False)
 
 
-@pytest.fixture(scope="module")
-def hub(tmp_path_factory):
+@contextlib.contextmanager
+def walked(home: Path):
+    """A hub on a folder of its own below *home*, after the walk."""
     from agents import web
     from agents.core.openai_api.store import get_store
 
-    before, home = dict(os.environ), tmp_path_factory.mktemp("h495")
+    before = dict(os.environ)
     root = home / "files"
     (root / "notes").mkdir(parents=True)
     model = Model()
@@ -104,6 +106,7 @@ def hub(tmp_path_factory):
         }.items():
             patch.setenv(name, value)
         patch.setattr(settings_db, "DB_PATH", home / "data" / "settings.db")
+        patch.setattr(checkpoint, "CHECKPOINT_DIR", home / "data" / "checkpoints")
         (home / "data").mkdir()
         settings_db.init_db(force=True)
         settings_db.put_category("llm", {"tool_loop_enabled": True, "kanban": True})
@@ -120,6 +123,12 @@ def hub(tmp_path_factory):
     model.stop()
     os.environ.clear()
     os.environ.update(before)
+
+
+@pytest.fixture(scope="module")
+def hub(tmp_path_factory):
+    with walked(tmp_path_factory.mktemp("h495")) as walk:
+        yield walk
 
 
 ASSIGNED = f'SERVICE_PASSWORD="{PLAIN}"'

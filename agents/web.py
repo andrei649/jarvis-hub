@@ -877,6 +877,9 @@ async def lifespan(application: FastAPI):
     if is_inside_repo():
         logger.warning("Runtime state is inside the git checkout (%s) — set JARVIS_HOME "
                        "to store it outside the repo.", data_root())
+    # H495: what a hub wrote before it masked credentials, before a store of this one reads its file.
+    from agents.core.security import earlier_text
+    await asyncio.to_thread(earlier_text.before_stores, data_root())
     config = JarvisConfig()
     orch = Orchestrator(config)
 
@@ -993,6 +996,7 @@ async def lifespan(application: FastAPI):
     # is off; NERVA_WORKSPACE_SCHEDULER=0 keeps it from starting at all).
     from agents.core.workspace import scheduler as workspace_scheduler
     workspace_scheduler.start_background()
+    earlier = earlier_text.Behind(data_root(), orch.checkpoints).start()
     from agents.core.memory import vault_sync
     vault_stop = asyncio.Event()
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
@@ -1022,6 +1026,7 @@ async def lifespan(application: FastAPI):
             await asyncio.wait({ends})
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
+    await asyncio.to_thread(earlier.stop)
     vault_stop.set()
     await vault_worker
     secret_watch.cancel()

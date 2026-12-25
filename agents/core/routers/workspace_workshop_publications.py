@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
 from agents.core.routers._deps import admin_guard
+from agents.core.web_helpers import MaskedRoute
 from agents.core.workshop_handoff import make_package, snapshot_cache
 from agents.core.workshop_studio import WorkshopStudioError, get_workshop_store
 from agents.core.workspace import approvals, auth
@@ -15,7 +16,7 @@ from agents.core.workspace.db import Db
 from agents.core.workspace.errors import WorkspaceError
 from agents.core.workspace.http import offload, read_json, ws_json
 
-router = APIRouter(prefix="/api/workspace/workshop-publications", tags=["workspace"])
+router = APIRouter(prefix="/api/workspace/workshop-publications", tags=["workspace"], route_class=MaskedRoute)      # H495
 
 
 async def _frozen_board(snapshot_id: str, sha256: str, board_id: str):

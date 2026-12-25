@@ -39,7 +39,7 @@ def _tables(store: str, names: str) -> tuple[str, ...]:
 #: listed table by table, never as a file.
 _RUN_TIME: dict[str, tuple[str, ...]] = {
     "its conversations and memory": (
-        "checkpoints", "session_index.db", "sessions/session_meta.json", "sessions/plan_mode.json",
+        "checkpoints", "session_index.db", "sessions/session_meta.json", "sessions/plan_mode.json", "security/earlier_text.json",
         "compaction_archive", "bitemporal_kg.json", "entities.json", "decay.json", "memory/prompt_tiers.db",
         "vector_memory", "cognition/core_memory.json*", "cognition/user_core.json*", "cognition/living_tiers.json",
         "cognition/memory_undo.json", "composer_vision", "a2a_hermes", "a2a_sent.json", "channel_inbox.json",

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import db
 
 MAX_TITLE = 200
@@ -40,6 +41,7 @@ def notify(conn: sqlite3.Connection, user_ids: Iterable[int], *, kind: str, titl
     if not recipients:
         return
     created = db.now()
+    title, body = scrub_stored_text(title), scrub_stored_text(body)      # H495
     rows = [(uid, kind, title[:MAX_TITLE], body[:MAX_BODY], _safe_link(link), created)
             for uid in recipients]
     with db.tx(conn):

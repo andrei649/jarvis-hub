@@ -317,13 +317,19 @@ def seal_earlier(conn: sqlite3.Connection, name: str) -> int:
     Triggers do not run for it: the text is the same (a page monitor would start over).
     ``secure_delete`` has SQLite write zeros over what it replaces. Best effort: a file that
     cannot be read or sealed now is tried again at the next start."""
+    return change_earlier(conn, name, seal_text)
+
+
+def change_earlier(conn: sqlite3.Connection, name: str, change: Callable[[str], str]) -> int:
+    """:func:`seal_earlier` with another *change* of each text: a store that masks what it writes has
+    its earlier rows masked, and there the triggers run, because the text is another one."""
     if not isinstance(conn, SealedConnection) or conn.in_transaction:
         return 0
     try:
         conn.execute("BEGIN IMMEDIATE")
-        conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, change is not seal_text)
         try:
-            found = _seal_earlier(conn)
+            found = _change_earlier(conn, change)
         finally:
             conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, True)
         conn.execute("COMMIT")
@@ -332,11 +338,21 @@ def seal_earlier(conn: sqlite3.Connection, name: str) -> int:
     except Exception as exc:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
-        logger.warning("what %s held earlier was not encrypted (%s)", name, type(exc).__name__)
+        logger.warning("what %s held earlier was not %s (%s)", name, "encrypted" if change is seal_text else "masked",
+                       type(exc).__name__)
         return 0
     if found:
-        logger.info("encrypted what %d earlier rows of %s held", found, name)
+        logger.info("%s what %d earlier rows of %s held", "encrypted" if change is seal_text else "masked", found, name)
     return found
+
+
+def earlier_left(conn: sqlite3.Connection) -> bool:
+    """Whether :func:`change_earlier` has rows of this file still to read."""
+    try:
+        reached = dict(map(tuple, conn.execute("SELECT name,reached FROM sealed_so_far").fetchall()))
+        return any(reached.get(table, 0) >= 0 for table in _tables(conn))
+    except sqlite3.Error:
+        return False
 
 
 def _tables(conn: sqlite3.Connection) -> list[str]:
@@ -374,7 +390,7 @@ def mask_database(conn: sqlite3.Connection) -> int:
     return found
 
 
-def _seal_earlier(conn: SealedConnection) -> int:
+def _change_earlier(conn: SealedConnection, change: Callable[[str], str]) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS sealed_so_far (name TEXT PRIMARY KEY, reached INTEGER NOT NULL)")
     reached = {row[0]: row[1] for row in conn.execute("SELECT name,reached FROM sealed_so_far").fetchall()}
     found, until = 0, time.monotonic() + EARLIER_SECONDS
@@ -395,7 +411,7 @@ def _seal_earlier(conn: SealedConnection) -> int:
                 continue
             columns = [column[1] for column in conn.execute(f"PRAGMA table_info({name})").fetchall()]
             for row in map(tuple, rows):
-                if changed := _changed(row[1:], columns, seal_text):
+                if changed := _changed(row[1:], columns, change):
                     found += 1
                     conn.execute("PRAGMA secure_delete=ON")
                     _rewrite(conn, name, row[0], changed)

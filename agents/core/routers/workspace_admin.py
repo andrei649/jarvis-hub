@@ -28,12 +28,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import audit, auth, db, identity, notifications
 from agents.core.workspace.auth import WsAdmin
 from agents.core.workspace.db import Db, tx
 from agents.core.workspace.errors import WorkspaceError
 from agents.core.workspace.http import (
     MAX_ID,
+    as_edited,
     invalid,
     offload,
     optional_bool,
@@ -384,7 +387,7 @@ def _check_unique_name(conn: sqlite3.Connection, name: str, *, exclude: int | No
 @router.get("/admin/departments")
 def list_departments(admin: WsAdmin, conn: Db) -> JSONResponse:
     """Every department, archived included, with member/document/report/conversation counts."""
-    return ws_json({"departments": _department_rows(conn)})
+    return ws_json({"departments": scrub_record(_department_rows(conn))})      # H495
 
 
 @router.post("/admin/departments")
@@ -408,7 +411,7 @@ async def create_department(request: Request, admin: WsAdmin, conn: Db) -> JSONR
             audit.record(conn, actor=admin, action="department.created", target_type="department",
                          target_id=dept_id, department_id=dept_id, ip=auth.client_ip(request),
                          details={"name": name, "slug": slug})
-        return ws_json(_department(conn, dept_id), 201)
+        return ws_json(scrub_record(_department(conn, dept_id)), 201)
 
     return await offload(_sync_1)
 
@@ -430,6 +433,8 @@ async def update_department(request: Request, department_id: DepartmentId, admin
     def _sync_1():
         with tx(conn):
             current = _department(conn, department_id)
+            for key in changes:
+                changes[key] = as_edited(key, current[key], changes[key])
             if changes["name"] is not None:
                 _check_unique_name(conn, changes["name"], exclude=department_id)
             fields = [key for key, value in changes.items() if value is not None and value != current[key]]
@@ -449,7 +454,7 @@ async def update_department(request: Request, department_id: DepartmentId, admin
                 audit.record(conn, actor=admin, action="department.updated", target_type="department",
                              target_id=department_id, department_id=department_id, ip=ip,
                              details={"fields": fields})
-        return ws_json(_department(conn, department_id))
+        return ws_json(scrub_record(_department(conn, department_id)))
 
     return await offload(_sync_1)
 
@@ -572,7 +577,7 @@ def list_audit(
     """Newest-first audit page; pass ``next_before_id`` back as ``before_id`` for more."""
     rows = _audit_rows(conn, actor_id=actor_id, action=action, since=since, until=until,
                        before_id=before_id, limit=limit)
-    items = [_audit_item(row) for row in rows]
+    items = scrub_record([_audit_item(row) for row in rows])       # H495: also what an earlier version wrote
     next_before = items[-1]["id"] if len(items) == limit else None
     return ws_json({"items": items, "next_before_id": next_before})
 
@@ -603,9 +608,9 @@ def export_audit(
                      "hash"])
     for row in reversed(rows):
         writer.writerow([csv_cell(value) for value in (
-            row["id"], _iso(row["ts"]), row["ts"], row["actor_user_id"], row["actor_email"],
+            row["id"], _iso(row["ts"]), row["ts"], row["actor_user_id"], scrub_stored_text(row["actor_email"]),
             row["actor_name"], row["action"], row["target_type"], row["target_id"],
-            row["department_id"], row["ip"], row["details_json"], row["hash"],
+            row["department_id"], row["ip"], scrub_stored_text(row["details_json"]), row["hash"],
         )])
     filename = f"nerva-audit-{datetime.fromtimestamp(db.now(), tz=UTC).strftime('%Y%m%d-%H%M%S')}.csv"
     return Response(buffer.getvalue().encode("utf-8"), media_type="text/csv; charset=utf-8",

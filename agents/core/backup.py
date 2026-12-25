@@ -104,6 +104,7 @@ from agents.core.lifecycle_ledger import DIR_NAME as LIFECYCLE_DIR
 from agents.core.paths import data_root
 from agents.core.profile_endpoint import FILE as PROFILE_ENDPOINT_FILE
 from agents.core.secrets import SecretStore, SecretStoreError, _looks_like_fernet_key
+from agents.core.security import earlier_text
 
 logger = logging.getLogger("jarvis.backup")
 
@@ -1457,6 +1458,7 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
             _put_back_live_state(target, *keep)
     if keep is not None:
         result["kept_live"] = list(_LIVE_STATE_DIRS) + [d for d in untouched if d not in _NEVER_RESTORED]
+    earlier_text.again(target)          # H495: these files may be from before credentials were masked
     return result
 
 
@@ -1472,7 +1474,9 @@ def unpack_new_root(archive: str, target_root: str, key: Optional[str] = None) -
         raise FileNotFoundError(f"backup not found: {arc}")
     target = Path(target_root)
     target.mkdir(mode=0o700)          # FileExistsError: never into an existing root
-    return _restore_into(arc, target, key)
+    result = _restore_into(arc, target, key)
+    earlier_text.again(target)
+    return result
 
 
 def _keep_live_state(target: Path) -> tuple[Path, dict[str, bool]]:

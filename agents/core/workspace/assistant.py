@@ -32,6 +32,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import retrieval
 from agents.core.workspace.errors import WorkspaceError
 
@@ -296,13 +297,14 @@ class AnswerPlan:
 
 
 def _history(conn: sqlite3.Connection, conversation_id: int,
-             before_message_id: int) -> list[sqlite3.Row]:
+             before_message_id: int) -> list[dict[str, str]]:
     rows = conn.execute(
         "SELECT role, content FROM messages WHERE conversation_id = ? AND id < ? "
         "AND status = 'complete' ORDER BY id DESC LIMIT ?",
         (conversation_id, before_message_id, HISTORY_MESSAGES),
     ).fetchall()
-    return list(reversed(rows))
+    # H495: what an earlier version had kept as it was typed is read masked, like what is kept now.
+    return [{"role": row["role"], "content": scrub_stored_text(row["content"])} for row in reversed(rows)]
 
 
 # A fixed report chat keeps its original source. An ordinary chat may use a

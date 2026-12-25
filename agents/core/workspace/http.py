@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import Receive, Scope, Send
 
+from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.workspace.errors import WorkspaceError
 
 
@@ -88,6 +89,18 @@ def invalid(field: str, reason: str, message: str = "") -> WorkspaceError:
     """A ``422 invalid_request`` naming *field* and a machine *reason*."""
     return WorkspaceError("invalid_request", message or f"{field}: {reason}", 422,
                           field=field, reason=reason)
+
+
+def as_edited(field: str, stored: str | None, edited: str | None) -> str | None:
+    """*edited*, the text of a form that was shown with its credentials masked (H495), with each mask
+    that is still in its place put back to what it stands for in *stored*. ``422 masked_text`` for one
+    that stands for nothing there: it must not be kept as if it were the credential."""
+    if edited is None:
+        return None
+    try:
+        return restore_edit(stored or "", edited)
+    except MaskedEdit:
+        raise invalid(field, "masked_text", f"{field}: type the hidden value again, or take it out") from None
 
 
 def _is_json_content_type(request: Request) -> bool:
