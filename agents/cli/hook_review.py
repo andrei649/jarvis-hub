@@ -20,13 +20,18 @@ CARDS = "/autonomy/approvals?kind=hooks.define&postponed=true"
 
 ANSWERS = {"accept": "allowed: the hub switches it on within a minute, unless its files changed since the card was made",
            "reject": "not allowed", None: "still waits, and does not run"}
+ELSEWHERE = "answered elsewhere meanwhile: `nerva hooks list` shows its state"
+
+
+def _waiting_cards(client: Any) -> set:
+    return {task.get("id") for task in (client.get(CARDS) or {}).get("pending") or []}
 
 
 def run(ns: argparse.Namespace, ctx: Any) -> int:
     client = ctx.client()
     # The card of a hook that was removed since, or asked for again, is not one to answer.
     asked = {row.get("task_id"): row for row in (client.get("/api/hooks") or {}).get("hooks") or [] if row.get("pending_card")}
-    cards = {task.get("id") for task in (client.get(CARDS) or {}).get("pending") or []}
+    cards = _waiting_cards(client)
     waiting = {ident: row for ident, row in asked.items() if type(ident) is int and ident in cards}
     if not waiting:
         ctx.say("no hook waits for your approval")
@@ -36,7 +41,11 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
                       "so nothing was approved.\n")
         return 1
     decided = decide_queued(ctx, list(waiting), listed_at=CARDS)
+    # One left without an answer here may have been accepted in the HUD while this one asked.
+    unanswered = set(waiting) - set(decided)
+    elsewhere = unanswered - _waiting_cards(client) if unanswered else set()
     for ident, row in waiting.items():
         answer = decided.get(ident) if decided.get(ident) in ANSWERS else None
-        ctx.say(f"{card_safe(row.get('id'))}  {card_safe(row.get('event'))}  {ANSWERS[answer]}")
-    return 0 if set(decided) >= set(waiting) and "defer" not in decided.values() else 1
+        ctx.say(f"{card_safe(row.get('id'))}  {card_safe(row.get('event'))}  "
+                f"{ELSEWHERE if ident in elsewhere else ANSWERS[answer]}")
+    return 0 if unanswered <= elsewhere and "defer" not in decided.values() else 1

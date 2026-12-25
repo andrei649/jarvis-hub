@@ -49,7 +49,8 @@ def owner(hub, tmp_path):  # noqa: F811
         def nerva(self, *words, typed=None):
             out, err = io.StringIO(), io.StringIO()
             ctx = nerva.Context(environ={}, out=out, err=err, client_factory=lambda _env: Client(hub),
-                                inp=io.StringIO() if typed is None else Terminal(typed))
+                                inp=io.StringIO() if typed is None else
+                                typed if isinstance(typed, Terminal) else Terminal(typed))
             return nerva.main(list(words), context=ctx), out.getvalue(), err.getvalue()
 
         def status(self, *expected):
@@ -123,6 +124,22 @@ def test_a_postponed_hook_is_asked_about_again_until_it_gets_an_answer(hub, owne
     code, _out, shown = owner.nerva("hooks", "review", typed="a\n")
     assert code == 0 and str(owner.scripts[0]) in shown and str(owner.scripts[1]) not in shown
     assert owner.status("active", "pending", "pending") == ("active", "pending", "pending")
+
+
+def test_a_hook_answered_elsewhere_during_the_review_is_not_said_to_wait(hub, owner):  # noqa: F811
+    [ident] = [row["task_id"] for row in hub.get("/api/hooks").json()["hooks"] if row["id"] == owner.ids[0]]
+
+    class AcceptedInTheHud(Terminal):
+        def readline(self, *args):
+            hub.post(f"/autonomy/tasks/{ident}/decision", json={"action": "accept"})
+            return super().readline(*args)
+
+    code, out, _shown = owner.nerva("hooks", "review", typed=AcceptedInTheHud("r\nr\n\n"))
+    assert owner.status("active", "pending", "pending") == ("active", "pending", "pending")
+    first, second, third = out.splitlines()
+    assert first == f"{owner.ids[0]}  tool.before  answered elsewhere meanwhile: `nerva hooks list` shows its state"
+    assert second.endswith("  not allowed") and third.endswith("  still waits, and does not run")
+    assert code == 1                                       # the third one still waits
 
 
 @pytest.fixture
