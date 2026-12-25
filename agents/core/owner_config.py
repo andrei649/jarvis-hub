@@ -55,11 +55,14 @@ from urllib.parse import urlsplit
 logger = logging.getLogger("jarvis.owner_config")
 
 NOW, SOON, ACTION, TASK, RESTART = "now", "soon", "next_action", "next_task", "restart"
+TOOLS = "next_message"
 #: What each answer means, for the hub that is running.
 APPLIES_TEXT = {
     NOW: "in effect now",
     SOON: "a running hub picks it up within 30 s",
     ACTION: "a running hub holds its next action to it",
+    TOOLS: ("a chat has the new tools from its next message on; a tool taken away is refused from its next call on, "
+            "in a running turn or script and in a request that waits for approval"),
     TASK: "next local task unless overridden. Check nerva config task-models",
     RESTART: "restart the hub to apply it",
 }
@@ -91,8 +94,24 @@ RESTART_SETTINGS = frozenset({
 })
 
 
-def setting_applies(category: str, key: str, kind: str = "") -> str:
-    """When a running hub takes a change of this setting (a key of :data:`APPLIES_TEXT`)."""
+#: H672 — what a model is offered and may call. Read at every message and before every call, from
+#: the store itself, so a change made in the terminal counts as soon as one made in the HUD.
+TOOL_SETTINGS = frozenset({
+    ("llm", "tool_loop_enabled"), ("llm", "guest_tools"), ("llm", "channel_tools"), ("llm", "custom_toolsets"),
+    ("llm", "inbound_actuation"), ("llm", "internal_actuation"), ("llm", "kanban"),
+    ("llm", "kanban_network_attachments"),
+})
+#: Tools whose switch registers them at a start; switched off, they are refused at once.
+_SCRIPT_TOOLS = frozenset({("llm", "execute_code"), ("llm", "delegate_task")})
+
+
+def setting_applies(category: str, key: str, kind: str = "", value: Any = None) -> str:
+    """When a running hub takes a change of this setting (a key of :data:`APPLIES_TEXT`).
+    *value*, when it is known, tells switching a tool off (at once) from switching it on."""
+    if (category, key) in TOOL_SETTINGS or ((category, key) in _SCRIPT_TOOLS and value is False):
+        return TOOLS
+    if category == "plugins" and kind == "toggle" and value is False:
+        return SOON                 # H672: a running hub closes its gate when it reads the switch
     if category == "llm" and key in ("auxiliary_models", "auxiliary_fallbacks"):
         return TASK
     if ((category, key) in RESTART_SETTINGS or category == "loadset"

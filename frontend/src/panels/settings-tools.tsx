@@ -84,9 +84,24 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const retentionKept = (r: any): string =>
   Array.isArray(r?.retention_kept) && r.retention_kept.length ? ` · ${r.retention_kept.join(', ')} kept (needs approval)` : '';
 
+const NAMES_SHOWN = 6;
+/** H672 — when the settings just written count, in the hub's own words, one line a moment:
+    "in effect now: a, b". What waits for a restart has a line of its own (`restart_required`). */
+export function whenItCounts(answers: any[]): string[] {
+  const byText = new Map<string, string[]>();
+  for (const r of answers) {
+    for (const [name, row] of Object.entries<any>(r?.applies && typeof r.applies === 'object' ? r.applies : {})) {
+      if (typeof row?.text !== 'string' || row.when === 'restart') continue;
+      byText.set(row.text, [...(byText.get(row.text) || []), name]);
+    }
+  }
+  return [...byText].map(([text, names]) => `${names.slice(0, NAMES_SHOWN).join(', ')}${
+    names.length > NAMES_SHOWN ? ` and ${names.length - NAMES_SHOWN} more` : ''}: ${text}`);
+}
+
 /** H268 — " · restart the hub to apply: a, b": the settings just written that only a start reads. */
-const atRestart = (r: any): string =>
-  Array.isArray(r?.restart_required) && r.restart_required.length ? ` · restart the hub to apply: ${r.restart_required.join(', ')}` : '';
+const atRestart = (r: any): string => whenItCounts([r]).map((line) => ` · ${line}`).join('')
+  + (Array.isArray(r?.restart_required) && r.restart_required.length ? ` · restart the hub to apply: ${r.restart_required.join(', ')}` : '');
 
 /** What a reset would change, from the hub's dry run: one line per setting (the first
     few), and the secrets it keeps and the settings the posture still forces. */

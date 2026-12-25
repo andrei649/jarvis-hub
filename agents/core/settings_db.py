@@ -350,7 +350,7 @@ DEFAULTS: list[dict[str, Any]] = [
          label="Model operating guidance: enabled, independent flags, per-agent overrides and channel presentation", kind="json"),
     # Native execute_code remains owner opt-in. Sessions follow that switch by default;
     # the image is needed only for persistent Docker kernels, not one-shot execution.
-    dict(category="llm", key="execute_code", value=False, label="Offer native code execution to the owner", kind="toggle"),
+    dict(category="llm", key="execute_code", value=False, label="Offer native code execution to the owner (on: restart to apply; off: at once)", kind="toggle"),
     # H400: off = delegate_task is not registered (read at composition: restart to apply).
     dict(category="llm", key="delegate_task", value=False, label="Offer delegate_task to the owner's operator turns: the model starts isolated sub-agents (on: restart to apply; off: at once; refused while the Action Kernel is on)", kind="toggle"),
     dict(category="llm", key="execute_code_sessions", value=True, label="Keep native code variables across cells when enabled", kind="toggle"),
@@ -869,6 +869,12 @@ def _store_identity() -> tuple | None:
         parts.append((st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
                      if st.st_size else None)
     return tuple(parts) if parts[0] else None
+
+
+def store_identity() -> tuple | None:
+    """H672 — changes when a write reached the store, from this process or another one; None
+    when that cannot be told."""
+    return _store_identity()
 
 
 def _require_readable_store() -> None:

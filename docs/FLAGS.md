@@ -1821,7 +1821,10 @@ family, and it is read at composition time, so switching it on needs a restart t
 **OFF:** `register_code_tools` is a no-op — **`execute_code` does not exist on the
 ToolRPC allowlist at all**, so no profile can offer it and no turn can name it. Off has
 to mean absent rather than present-and-refusing: a tool the model can see but never use
-costs context on every turn and teaches it to keep trying.
+costs context on every turn and teaches it to keep trying. Switching it on is read at
+composition (restart to apply). Switched off on a running hub, it is no longer offered from
+the next message, a new call is refused, and a script that is running gets
+`permission_revoked` for every further tool call (H672).
 
 **ON:** the model may submit one Python script that runs in the sandbox, where
 `jarvis_tool_call(name, args)` reaches tools over the existing file-RPC bridge. The
@@ -1862,7 +1865,8 @@ A call already in flight is refused on its next tool call.
 **OFF:** `register_delegate_tool` is a no-op — `delegate_task` is not on the ToolRPC
 allowlist, so no profile can offer it. Turned off on a running hub, it is no longer
 offered from the next turn, and a call that still reaches it is refused
-(`delegate_task_disabled`). The owner's `/api/subagents` routes work as before.
+(`delegate_task_disabled`). A sub-agent that is running gets no further tool call through
+(H672). The owner's `/api/subagents` routes work as before.
 
 **ON:** in the owner's own operator turn (the web HUD, the local voice loop) the model
 may hand up to 16 self-contained tasks to isolated sub-agents and wait for their
@@ -2937,7 +2941,9 @@ narrows it by the channel the turn came in on:
 - **Where it applies.** The model's offer and the re-check before each of the model's
   calls read it: a call outside the list is refused as `tool_not_allowed`. The reach of an
   `execute_code` script reads it too, and there such a call is refused as
-  `tool_not_offered`. A room member's remote call (channel `room_peer`) does not read it:
+  `tool_not_offered`, or as `permission_revoked` when the list changed while the script ran.
+  A request that waits for approval is held to the list as it is when you accept it (H672).
+  A room member's remote call (channel `room_peer`) does not read it:
   the room's own tool grant and what a guest may be offered decide that call. Actions that
   call a tool directly, such as HUD and API routes, quick commands and capability actions,
   do not read it either.

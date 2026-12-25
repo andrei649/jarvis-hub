@@ -88,6 +88,7 @@ an unreadable or malformed channel table offers nothing on any channel.
 from __future__ import annotations
 
 import fnmatch
+import logging
 import os
 import re
 import threading
@@ -105,6 +106,8 @@ from agents.core.action_origin import (
 from agents.core.env_config import resolve_spellings
 from agents.core.principal import PRIVATE, audience_of
 
+logger = logging.getLogger("jarvis.tool_profiles")
+
 SURFACE_OPERATOR = "operator"
 SURFACE_INBOUND = "inbound"
 SURFACE_INTERNAL = "internal"
@@ -119,6 +122,9 @@ DEFAULT_GUEST_TOOLS: tuple[str, ...] = ("echo", "time", "todo")
 #: H400 — the model's sub-agent tool and the switch it is offered under (read per offer).
 DELEGATE_TOOL = "delegate_task"
 DELEGATE_SETTING = "llm.delegate_task"
+#: H672: a script tool switched off is off at the next call; its registration goes at the next start.
+LOOP_SETTING = "llm.tool_loop_enabled"
+SCRIPT_TOOL, SCRIPT_SETTING = "execute_code", "llm.execute_code"
 #: The model-facing prefix of a bridged third-party MCP tool (H557).
 MCP_TOOL_PREFIX = "mcp__"
 
@@ -348,6 +354,13 @@ def _flag(settings: Callable[[str, Any], Any], key: str) -> bool:
         return settings(key, False) is True
     except Exception:
         return False
+
+
+def _switched_off(settings: Callable[[str, Any], Any], key: str) -> bool:
+    try:
+        return settings(key, None) is False
+    except Exception:
+        return True
 
 
 def guest_tool_names(settings: Callable[[str, Any], Any]) -> tuple[str, ...]:
@@ -649,6 +662,7 @@ def resolve_tools(
     check_cache: CheckFnCache | None = None,
     bypass_check_cache: bool = False,
     reasons: dict[str, str] | None = None,
+    in_scope: bool = True,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Split *tools* (ToolRPC metadata rows) into the ones this posture offers and the
     names it withholds. The agent's own patterns can only narrow the posture, and so can
@@ -658,7 +672,9 @@ def resolve_tools(
     owner's is not offered them. ``check_fns`` (H295) probes per-tool backend availability
     with ~30 s TTL caching and a ~60 s last-known-good grace window. ``reasons`` (H030),
     when given, receives the code of the first rule that withheld each tool, recorded by
-    this same pass so it cannot disagree with the offer; it changes nothing else."""
+    this same pass so it cannot disagree with the offer; it changes nothing else.
+    ``in_scope=False`` (H672) leaves out the job or sub-agent scope this code happens to run in:
+    the caller asked about is another one."""
     from .job_toolsets import allows
     guest_names = guest_tool_names(settings)
     patterns = agent_tool_patterns(agent_patterns, settings)
@@ -671,11 +687,13 @@ def resolve_tools(
         name = str(tool.get("name") or "")
         # Each rule runs only while every rule before it allowed the tool (a backend is
         # never probed for a tool the posture already refused); the first refusal stands.
-        refusal = "job_toolset" if not allows(name) else _posture_refusal(
+        refusal = "job_toolset" if in_scope and not allows(name) else _posture_refusal(
             posture, tool, settings, guest_names)
         if refusal is None and name == DELEGATE_TOOL and not _flag(settings, DELEGATE_SETTING):
             # H400 (M1): the owner's switch is read at every offer, not only at boot.
             refusal = f"switched_off:{DELEGATE_SETTING}"
+        if refusal is None and name == SCRIPT_TOOL and _switched_off(settings, SCRIPT_SETTING):
+            refusal = f"switched_off:{SCRIPT_SETTING}"
         if refusal is None and name.startswith("kanban_"):
             from .kanban.runtime import offer_allowed
             if not offer_allowed(
@@ -733,6 +751,7 @@ WITHHELD_REASONS: dict[str, str] = {
     "channel_list": "this channel's list in llm.channel_tools leaves it out",
     "backend_unavailable": ("its backend is not available on this hub right now "
                             "(execute_code needs a Docker or WASM sandbox, a2a_* a configured peer)"),
+    "not_registered": "it is no longer installed or connected on this hub",
     "profile": "the turn's tool profile leaves it out",
     "unavailable": "the offer could not be resolved, so nothing is offered",
 }
@@ -769,7 +788,10 @@ class ToolProfileResolver:
                     | Callable[[], Mapping[str, Callable[[], bool]]] | None) = None,
         check_cache: CheckFnCache | None = None,
         bypass_check_cache: Callable[[], bool] | None = None,
+        as_stored: Callable[[], None] | None = None,
     ) -> None:
+        #: H672 — brings *settings* up to what the store holds now, before each decision.
+        self._as_stored = as_stored
         self._settings = settings
         self._agent_patterns = agent_patterns
         self._principal = principal
@@ -795,9 +817,52 @@ class ToolProfileResolver:
             origin = INBOUND_ACTION_ORIGIN
         return classify_turn(principal, origin)
 
+    def _freshen(self) -> None:
+        if self._as_stored is not None:
+            try:
+                self._as_stored()
+            except Exception:
+                logger.warning("the stored settings could not be compared; the last ones hold", exc_info=True)
+
+    def authority(self, agent_id: str, tool: str) -> dict[str, Any]:
+        """H672 — who asks for *tool* in this turn, to be kept beside a card it queues."""
+        from .live_changes import authority_of
+
+        try:
+            shared = bool(self._shared_session())
+        except Exception:
+            shared = True
+        return authority_of(tool, agent_id, self.posture(), shared_session=shared, loop=True)
+
+    def refusal_for(self, authority: Mapping[str, Any], row: Mapping[str, Any]) -> str | None:
+        """H672 — the rule that keeps *row*'s tool from the caller *authority* describes as the
+        settings are NOW (a :data:`WITHHELD_REASONS` code), or None while it is still theirs.
+        Whether the tool's backend answers is not a permission and is not asked here."""
+        self._freshen()
+        if authority.get("loop") and not _flag(self._settings, LOOP_SETTING):
+            return f"switched_off:{LOOP_SETTING}"
+        under = authority.get("under")
+        if under:                           # a sub-agent: its parent's call, then its parent's tool
+            rule = (self.refusal_for(under, {"name": under["tool"], "gated": False})
+                    or self.refusal_for({**under, "tool": row["name"]}, row))
+            if rule is not None:
+                return rule
+        try:
+            patterns = self._agent_patterns(str(authority["agent"]))
+        except Exception:
+            patterns = ()
+        reasons: dict[str, str] = {}
+        offered, _withheld = resolve_tools(
+            [row], posture=ToolPosture(str(authority["surface"]), str(authority["principal"]),
+                                       str(authority["channel"])),
+            agent_patterns=patterns, settings=self._settings,
+            shared_session=authority["shared_session"] is not False, reasons=reasons, in_scope=False)
+        return None if offered else next(iter(reasons.values()), "unavailable")
+
     def __call__(
         self, agent_id: str, tools: Sequence[Mapping[str, Any]],
     ) -> tuple[list[Mapping[str, Any]], ProfileDecision]:
+        self._freshen()
         posture = self.posture()
         try:
             patterns = self._agent_patterns(agent_id)

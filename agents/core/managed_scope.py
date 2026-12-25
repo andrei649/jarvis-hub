@@ -465,6 +465,23 @@ def _env_lock(environ: Mapping[str, str]) -> tuple[str | None, str | None]:
     return f"this installation is managed by {value[:80]}: change the configuration through it", source
 
 
+def config_signature(environ: Mapping[str, str] | None = None) -> tuple:
+    """H672 — changes when a file that can pin a setting or an agent does. Never raises."""
+    env = _source_env(environ)
+    directory, _explicit = managed_dir(env)
+    if directory is None:
+        return ()
+    profile = _profile(env)
+    folders = [directory, *([directory / PROFILES_DIR / profile] if profile else [])]
+    seen = []
+    for folder in folders:
+        try:
+            seen.append(_signature((folder / CONFIG_FILE).stat()))
+        except OSError:
+            seen.append(None)
+    return tuple(seen)
+
+
 def scope(environ: Mapping[str, str] | None = None) -> Scope:
     """The managed layer for *environ* (default: this process), read now."""
     env = _source_env(environ)

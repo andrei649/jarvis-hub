@@ -1279,7 +1279,7 @@ from git history into `*.local.md`).
 Above every persona sits one shared **behaviour contract**, `agents/_identity/IDENTITY.md` (H670):
 reply sizing, earned depth, the named prohibitions and the anti-sycophancy line. Every agent's
 system prompt starts with it (`Agent.system_prompt()`); it goes through the same injection scan
-as a SOUL with its own 4,000-character cap, is re-read at a compaction boundary (a file that
+as a SOUL with its own 4,000-character cap, is re-read with the personas (below; a file that
 cannot be read keeps the contract in force), is recorded in the prompt VC as `_identity`
 (diffable; what is served is the file), is an instruction file for the file tools' approval
 class, and is overridden per install by `<data home>/souls/IDENTITY.local.md` (or a
@@ -1296,9 +1296,20 @@ across a line break with the same spellings it reads within a line, so a phrase 
 next line is caught even with a blank or zero-width character where a space was, or in fullwidth
 letters. Your file on disk is never changed: for a persona the hub log names the file and the rules
 that matched, `GET /api/agents/{id}/soul` reports the verdict beside your text, and the fixed file
-is used from the next compaction boundary or restart. The same text in a project's `AGENTS.md`,
+is used from the next message on, or, with `memory.context_compression` on, from the next compaction,
+new conversation or restart (H672, `live_changes.personas_at_turn_start`). The same text in a project's `AGENTS.md`,
 `CLAUDE.md`, `.cursorrules` or `.cursor/rules/*.mdc` keeps that whole file out of the turn, and a
 `HEARTBEAT.md` whose settings carry it is not scheduled.
+
+**Changes in a running hub (H672).** `agents/core/live_changes.py` holds the three parts:
+what a tool call was asked under, the persona refresh at a message, and the plugins a settings write
+switches off. `Orchestrator.settings_as_stored` compares the settings store's files and the administrator's
+(a few `stat` calls) at a turn's start and before a tool is offered or runs, so a write by another process counts
+without the 30 s watcher. `ToolProfileResolver.refusal_for(authority, row)` judges a recorded caller
+by the settings of the moment; it is asked for a script's calls (`SandboxInvocation.still_allowed`),
+a sub-agent's or a job's (`job_toolsets.still_allows`) and an approved card's
+(`ToolRPCServer.execute`, with the caller from `task_tool_authority` in the approval queue). It only
+refuses: the offer the turn began with stays the ceiling. A record that cannot be read refuses.
 
 ### Switch personality per conversation (`/personality`, H592)
 

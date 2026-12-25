@@ -2925,9 +2925,13 @@ class JobRunner:
         from .jobs_guard import job_turn_scope, loaded_source_taint, owner_search_scope
 
         policy = self._job_tool_policy(job.options)
+
+        def still_permitted(name: str) -> bool:      # H672: a tool set switched off stops a running job's next call
+            return name in self._job_tool_policy(job.options).allowed_names
+
         # H457: a turn that reads another job's output, a tainted one of its own, or the task lists, is
         # authorized as tainted; what this turn reads decides how its own reply is kept.
-        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
+        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names, still=still_permitted), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
               loaded_source_taint(foreign), turn_reads_scope() as reads, through_door("job-turn"),
               owner_search_scope(str(job.action.get("prompt") or ""),

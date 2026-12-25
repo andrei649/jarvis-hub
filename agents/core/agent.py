@@ -690,7 +690,7 @@ class Agent:
         try:
             fresh = read_identity(path)
         except Exception:
-            logger.warning("identity contract could not be re-read at a compaction boundary; "
+            logger.warning("identity contract could not be re-read at a session boundary; "
                            "keeping the last-good one", exc_info=True)
             self._identity_kept = True
             return False
@@ -702,7 +702,7 @@ class Agent:
         moved = fresh["content"] != in_force.get("content", "")
         self.identity = fresh
         if moved:
-            logger.info("identity contract for agent %s rebuilt at a compaction boundary "
+            logger.info("identity contract for agent %s rebuilt at a session boundary "
                         "(%d chars; flags=%s, blocked=%s)", self.id, len(fresh["content"]),
                         fresh["flags"], fresh["blocked"])
         return moved
@@ -816,6 +816,25 @@ class Agent:
                 return PromptRefresh(text=out.text, changed=False, reason="failed-open")
         return out
 
+    def persona_waits(self) -> bool:
+        """H672 — whether the persona or the shared contract on disk is not the text in use.
+        Reads only: what a later :meth:`refresh_soul` decides is not changed by asking."""
+        soul_path = soul_path_for(self.id)
+        try:
+            signature = _soul_signature(soul_path)
+            if ((signature is None or signature != getattr(self, "_soul_stamp", None))
+                    and self._read_soul(quiet=True, path=soul_path)["content"] != self.soul.get("content", "")):
+                return True
+        except FileNotFoundError:
+            pass                                # a missing persona is kept, not waited for
+        path = identity_path()
+        signature = _soul_signature(path) if path.exists() else None
+        if signature is not None and signature == getattr(self, "_identity_stamp", None):
+            return False
+        fresh = read_identity(path)
+        return (not fresh.get("missing") and not fresh.get("error")
+                and fresh["content"] != (getattr(self, "identity", None) or {}).get("content", ""))
+
     def _refresh_persona(self):
         """H672 — re-read the persona at a compaction boundary; fails OPEN.
 
@@ -849,7 +868,7 @@ class Agent:
             if not self.soul:
                 return PromptRefresh(text=in_force, changed=False, reason="identical")
             logger.warning(
-                "SOUL for agent %s is absent at a compaction boundary (%s); keeping the "
+                "SOUL for agent %s is absent at a session boundary (%s); keeping the "
                 "last-good persona", self.id, soul_path,
             )
             return PromptRefresh(text=in_force, changed=False, reason="failed-open")
@@ -874,7 +893,7 @@ class Agent:
             self.soul = fresh
             self._announce_soul_verdict(fresh)
             logger.info(
-                "SOUL for agent %s rebuilt at a compaction boundary (%d chars; flags=%s, "
+                "SOUL for agent %s rebuilt at a session boundary (%d chars; flags=%s, "
                 "blocked=%s, truncated=%s)",
                 self.id, len(fresh["content"]), fresh["flags"], fresh["blocked"], fresh["truncated"],
             )

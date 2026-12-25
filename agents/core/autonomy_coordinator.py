@@ -2059,6 +2059,9 @@ class AutonomyCoordinator:
 
         def _agent_tool_patterns(agent_id):
             config = getattr(self._orch, "config", None)
+            live = getattr(config, "live_tools", None)       # H672: the list as the file says now
+            if callable(live):
+                return live(agent_id)
             agents = getattr(config, "agents", None) or {}
             return getattr(agents.get(agent_id), "tools", None)
 
@@ -2120,6 +2123,7 @@ class AutonomyCoordinator:
         register_code_tools(
             server,
             available=_execute_code_usable,
+            refusal_for=lambda who, row: self._tool_profile.refusal_for(who, row),     # H672, wired below
             sandbox=lambda: getattr(self._orch, "sandbox", None),
             settings=_get_setting,
             agent_patterns=_agent_tool_patterns,
@@ -2166,6 +2170,7 @@ class AutonomyCoordinator:
             agent_patterns=_agent_tool_patterns,
             principal=_turn_principal,
             shared_session=_on_shared_session,
+            as_stored=getattr(self._orch, "settings_as_stored", None),   # H672: another process's write counts
             check_fns=server.availability_checks,  # H294: what each registrar declared
             bypass_check_cache=_browser_session_bound,
         )
@@ -2358,10 +2363,15 @@ class AutonomyCoordinator:
             tool_profile=_profile_and_note_offer,
             guidance_context=_guidance_context,
             execution_profile=tool_profile,
+            authority=tool_profile.authority,
             # G8 (H585) — a large offer's MCP tools go behind tool_search/tool_call; the
             # loop unwraps a bridge call before any gate, so authority is unchanged.
             tool_search=lambda: tool_search_config(_get_setting),
         )
+        # H672 — an approved call is judged once more by the settings of the moment it runs,
+        # for the caller recorded with its card.
+        server.refusal_for = tool_profile.refusal_for
+        server.asked_under = self._asked_under
         bind_external_orchestrator_attribute(self._orch, "tool_rpc", server)
         bind_external_orchestrator_attribute(self._orch, "agent_tool_runtime", runtime)
         self._bind_job_intake()
@@ -2411,6 +2421,12 @@ class AutonomyCoordinator:
         for agent in getattr(self._orch, "agents", {}).values():
             agent.tool_runtime = runtime
         return runtime
+
+    def _asked_under(self, task):
+        """H672 — who asked for the tool call *task* holds, as the queue recorded it."""
+        read = getattr(getattr(self._orch, "autonomy_queue", None), "tool_authority", None)
+        ident = getattr(task, "id", None)
+        return read(ident) if callable(read) and type(ident) is int else None
 
     def _session_kernels(self, get_setting):
         """Compose the K2 kernel manager, or None when it cannot be real.
@@ -3346,8 +3362,23 @@ def make_subagent_runner(orch):
         # own bound, and it expires with this block, so a tool call that outlives a
         # cancelled child is refused. No allowlist handed in is no tools, never all.
         allowed = frozenset(tools) if tools is not None else frozenset()
-        with provider_failure_scope() as failures, steering_scope(steer, agent_id=picked), \
-                delegate_scope(), toolset_scope(allowed), child_turn_scope(session_id):
+        # H672 — and it loses what its parent loses while it runs. The parent is the
+        # delegate_task call this runner was started in; one the owner started has none.
+        from .live_changes import asked_now, sub_agent_of
+
+        parent = asked_now()
+        parent = parent if parent is not None and parent["tool"] == "delegate_task" else None
+        server = getattr(orch, "tool_rpc", None)
+        refusal_for = getattr(server, "refusal_for", None) if parent is not None else None
+
+        def still(name):
+            row = {"name": name, "gated": server.is_gated(name)}
+            return (refusal_for(parent, {"name": parent["tool"], "gated": False})
+                    or refusal_for({**parent, "tool": name}, row)) is None
+
+        with sub_agent_of(parent), provider_failure_scope() as failures, steering_scope(steer, agent_id=picked), \
+                delegate_scope(), toolset_scope(allowed, still=still if refusal_for else None), \
+                child_turn_scope(session_id):
             if current_selection() is not None:
                 router = getattr(orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):

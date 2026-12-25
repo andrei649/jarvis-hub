@@ -44,7 +44,9 @@ between two model iterations, and it is deliberate: a fold is itself a
 transcript rebuild, and the governance clause wants a revocation to land before
 the loop ends. "Mid-turn is the wrong place" above therefore reads as *between
 two folds*: there the registry is not consulted at all, and the model's plan
-stands on the set it was given.
+stands on the set it was given. A tool that is taken away is refused all the same,
+before each call, and a hub without context compression takes up a changed persona at
+the next message: both live in ``live_changes``.
 """
 
 from __future__ import annotations

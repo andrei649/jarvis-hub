@@ -60,6 +60,7 @@ from agents.core.autonomy.mediation import (
     verify_receipt,
 )
 from agents.core.env_config import env_str
+from agents.core.live_changes import asked_under
 from agents.core.paths import data_path
 
 from ..security.log_redaction import scrub_record
@@ -650,6 +651,10 @@ class TaskQueue:
         # is run later, by another tick, boot or process. No row: it was asked in no room.
         self._conn.execute("CREATE TABLE IF NOT EXISTS task_rooms "
                            "(task_id INTEGER PRIMARY KEY, room_id TEXT NOT NULL)")
+        # H672 — who asked for the tool a card would run (agent, surface, caller), written with
+        # the card: when it runs, the settings of that moment are asked again for that caller.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS task_tool_authority "
+                           "(task_id INTEGER PRIMARY KEY, authority TEXT NOT NULL)")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_ask_context (
                 task_id INTEGER PRIMARY KEY,
@@ -1464,6 +1469,25 @@ class TaskQueue:
         if room:
             self._conn.execute("INSERT INTO task_rooms (task_id, room_id) VALUES (?, ?)", (task_id, room))
 
+    def _record_tool_authority_locked(self, task_id: int, kind: str, payload: Mapping) -> None:
+        authority = asked_under(kind, payload)
+        if authority is not None:
+            self._conn.execute("INSERT INTO task_tool_authority (task_id, authority) VALUES (?, ?)",
+                               (task_id, json.dumps(authority, sort_keys=True)))
+
+    def tool_authority(self, task_id: int) -> dict | None:
+        """H672 — who asked for the tool call *task_id* holds, or None when no turn's tool offer
+        was behind it. Raises when it cannot be read: that is not "nobody in particular"."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT authority FROM task_tool_authority WHERE task_id=?", (int(task_id),)).fetchone()
+        if row is None:
+            return None
+        value = json.loads(row[0])
+        if not isinstance(value, dict):
+            raise ValueError("the record of who asked is not readable")
+        return value
+
     def task_room(self, task_id: int) -> str | None:
         """H484 — the room *task_id* was asked in, or None. Raises when it cannot be read:
         whoever runs the task must not take that for "in no room"."""
@@ -1877,6 +1901,7 @@ class TaskQueue:
                     ),
                 )
                 self._record_room_locked(int(cur.lastrowid), agent)
+                self._record_tool_authority_locked(int(cur.lastrowid), kind, payload)
                 self._associate_chat_approval_locked(int(cur.lastrowid), now)
                 self._conn.commit()
                 return cur.lastrowid
@@ -2100,6 +2125,7 @@ class TaskQueue:
                 )
                 task_id = int(cur.lastrowid)
                 self._record_room_locked(task_id, agent)
+                self._record_tool_authority_locked(task_id, kind, body)
                 if kind == _restart.KIND:
                     self._restart_source_insert_locked(task_id, source_ticket)
                 self._associate_chat_approval_locked(task_id, now)

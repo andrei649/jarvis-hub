@@ -121,11 +121,13 @@ async def _put_setting(target: core.Target, value: Any, body) -> JSONResponse:
         status, reply = answer.status_code, json.loads(bytes(answer.body))
     if status == 200:
         changed = not (reply.get("skipped") or reply.get("unchanged") or reply.get("managed"))
+        counts = ((reply.get("applies") or {}).get(f"{target.category}.{target.key}") or {
+            "when": target.applies, "text": core.APPLIES_TEXT[target.applies]})
         applies = {"now": core.APPLIES_TEXT[core.NOW], "next use": NEXT_USE}.get(
-            reply.get("applied"), core.APPLIES_TEXT[target.applies])
+            reply.get("applied"), counts["text"])
         reply = {**reply, "ok": True, "name": target.name, "lane": target.lane, "changed": changed,
                  "secret": target.secret, "stored_in": core.STORED_IN[core.SETTING],
-                 "restart_required": target.applies == core.RESTART,
+                 "restart_required": counts["when"] == core.RESTART,
                  "applies": applies}
         winner = await asyncio.to_thread(
             lambda: core.outranked_by(target.category, target.key, core.live_environ()))

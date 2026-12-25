@@ -81,6 +81,41 @@ that the model answers is an exchange.
 - **After a restart** a chat stays on the conversation you opened, until `/new` or an idle
   or daily rollover starts another.
 
+## When a change counts in a conversation that is already going on
+
+A conversation does not have to end for a change to reach it (H672).
+
+| You change | It counts |
+| --- | --- |
+| A setting, in Settings | The answer to the save says when, for each setting: in effect now, at the next message, or at a restart. |
+| A setting, with `nerva config set` | The command says when. A running hub reads it at the start of the next message, before the next tool call, or within 30 s, whichever comes first. |
+| What a model may call (`llm.tool_loop_enabled`, `llm.channel_tools`, `llm.guest_tools`, `llm.custom_toolsets`, `llm.inbound_actuation`, `llm.internal_actuation`, an agent's `tools:` list in `agents.yaml` or in your administrator's file, an MCP server) | New tools are offered from the next message on. A tool you take away is refused from its next call on, also in a turn that is running. |
+| A persona (`SOUL.local.md`) or the shared contract (`IDENTITY.local.md`), edited on disk | From the next message on, in every conversation. With `memory.context_compression` on: when a conversation is compacted, in the first message of a new conversation (`/new`), or at a restart. |
+| A plugin's switch in Settings | Off: at once. On: at a restart, or at once from the Plugins panel. |
+| Other fields of an agent in `agents.yaml` | At a restart. |
+
+What Nerva tells you by itself, beside its reply: that a persona changed and is in use now, and which
+tools an agent gained or lost since your last message in that conversation, with the reason for each
+one it lost. After a restart the first message has nothing to compare with, so it says nothing.
+`/status` lists, for the owner, the personas that changed on disk and are not in use yet and the
+settings that wait for a restart.
+
+**A tool that is taken away stops wherever it is used.** The rule is asked again, with the settings
+stored at that moment, before each call:
+
+- of the model in a turn that is running, of a job, and of a sub-agent, which also loses what the
+  agent that started it loses;
+- of a script the model runs (`execute_code`). Such a call answers `permission_revoked`; with
+  `llm.execute_code` off, no further call of a running script goes through;
+- of a request that waits in Approvals. The hub remembers which agent and which chat asked. When you
+  accept, the tool is judged for them, not for you, and if they may not use it now nothing runs: the
+  card ends as failed, with the rule that stopped it and what to change. A card you asked for
+  yourself with `!command`, or one that was already waiting when this version was installed, has no
+  such record and is held only to the tool still being installed.
+
+A call that has already begun is not cut off: the hub cannot know how much of it is done. `/stop`
+ends the turn, and the emergency stop holds everything.
+
 ## /plan — plan first, change nothing
 
 ```

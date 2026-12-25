@@ -804,6 +804,7 @@ def _sandbox_invocation(orch, server, get_setting, request):
         config = getattr(orch, "config", None)
         agents = getattr(config, "agents", None) or {}
         agent = getattr(server, "agent", "jarvis")
+        live = getattr(config, "live_tools", None)       # H672
         invocation, _decision = sandbox_invocation.bind(
             tools=server.tools(),
             agent=agent,
@@ -811,7 +812,8 @@ def _sandbox_invocation(orch, server, get_setting, request):
             origin=current_action_origin(),
             session_id=str(getattr(orch, "session_id", "") or ""),
             settings=(get_setting or (lambda key, default: default)),
-            agent_patterns=getattr(agents.get(agent), "tools", None),
+            agent_patterns=live(agent) if callable(live) else getattr(agents.get(agent), "tools", None),
+            refusal_for=getattr(server, "refusal_for", None),
         )
         return invocation
     except Exception:

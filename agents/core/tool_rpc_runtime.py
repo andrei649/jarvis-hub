@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.environments.file_rpc import FileRPCStore
+from agents.core.live_changes import asking
 from agents.core.sandbox import Sandbox, SandboxResult
 from agents.core.sandbox_invocation import (
     AUTHORITY_MISSING,
@@ -95,9 +96,10 @@ class ToolCallBroker:
         # sent in its own transcript, so a tool never treats it as the turn's own words.
         turn = bind_tool_turn(None)
         try:
-            response = await self.server.handle(
-                {"tool": tool, "args": args}, actor=self.invocation.agent,
-            )
+            with asking(self.invocation.authority(tool)):
+                response = await self.server.handle(
+                    {"tool": tool, "args": args}, actor=self.invocation.agent,
+                )
         except Exception:
             logger.warning("file-rpc tool request failed: %s", tool, exc_info=True)
             response = {"ok": False, "reason": "tool_error", "tool": tool}

@@ -1,8 +1,12 @@
 """Explicit installed job tool groups; restrictions never confer authority."""
+import logging
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
+
+logger = logging.getLogger('jarvis.job_toolsets')
 
 CATALOG = MappingProxyType({
     'basic': ('echo', 'time'),
@@ -115,6 +119,8 @@ class _Lifetime:
 class _Frame:
     names: frozenset[str]
     lifetime: _Lifetime
+    still: Callable[[str], bool] | None = None
+    outer: '_Frame | None' = None
 
 
 _current: ContextVar[_Frame | None] = ContextVar('job_toolset_scope', default=None)
@@ -125,8 +131,24 @@ def allows(name: str) -> bool:
     return frame is None or (frame.lifetime.live() and name in frame.names)
 
 
+def still_allows(name: str) -> bool:
+    """H672 — asked before a call runs: the scope still holds *name* by the settings of this
+    moment, and so does every scope around it. The offer above is what it began with."""
+    frame = _current.get()
+    while frame is not None:
+        if frame.still is not None:
+            try:
+                if frame.still(name) is not True:
+                    return False
+            except Exception:
+                logger.warning('the tools of a running scope could not be checked again; refused', exc_info=True)
+                return False
+        frame = frame.outer
+    return True
+
+
 @contextmanager
-def toolset_scope(names: frozenset[str] | None):
+def toolset_scope(names: frozenset[str] | None, *, still: Callable[[str], bool] | None = None):
     parent = _current.get()
     if parent is not None and not parent.lifetime.live():
         raise ValueError('job toolset scope expired')
@@ -136,7 +158,7 @@ def toolset_scope(names: frozenset[str] | None):
     allowed = frozenset(names) if parent is None else (
         parent.names if names is None else parent.names.intersection(names))
     life = _Lifetime(parent=parent.lifetime if parent else None)
-    token = _current.set(_Frame(allowed, life))
+    token = _current.set(_Frame(allowed, life, still, parent))
     try:
         yield
     finally:

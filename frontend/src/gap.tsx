@@ -45,7 +45,7 @@ import { ERASE_CHATS_KIND, ErasedChats } from './panels/erase-chats';
 import { SessionsPanel } from './panels/sessions';
 import { OpsActionLog } from './panels/ops-action-log';
 import { OwnerConfig } from './panels/owner-config';
-import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, linkedSetting, settingHref, settingMatches, shown as shownSetting, storedKeys } from './panels/settings-tools';
+import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, linkedSetting, settingHref, settingMatches, shown as shownSetting, storedKeys, whenItCounts } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
@@ -3790,6 +3790,7 @@ export function SettingsPanel() {
   const [sent, setSent] = useState<string[]>([]);
   // H268 — the saved settings only the next start reads, named by the hub.
   const [atRestart, setAtRestart] = useState<string[]>([]);
+  const [counts, setCounts] = useState<string[]>([]);            // H672: when the last save counts
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
@@ -3845,7 +3846,7 @@ export function SettingsPanel() {
       .then((r: any) => {
         setSaved((r && r.updated) || 0); setSavedKeys(storedKeys(cat, values, r)); setRefused([]);
         setSent(sentFor(cat, r)); setRetentionTick((n) => n + 1);
-        setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]);
+        setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]); setCounts(whenItCounts([r]));
         setDirty((p) => {                            // drop what was saved; a later edit stays
           const rest = { ...(p[cat] || {}) };
           for (const k of Object.keys(values)) if (JSON.stringify(rest[k]) === JSON.stringify(values[k])) delete rest[k];
@@ -3864,6 +3865,7 @@ export function SettingsPanel() {
     const why: string[] = [];
     const queued: string[] = [];
     const restart: string[] = [];
+    const answers: any[] = [];
     const stored: string[] = [];
     // H262: the ungated one of retention / memory first, one at a time (saveOrder).
     const retentionOn = (cats.retention || []).some((it: any) => it && it.key === 'enabled' && it.value === true);
@@ -3874,13 +3876,14 @@ export function SettingsPanel() {
         stored.push(...storedKeys(cat, dirty[cat], r));
         queued.push(...sentFor(cat, r));
         restart.push(...arr(r, 'restart_required'));
+        answers.push(r);
       }
       catch (err) {
         kept[cat] = dirty[cat];
         guard.catchGuard(saveGuarded(cat, dirty[cat]), (e) => why.push(`${cat}: ${refusedWhy(e, 'not saved')}`))(err);
       }
     }
-    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setDirty(kept); setRetentionTick((t) => t + 1); reload();
+    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setCounts(whenItCounts(answers)); setDirty(kept); setRetentionTick((t) => t + 1); reload();
   };
   return <>
     <div role="tablist" aria-label="Settings sections" style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
@@ -3951,6 +3954,8 @@ export function SettingsPanel() {
     {nDirty > 0 && <button className="tool-btn" style={{ marginTop: 8 }} onClick={save}>💾 save {nDirty} change{nDirty === 1 ? '' : 's'}{nHidden ? ` (${nHidden} hidden by the search)` : ''}</button>}
     {saved != null && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginLeft: 8 }}>updated {saved}</span>}
     {saved != null && savedKeys.length > 0 && <span data-testid="saved-keys" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginLeft: 6 }}>{savedKeys.join(', ')}</span>}
+    {counts.length > 0 && <div data-testid="when-it-counts" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+      {counts.map((line) => <div key={line}>{line}</div>)}</div>}
     {atRestart.length > 0 && <div data-testid="restart-required" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
       restart the hub to apply: {atRestart.join(', ')}</div>}
     {refused.map((r) => <div key={r} role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 4 }}>not saved · {r}</div>)}

@@ -36,6 +36,7 @@ import math
 import re
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
@@ -47,6 +48,7 @@ from . import room_tool_log
 from .action_origin import current_action_origin
 from .context_compressor import window_for
 from .iteration_budget import IterationBudget
+from .live_changes import asking
 from .live_tool_text import LiveToolText
 from .llm.effective_window import EffectiveWindow, resolve_effective_window
 from .llm.tokenizer import IMAGE_TOKEN_COST, estimate_messages, estimate_tokens
@@ -186,6 +188,9 @@ _SCRIPT_REFUSALS = frozenset({"code_execution_disabled", "sandbox_unavailable",
 # loop (``can_run`` says no and the agent answers on the plain path).
 _NO_TOOLS_REPLY = "I can't use tools on this surface."
 _EVENT_WITHHELD_NAMES = 32
+#: H672 — conversations whose last tool offer is remembered, and names a notice lists each way.
+_MAX_LAST_OFFERS = 256
+_MAX_CHANGED_NAMES = 4
 # Hermes absorption 0.3 — in-turn compaction. The loop appends an assistant message and one
 # tool result per call for up to 32 iterations and never measured the growing list; at the
 # end the work was lost to a context overflow nobody had counted. The budget defaults to a
@@ -388,6 +393,7 @@ class AgentToolRuntime:
         stall_halt_enabled: bool | Callable[[], bool] = False,
         tool_profile: ToolProfileHook | None = None,
         execution_profile: ToolProfileHook | None = None,
+        authority: Callable[[str, str], Mapping[str, Any]] | None = None,
         per_tool_limit: int | Callable[[], int] = 0,
         tool_turn_caps: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
         tool_timeouts: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
@@ -421,6 +427,10 @@ class AgentToolRuntime:
         # Separate from the offer hook: the coordinator's offer wrapper writes
         # H661 turn notes, while dispatch needs authorization only.
         self._execution_profile = execution_profile
+        # H672 — ``(agent, tool)`` -> who asks, kept beside a card the call queues; and what each
+        # of the owner's conversations was last offered, so a change is said once.
+        self._authority = authority
+        self._last_offers: OrderedDict[tuple[str, str, str], frozenset[str]] = OrderedDict()
         self._repeat_limit = _safe_int(repeat_limit, default=_DEFAULT_REPEAT_LIMIT, minimum=0)
         self._failure_limit = None if failure_limit is None else _safe_int(
             failure_limit, default=8, minimum=0,
@@ -516,6 +526,37 @@ class AgentToolRuntime:
             logger.warning("tool profile resolution failed closed", exc_info=True)
             return [], None
         return [dict(tool) for tool in offered if allows(str(tool.get("name") or ""))], decision
+
+    def _say_what_tools_changed(self, agent_id: str, decision: Any, metadata: list[dict[str, Any]]) -> None:
+        """H672 — a notice beside the owner's reply when this agent's tools are not the ones it had
+        at the last message of this conversation. Nothing on the first one, or after a restart."""
+        from .llm.request_context import current_session
+        from .tool_profiles import PRINCIPAL_OWNER, withheld_feedback
+        from .turn_notices import record_turn_notice
+
+        session = current_session()
+        if not session or getattr(decision, "principal", "") != PRINCIPAL_OWNER:
+            return
+        key = (str(session), str(agent_id), str(decision.surface))
+        now = frozenset(str(tool.get("name") or "") for tool in metadata)
+        before = self._last_offers.get(key)
+        self._last_offers[key] = now
+        self._last_offers.move_to_end(key)
+        if len(self._last_offers) > _MAX_LAST_OFFERS:
+            self._last_offers.popitem(last=False)
+        if before is None or before == now:
+            return
+        why = dict(getattr(decision, "reasons", ()) or ())
+
+        def listed(names: Iterable[str], *, reason: bool = False) -> str:
+            rows = sorted(names)
+            shown = [f"{name} ({withheld_feedback(why[name]) if name in why else 'no longer installed or connected'})"
+                     if reason else name for name in rows[:_MAX_CHANGED_NAMES]]
+            return "; ".join(shown) + (f"; and {len(rows) - len(shown)} more" if len(rows) > len(shown) else "")
+
+        parts = ([f"{agent_id} now has {listed(now - before)}"] if now - before else []) + (
+            [f"{agent_id} no longer has {listed(before - now, reason=True)}"] if before - now else [])
+        record_turn_notice("tools_changed", f"The tools changed since your last message: {'. '.join(parts)}.")
 
     def _profile_allows_execution(self, agent_id: str, name: str, row: Mapping[str, Any]) -> bool:
         """Fresh authorization only; never rebuild the model's offer or taint views."""
@@ -1085,6 +1126,7 @@ class AgentToolRuntime:
                     ],
                 },
             )
+        self._say_what_tools_changed(agent_id, decision, metadata)
         if not metadata:
             return ToolLoopResult(_NO_TOOLS_REPLY, ToolLoopExitReason.NO_TOOLS)
         from .llm.job_selection import selected_window
@@ -2650,21 +2692,24 @@ class AgentToolRuntime:
         handle_kwargs: dict[str, Any] = {"actor": agent_id}
         if self._execution_profile is not None:
             handle_kwargs["_execution_check"] = (
-                lambda name, row: self._profile_allows_execution(agent_id, name, row)
+                # H672: the profile first, it brings the settings up to what is stored now; then
+                # the loop's own switch, which may be off since this loop began.
+                lambda name, row: self._profile_allows_execution(agent_id, name, row) and bool(self._enabled())
             )
         heartbeat = (
             asyncio.create_task(self._heartbeat(call, agent_id, event_sink, gated=gated))
             if self._heartbeat_seconds > 0 and event_sink is not None else None
         )
         try:
-            raw_result = await self._await_owned(
-                self._server.handle(
-                    {"tool": call.name, "args": call.arguments},
-                    **handle_kwargs,
-                ),
-                timeout=self._timeout_for(call.name),
-                exclude_human_wait=True,
-            )
+            with asking(self._authority(agent_id, call.name) if self._authority is not None else None):
+                raw_result = await self._await_owned(
+                    self._server.handle(
+                        {"tool": call.name, "args": call.arguments},
+                        **handle_kwargs,
+                    ),
+                    timeout=self._timeout_for(call.name),
+                    exclude_human_wait=True,
+                )
         except _OwnedTimeout:
             raw_result = {
                 "ok": False,

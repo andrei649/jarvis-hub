@@ -333,7 +333,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # ``runtime_changed_restart_required`` / ``backend_source_changed`` (the code itself
     # changed), ``local_guard_failed`` / ``kernel_error`` (the kernel raised or gave no
     # verdict).
-    "tool.rpc": ("image_task_required", "tool_not_allowed",
+    "tool.rpc": ("image_task_required", "tool_not_allowed", "permission_revoked",
                  "approval_class_mismatch", "trusted_execution_required", "kernel_denied",
                  "cloud_worker_required", "approved_payload_changed", "backend_binding_changed",
                  "mediation_execution_required", "local_image_disabled", "kernel_required",
@@ -613,6 +613,22 @@ def _guard_refusal(result: dict) -> TaskQueueError:
         error.reason = reason
         error.task_record = {"guard_reason": reason}
     return error
+
+
+def _permission_gone(result: object) -> bool:
+    """H672 — the approved tool call did not run: whoever asked for it may not use the tool now."""
+    from ..live_changes import PERMISSION_REVOKED
+
+    return (isinstance(result, dict) and result.get("status") == "failed"
+            and result.get("reason") == PERMISSION_REVOKED)
+
+
+def _raise_if_permission_gone(result: object) -> None:
+    if _permission_gone(result):
+        error = TaskQueueError(str(result.get("detail") or "the tool was taken away since it was asked for"))
+        error.reason = result["reason"]
+        error.task_record = {"status": "failed", "reason": result["reason"], "tool": str(result.get("tool") or "")}
+        raise error
 
 
 #: Cards that exist only to ask a person, besides every tool call card (``toolrpc.<name>``).
@@ -1709,7 +1725,10 @@ class AutonomyWorker:
         """H484 — the failure record for an approved task whose handler ran nothing because
         the kernel queued its action instead of honouring the approval (it honours an
         approval receipt only while the approval mode is ``auto``). Such a task is not
-        done: it failed, and its result says why and what to do. None otherwise."""
+        done: it failed, and its result says why and what to do. H672 — so does a tool call
+        whose permission was taken away since it was asked for. None otherwise."""
+        if _permission_gone(result):
+            return {**result, "error": str(result.get("detail") or "")}
         if not (isinstance(result, dict) and result.get("status") == "failed"
                 and result.get("reason") == "kernel_queued"):
             return None
@@ -2672,7 +2691,8 @@ class AutonomyWorker:
                 if refused is not None:
                     # Nothing ran: never "done". Not an attempt of the capability either.
                     self.queue.transition(task.id, TaskStatus.FAILED, result=refused)
-                    self._audit("autonomy.failed", task, "approval not honoured: approval mode is not auto")
+                    self._audit("autonomy.failed", task, "the tool was taken away since it was asked for"
+                                if _permission_gone(refused) else "approval not honoured: approval mode is not auto")
                     failed += 1
                     continue
                 try:
@@ -2786,6 +2806,7 @@ class AutonomyWorker:
                     if not consent_current(task.id):
                         raise TaskQueueError('consent claim unavailable')
                     result = await self._execute(task)
+                    _raise_if_permission_gone(result)
                     dispatched = self.queue.consent_execution_dispatched(
                         task.id, claim, live_check=scope.live,
                     )
@@ -2895,6 +2916,7 @@ class AutonomyWorker:
                     if not owner_once_current(task.id):
                         raise TaskQueueError("owner-once approval unavailable")
                     result = await self._execute(task)
+                    _raise_if_permission_gone(result)
                     live_after = scope.live()
                     scope.close()  # copied child contexts cannot dispatch after return
             finally:

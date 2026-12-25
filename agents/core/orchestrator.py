@@ -71,6 +71,7 @@ from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn
                            record_recall_status)
 from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
 from . import turn_status  # H412: what a turn does before there is an answer
+from . import live_changes  # H672: what a change does to a conversation that goes on
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
 from .commands import (
     ADMIN,
@@ -820,7 +821,7 @@ def _precompress_checkpoint(orch, sid: str):
     return _checkpoint
 
 
-def _refresh_souls_at_boundary(orchestrator) -> list[str]:
+def _refresh_souls_at_boundary(orchestrator, *, moment: str = "context compaction") -> list[str]:
     """H672 — a compaction commit is the safe migration point for the personas in force.
 
     Nerva re-resolves tools, skills and the plugin block every turn already; the
@@ -831,7 +832,9 @@ def _refresh_souls_at_boundary(orchestrator) -> list[str]:
     costs one ``os.stat``, not a read and a scan), gated on byte equality and
     failing OPEN per agent: a builder that throws keeps that agent's last-good
     bytes and never touches the others. Called from ``_history_for_prompt``'s
-    ``publish()`` after the clock CAS, so a refused commit migrates nothing.
+    ``publish()`` after the clock CAS, so a refused commit migrates nothing. The start of a
+    message is the other *moment* (``live_changes.personas_at_turn_start``): every message with
+    context compression off, the first one of a conversation with it on.
 
     Two things a reader should not assume. The walk is **process-wide**:
     ``orchestrator.agents`` is every agent in the process, and ``agent.soul`` is
@@ -858,7 +861,7 @@ def _refresh_souls_at_boundary(orchestrator) -> list[str]:
         try:
             out = refresh()
         except Exception:
-            logger.warning("SOUL refresh at the compaction boundary failed for %s",
+            logger.warning("SOUL refresh at a session boundary failed for %s",
                            agent_id, exc_info=True)
             continue
         if isinstance(out, PromptRefresh):
@@ -866,9 +869,9 @@ def _refresh_souls_at_boundary(orchestrator) -> list[str]:
             if note:
                 notes.append(f"{agent_id}: {note}")
     if notes:
-        logger.info("context compaction boundary committed by session %s — agents are "
+        logger.info("%s boundary committed by session %s — agents are "
                     "process-wide, so every session sees this on its next turn — %s",
-                    str(getattr(orchestrator, "session_id", "") or "")[:128], "; ".join(notes))
+                    moment, str(getattr(orchestrator, "session_id", "") or "")[:128], "; ".join(notes))
     return notes
 
 
@@ -2171,11 +2174,13 @@ class Orchestrator:
             shared = self.on_shared_session()
             parents = list(dict.fromkeys(str(agent_id) for agent_id in agents or () if agent_id))
             table = (getattr(getattr(self, "config", None), "agents", None) or {}) if parents else {}
+            live = getattr(getattr(self, "config", None), "live_tools", None)      # H672
             names = set(LEG_TOOLS.values())
             for agent_id in parents or [None]:
                 reasons: dict[str, str] = {}
                 offered, withheld = resolve_tools(
-                    rows, posture=posture, agent_patterns=getattr(table.get(agent_id), "tools", None),
+                    rows, posture=posture, agent_patterns=(
+                        live(agent_id) if callable(live) else getattr(table.get(agent_id), "tools", None)),
                     settings=self.get_setting, shared_session=shared, reasons=reasons)
                 names &= {str(row.get("name")) for row in offered}
                 for name in withheld:
@@ -2533,6 +2538,8 @@ class Orchestrator:
             # snapshotted so a change to one of them invalidates this cache (get_setting).
             from . import settings_db, settings_interpolation
 
+            # H672 — taken before the read: a write that lands in between is read again.
+            identity = live_changes.settings_state()
             stored = _get_settings()
             self._env_ref_snapshot = settings_interpolation.snapshot(settings_db.env_ref_names(stored))
             all_s = settings_db.interpolated(stored)
@@ -2546,7 +2553,10 @@ class Orchestrator:
             # reads the stricter of the owner's value and its shipped default, before and
             # after the product posture (which it forces off) is applied.
             flat = safe_mode.override_settings(apply_to_runtime_settings(safe_mode.override_settings(flat)))
-            self._runtime_settings = flat
+            before, self._runtime_settings = self._runtime_settings, flat
+            self._settings_seen = (identity, live_changes.settings_digest(stored))
+            live_changes.switch_plugins_off(self, before, flat)      # H672: off counts at once
+            live_changes.note_restarts(self, before, flat)
             settings_db.record_pins_in_force()      # H248: what this hub keeps, for `nerva`
             logger.debug(f"Runtime settings loaded: {len(flat)} keys")
             # Product Posture wave 1 can wake turn embeddings without replacing
@@ -2605,6 +2615,23 @@ class Orchestrator:
         ones, and one started for the owner's review before it is saved (H549)."""
         manager = getattr(self, "mcp", None)
         return [*getattr(manager, "servers", {}).values(), *getattr(manager, "under_review", [])]
+
+    def settings_as_stored(self) -> None:
+        """H672 — read the settings again when another process has changed them (the terminal, a
+        restored backup, the administrator's pins). A few ``stat`` calls while nothing moved; asked at the start of a turn and
+        before a tool is offered or runs, so a permission taken away there does not live on until
+        the 30 s watcher comes by."""
+        seen, digest = self.__dict__.get("_settings_seen") or (None, None)
+        if digest is None:
+            return                              # nothing was loaded from the store yet
+        identity = live_changes.settings_state()
+        if identity is None or identity == seen:
+            return
+        # Compared once a move, whatever comes of it: a store that cannot be read is the watcher's
+        # to try again, not every tool call's.
+        self._settings_seen = (identity, digest)
+        if live_changes.settings_digest(_get_settings()) != digest:
+            self.load_runtime_settings()
 
     def get_setting(self, key: str, default=None):
         snap = getattr(self, "_env_ref_snapshot", None)
@@ -4356,6 +4383,7 @@ class Orchestrator:
             logger.warning(f"process(): no agent available for completion (agent={agent})")
             return "", "no agent available"
         awake = power.hold_for_turn(self)        # H182: a one-shot completion is a turn too
+        await Orchestrator._changes_at_turn_start(self)          # H672
         off = agent_overrides.refusal_here(self, agent_id, channel)   # H260: never another agent instead
         if off:
             power.release_for_turn(awake)
@@ -4871,6 +4899,18 @@ class Orchestrator:
             finally:
                 turn_tools.end()
 
+    async def _changes_at_turn_start(self) -> None:
+        """H672 — this message is where changed settings and personas are taken up; the owner is
+        told of a persona beside the reply. Never fails the turn."""
+        try:
+            self.settings_as_stored()
+            compression = self.get_setting("memory.context_compression", False) is True
+            first = compression and not await self.memory.get_history(self.session_id, last_n=1)
+            live_changes.personas_at_turn_start(self, compression=compression, first_message=first)
+            live_changes.tell_owner(self, owner=current_principal().admin is True)
+        except Exception:
+            logger.warning("the changes made since the last message could not be taken up", exc_info=True)
+
     async def _preprocess_turn(self, text: str, channel: str, agent_override: Optional[str],
                                session_id: Optional[str]) -> "str | _PreparedTurn":
         """Everything a turn does before a model is asked, for plain and streamed chat alike:
@@ -4910,6 +4950,7 @@ class Orchestrator:
         from . import turn_steer
 
         turn_steer.update_session_id(self.session_id)
+        await Orchestrator._changes_at_turn_start(self)          # H672
         from .session_continuation import prepare_continuation_turn
         from .security.rag_guard import strip_ingress_memory_fences
 

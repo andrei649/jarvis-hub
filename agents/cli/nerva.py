@@ -2881,7 +2881,7 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_FAILED
         # A stored secret is echoed back masked, as `config get` shows it (review-H465e
         # nit 3); the value typed on this command line is the shell's to keep or not.
-        when = _when_applied(category, key, spec)
+        when = _when_applied(category, key, spec, value)
         if ns.action == "unset":
             what = "removed" if path else "back to its declared value"
             ctx.say(f"{ns.name} {what}  ({when})")
@@ -3966,10 +3966,10 @@ def _busy(exc: sqlite3.Error) -> str:
             else f"settings store unusable: {_plain(exc, 120)} — not changed")
 
 
-def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
+def _when_applied(category: str, key: str, spec: Mapping[str, Any], value: Any = None) -> str:
     from agents.core import owner_config
 
-    return owner_config.APPLIES_TEXT[owner_config.setting_applies(category, key, str(spec.get("kind", "")))]
+    return owner_config.APPLIES_TEXT[owner_config.setting_applies(category, key, str(spec.get("kind", "")), value)]
 
 
 # ── H006: config edit / path / env-path / migrate ────────────────────────────
@@ -4133,7 +4133,7 @@ def _config_edit(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
             rejected.extend(refusal)
             continue
         shown = _shown({"key": key, "kind": spec.get("kind", ""), "value": value}, reveal=False)
-        changed.append(f"{name} = {json.dumps(shown, ensure_ascii=False)}  ({_when_applied(category, key, spec)})")
+        changed.append(f"{name} = {json.dumps(shown, ensure_ascii=False)}  ({_when_applied(category, key, spec, value)})")
     for line in changed:
         ctx.say(line)
     for line in rejected:

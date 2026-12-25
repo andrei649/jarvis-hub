@@ -330,6 +330,7 @@ class CodeExecutionTool:
         environment_source=None,
         project_redactor=None,
         credential_boundary=None,
+        refusal_for: Callable[..., str | None] | None = None,
     ) -> None:
         self._server = server
         self._sandbox = sandbox
@@ -352,6 +353,8 @@ class CodeExecutionTool:
         # H035/H493. Absent, and a credential is withheld from every script: there is no
         # way to use one, and the value itself is never handed over instead.
         self._credential_boundary = credential_boundary
+        # H672. Asked before each call a script makes: what its caller may use now.
+        self._refusal_for = refusal_for
         self._context_key = os.urandom(32)
 
     def _execution_context(self, invocation):
@@ -559,6 +562,8 @@ class CodeExecutionTool:
             settings=self._settings,
             agent_patterns=patterns,
             shared_session=shared,
+            refusal_for=self._refusal_for,
+            outer={"name": TOOL, "gated": False},
         )
         return invocation
 
@@ -993,9 +998,11 @@ def register_code_tools(
     project_redactor=None,
     credential_boundary=None,
     available: Callable[[], bool] | None = None,
+    refusal_for: Callable[..., str | None] | None = None,
 ) -> list[str]:
     """Register ``execute_code`` when the owner has switched it on, else nothing.
-    ``available`` is its availability check (``register_tool``).
+    ``available`` is its availability check (``register_tool``); ``refusal_for`` the live profile
+    (``ToolProfileResolver.refusal_for``) a running script is held to (H672).
 
     Returning ``[]`` and touching no registry is the default: the tool profile can
     only narrow what exists, so "off" has to mean "never registered", not "registered
@@ -1014,6 +1021,7 @@ def register_code_tools(
         authorizer=authorizer, result_store=result_store, shared_session=shared_session,
         environment_registry=environment_registry, environment_source=environment_source,
         project_redactor=project_redactor, credential_boundary=credential_boundary,
+        refusal_for=refusal_for,
     )
     sessions = tool.sessions_on()
     server.register_tool(

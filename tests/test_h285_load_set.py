@@ -571,7 +571,7 @@ def _config_set(name, value):
 @pytest.mark.parametrize("name,value", [
     ("loadset.skills_disabled", "brief"),
     ("loadset.mcp_only", "fs"),
-    ("plugins.spotify", "off"),
+    ("plugins.spotify", "on"),
 ])
 def test_nerva_config_set_says_the_load_set_needs_a_restart(name, value):
     """F7: the load set is read at boot; a running hub does not pick it up."""
@@ -579,7 +579,10 @@ def test_nerva_config_set_says_the_load_set_needs_a_restart(name, value):
 
 
 def test_nerva_config_set_keeps_saying_30_s_for_a_live_setting():
-    assert "30 s" in _config_set("llm.tool_loop_enabled", "on")
+    assert "30 s" in _config_set("plugins.spotify", "off")      # H672: off does not wait for a restart
+    assert "30 s" in _config_set("llm.tool_loop_max_iterations", "9")
+    # What a model may call is read from the store itself, so it does not wait for that (H672).
+    assert "next message" in _config_set("llm.tool_loop_enabled", "on")
 
 
 def test_in_safe_mode_an_owner_skill_named_in_the_list_is_not_unknown(tmp_path, monkeypatch):

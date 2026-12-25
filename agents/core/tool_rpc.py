@@ -631,6 +631,10 @@ class ToolRPCServer:
         self._mcp_targets: dict[str, tuple[str, str]] = {}
         self._secrets = secret_broker
         self._enqueue = enqueue
+        # H672 — set by the hub: ``ToolProfileResolver.refusal_for`` and the reader of who asked for
+        # a card's call. Without them an approved call is held to its registration alone.
+        self.refusal_for: Callable[[Mapping, Mapping], str | None] | None = None
+        self.asked_under: Callable[[object], Mapping | None] | None = None
         self._audit = audit
         self.agent = agent
         self._kernel = kernel   # ORIZONT-24 K1 wave-3: bound kernel.authorize (default-off)
@@ -1026,6 +1030,11 @@ class ToolRPCServer:
     def allows(self, name: str) -> bool:
         return name in self._tools
 
+    def is_gated(self, name: str) -> bool:
+        """Whether *name* asks for approval; a tool that is not registered counts as one that does."""
+        spec = self._tools.get(name)
+        return spec is None or bool(spec["gated"])
+
     def queues_as_tool_call(self, name: str) -> bool:
         """Whether *name* is registered right now as a gated tool whose approval card is
         ``toolrpc.<name>`` (a tool with an intake of its own queues a kind of its own).
@@ -1108,9 +1117,11 @@ class ToolRPCServer:
             # here was not unwrapped (a script, a stale caller): never dispatch it.
             return refused("bridge_not_unwrapped")
 
-        from .job_toolsets import allows
+        from .job_toolsets import allows, still_allows
         if not allows(name):
             return refused("job_toolset_not_allowed")
+        if not still_allows(name):
+            return refused("tool_not_allowed")
 
         spec = self._tools.get(name)
         if spec is None or not self._is_visible(name):
@@ -1405,6 +1416,22 @@ class ToolRPCServer:
         each response. No LLM round-trip happens between steps."""
         return [await self.handle(r) for r in (requests or [])]
 
+    def _taken_away(self, task, name: str, spec: Mapping | None) -> str | None:
+        """H672 — the rule that now keeps this approved call from whoever asked for it, or None.
+        Nobody recorded (the owner's own command, a card older than the record) asks nothing."""
+        if self.refusal_for is None or self.asked_under is None:
+            return None
+        try:
+            authority = self.asked_under(task)
+            if authority is None or authority.get("tool") != name:
+                return None
+            if spec is None:                     # it was here when it was asked for
+                return "not_registered"
+            return self.refusal_for(authority, {"name": name, "gated": spec["gated"]})
+        except Exception:
+            logger.warning("who asked for an approved call could not be read; it does not run", exc_info=True)
+            return "unavailable"
+
     async def execute(self, task, *, execution_context=None) -> dict:
         """Executor handler: run a gated tool AFTER its approval task is approved."""
         from .turn_outcome import record_tool_refused
@@ -1424,6 +1451,15 @@ class ToolRPCServer:
             return {"status": "failed", "reason": "bad_args", "tool": name}
         args = dict(raw_args)
         spec = self._tools.get(name)
+        if (rule := self._taken_away(task, name, spec)) is not None:
+            from .live_changes import PERMISSION_REVOKED
+            from .tool_profiles import withheld_feedback
+
+            record_tool_refused()
+            self._record("toolrpc.permission_revoked", f"{name}: {rule}", agent=effective_actor)
+            return {"status": "failed", "reason": PERMISSION_REVOKED, "tool": name,
+                    "detail": f"Nothing ran. The agent or chat that asked for {name} may not use it now: "
+                              f"{withheld_feedback(rule)}. Allow it there again, then ask again."}
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}

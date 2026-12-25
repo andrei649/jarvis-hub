@@ -662,6 +662,10 @@ def _status(ctx: CommandContext) -> str:
             else "e-stop: not engaged"
         ),
     ]
+    if ctx.principal.admin is True:
+        from .live_changes import status_lines
+
+        lines += status_lines(orch)              # H672: what was changed and is not in use yet
     session = getattr(orch, "session_id", None)
     if session and ctx.principal.admin is not True:
         lines.append(f"session: {session}")      # the owner's reply ends with its state instead
