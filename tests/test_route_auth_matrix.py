@@ -360,6 +360,10 @@ IN_HANDLER_TIER_SITES = {
     "agents/web.py:_message_model": (
         "tests/test_h364_message_model.py::"
         "test_a_message_that_cannot_have_its_model_is_refused_before_anything_is_kept_or_sent",),
+    # H412: a guest's message names neither a page to read nor a file of the owner's.
+    "agents/web.py:_expand_references": (
+        "tests/test_h412_page_refs.py::"
+        "test_a_guest_makes_the_hub_read_neither_an_address_nor_the_owners_file",),
     "agents/web.py:_history_source": (
         "tests/test_session_transcript.py::test_history_reference_owner_cloud_command_and_stale_refusals_before_model",),
     "agents/web.py:_pin_sourced_destination": (
