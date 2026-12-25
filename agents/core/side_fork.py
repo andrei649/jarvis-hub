@@ -34,8 +34,9 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any
 
 from . import prompt_prefix
@@ -48,7 +49,7 @@ KEEP_SECONDS = 1800.0
 
 WHY = {
     "continued": "it went after the same text as the last message here",
-    "nothing_kept": "there was no answered message here in the last half hour, or since Nerva started",
+    "nothing_kept": "the last message here got no answer, or was over half an hour ago or before Nerva started",
     "tools": "the last message offered the model tools, and a side question offers none",
     "elsewhere": "the last message went to another kind of model server than side questions use",
     "private": "the last request held recalled memories or private notes",
@@ -57,6 +58,7 @@ WHY = {
     "other_model": "side questions use another model than the last message here",
     "memory": "the curated memory changed since the last request",
     "summarised": "older messages went with the last request as a summary",
+    "imported": "the last request held imported messages",
     "changed": "the conversation is not what the last request showed any more",
     "masked": "the last request held a credential or personal data that is masked for a side question",
     "too_long": "the last request and the rest of the conversation do not fit this model together",
@@ -84,8 +86,9 @@ class Kept:
     at: float
 
 
-#: By conversation: its last answered request, or the :data:`WHY` it cannot be continued.
-_kept: OrderedDict[str, Kept | str] = OrderedDict()
+#: By conversation: a number of its own, and the last answered request or the :data:`WHY` it cannot be continued.
+_kept: OrderedDict[str, tuple[int, Kept | str]] = OrderedDict()
+_numbers = count(1)
 _lock = threading.Lock()
 #: The request this answer is being made from, until it is known that it was answered.
 _sent: ContextVar[list | None] = ContextVar("nerva_side_fork_sent", default=None)
@@ -94,10 +97,12 @@ _sent: ContextVar[list | None] = ContextVar("nerva_side_fork_sent", default=None
 @contextmanager
 def capture():
     """Around the making of one answer; :func:`sent` and :func:`answered` belong inside."""
-    token = _sent.set([])
+    held: list = []
+    token = _sent.set(held)
     try:
         yield
     finally:
+        held.clear()            # a task started meanwhile has its own reference to the list
         _sent.reset(token)
 
 
@@ -159,18 +164,20 @@ def answered(sid: str | None, response: Any, *, by_another: bool) -> None:
         _kept.pop(str(sid), None)
         if not held or failed:
             return
-        row = _kept[str(sid)] = "other_model" if by_another else held[-1]
+        number = next(_numbers)
+        _kept[str(sid)] = number, "other_model" if by_another else held[-1]
         while len(_kept) > MAX_KEPT:
             _kept.popitem(last=False)
     try:
-        asyncio.get_running_loop().call_later(KEEP_SECONDS, _expire, str(sid), row)
+        # Neither the timer nor the context it runs in may hold the text: it outlives a clear.
+        asyncio.get_running_loop().call_later(KEEP_SECONDS, _expire, str(sid), number, context=Context())
     except RuntimeError:
         forget(sid)             # nothing would drop it in time
 
 
-def _expire(sid: str, row: Kept | str) -> None:
+def _expire(sid: str, number: int) -> None:
     with _lock:
-        if _kept.get(sid) is row:
+        if sid in _kept and _kept[sid][0] == number:
             del _kept[sid]
 
 
@@ -223,7 +230,7 @@ def continued(sid: str, rows: list[dict], *, owner: bool, channel: str, backend:
     """The side question after the last request's own text, or None and why not (a :data:`WHY`).
     *transcript* writes rows as the redacted lines a side question reads."""
     with _lock:
-        kept = _kept.get(str(sid))
+        _number, kept = _kept.get(str(sid), (0, None))
     if isinstance(kept, str):
         return None, kept
     if kept is None or time.monotonic() - kept.at > KEEP_SECONDS:
@@ -236,8 +243,10 @@ def continued(sid: str, rows: list[dict], *, owner: bool, channel: str, backend:
         return None, "memory"
     from .foreign_history import REFERENCE_ONLY
 
-    if REFERENCE_ONLY in kept.history:
+    if REFERENCE_ONLY in kept.history or "<untrusted-history-summary>" in kept.history:
         return None, "summarised"
+    if "<untrusted-history-data role=" in kept.history:
+        return None, "imported"
     place = _shown(rows, kept)
     if place is None:
         return None, "changed"

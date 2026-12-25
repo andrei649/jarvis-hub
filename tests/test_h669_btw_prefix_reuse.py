@@ -6,6 +6,7 @@ Real chat routes over a real orchestrator (the rig of ``test_h374_provider_chain
 in-process transport under the real adapter that keeps what it was sent.
 """
 import asyncio
+import gc
 import json
 
 import httpx
@@ -131,11 +132,12 @@ async def test_a_second_side_question_and_a_command_in_between_still_continue(ta
 
 
 @pytest.mark.parametrize("case", ["credential", "edited", "other model", "guest", "restart", "compacted", "memory",
-                                  "mail address", "tools", "recalled", "cloud"])
+                                  "mail address", "tools", "recalled", "cloud", "imported", "unanswered"])
 async def test_what_may_not_be_sent_again_is_asked_as_a_redacted_transcript(talk, monkeypatch, case):
     reasons = {"credential": "masked", "mail address": "masked", "edited": "changed", "other model": "other_model",
                "guest": "not_owner", "restart": "nothing_kept", "compacted": "summarised", "memory": "memory",
-               "tools": "tools", "recalled": "private", "cloud": "elsewhere"}
+               "tools": "tools", "recalled": "private", "cloud": "elsewhere",
+               "imported": "imported", "unanswered": "nothing_kept"}
     if case == "credential":
         from agents.core.agent import Agent
 
@@ -159,6 +161,15 @@ async def test_what_may_not_be_sent_again_is_asked_as_a_redacted_transcript(talk
             await talk.say(f"Number {n}. {LONG}")
     await talk.say(f"Write to ana@example.com. {LONG}" if case == "mail address" else f"The pier is long. {LONG}")
     parent = talk.sent[-1]
+    if case == "imported":
+        talk.orch.memory.conversation.sessions[talk.sid][-1].foreign_origin = "claude"
+        await talk.say("And how wide?")
+        assert "<untrusted-history-data" in _text(talk.sent[-1])
+    if case == "unanswered":
+        answer = talk.answers["lm-studio"]
+        talk.answers["lm-studio"] = 500
+        await talk.say("And how wide?")
+        talk.answers["lm-studio"] = answer
     if case == "edited":
         talk.orch.memory.conversation.sessions[talk.sid][-2].content = "Taken back."
     if case == "other model":
@@ -255,10 +266,25 @@ async def test_an_answer_that_calls_a_tool_or_writes_markers_does_nothing(talk, 
 async def test_the_kept_request_is_short_lived_and_prints_nothing(talk, monkeypatch):
     await talk.say(f"The word is petrichor. {LONG}")
     assert "petrichor" not in repr(side_fork._kept) and hub is not None
-    row = side_fork._kept[talk.sid]
-    side_fork._expire(talk.sid, row)
+    number, _row = side_fork._kept[talk.sid]
+    side_fork._expire(talk.sid, number - 1)         # the timer of an earlier request
+    assert talk.sid in side_fork._kept
+    side_fork._expire(talk.sid, number)
     assert talk.sid not in side_fork._kept
     await talk.say(LONG)
     monkeypatch.setattr(side_fork, "KEEP_SECONDS", 0.0)
     await talk.say("/btw and now?")
     assert (await talk.report())["why"] == "nothing_kept"
+
+
+async def test_the_text_of_a_replaced_or_cleared_request_is_gone_and_not_held_by_its_timer(talk):
+    def held():
+        gc.collect()
+        return sum(isinstance(thing, side_fork.Kept) for thing in gc.get_objects())
+
+    assert held() == 0
+    for n in range(3):
+        await talk.say(f"The word is petrichor {n}. {LONG}")
+    assert held() == 1
+    await talk.orch.memory.conversation.clear(talk.sid)
+    assert held() == 0

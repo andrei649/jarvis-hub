@@ -205,10 +205,10 @@ request starts with the same text. So where it can, Nerva asks the side question
 of the last message here: the same text, then what that request did not show (earlier messages, the
 reply) and your question. It asks a redacted transcript of the conversation instead when
 
-- the last message went to another model than side questions use, was longer ago than 30 minutes or
-  before a restart, or offered the model tools (`llm.tool_loop_enabled`);
-- the last request held a credential or personal data, recalled memories or private notes, or
-  a summary in place of older messages, or the curated memory changed since;
+- the last message went to another model than side questions use, got no answer, was longer ago than
+  30 minutes or before a restart, or offered the model tools (`llm.tool_loop_enabled`);
+- the last request held a credential or personal data, recalled memories or private notes, imported
+  messages, or a summary in place of older messages, or the curated memory changed since;
 - a message it showed is not in the conversation any more;
 - it does not fit the model together with the rest, or you are not the owner, or you ask on another
   channel.

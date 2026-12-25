@@ -7414,8 +7414,8 @@ class Orchestrator:
             local = (self._compression_summarizer()
                      if self.get_setting("memory.compression_summarizer", False) is True else None)
             # Only replies are folded: the prompt takes the user's messages from the history.
-            summary = ContextCompressor().micro_summary(
-                turns[protected:covered], prior=previous["summary"] if previous else "",
+            summary = await asyncio.to_thread(       # it looks through every older message for its details
+                ContextCompressor().micro_summary, turns[protected:covered], prior=previous["summary"] if previous else "",
                 new_turns=turns[folded:covered],
                 defrag_threshold_tokens=threshold, keep_prior=local is not None,
             )

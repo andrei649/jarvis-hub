@@ -270,6 +270,7 @@ async def test_a_job_that_runs_beside_the_conversation_is_not_taken_for_its_last
     _local(hub)
     await _ask(hub)
     mine = prompt_prefix.last_request(hub.sid)
+    assert mine is not None
     job = jobs_guard._JOB_TURN.set("job-1")
     try:
         await hub.orch.handle_input("The job's own text.", channel="scheduler", agent_override="steve",
@@ -346,9 +347,25 @@ async def test_the_way_to_read_a_whole_tool_result_outlives_its_fold(hub, tmp_pa
     run[0] = "second"
     assert (await hub.ask(message="Read them once more."))["said"] == "All read."
     report = (await _meter(hub))["quality"]["tool_results"]
-    report = (await _meter(hub))["quality"]["tool_results"]
     assert report["folded"] > 0 == report["readable"]
     assert not any("second" in path.read_text(encoding="utf-8") for path in (tmp_path / "kept").iterdir())
+
+
+async def test_the_rolling_summary_looks_for_details_away_from_the_event_loop(hub, monkeypatch):  # noqa: F811
+    import threading
+
+    _settings(hub, context_compression=True, compression_micro_compact=True)
+    _local(hub)
+    where, real = [], ContextCompressor.micro_summary
+
+    def watched(self, *args, **kwargs):
+        where.append(threading.current_thread())
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ContextCompressor, "micro_summary", watched)
+    for n in range(4):
+        await _ask(hub, message=f"Message {n}. {FILLER}")
+    assert where and threading.main_thread() not in where
 
 
 async def test_a_cleared_conversation_leaves_nothing_behind(hub):  # noqa: F811
