@@ -67,10 +67,10 @@ def _triage_sweep_args(verb: str, Verb: str, noun: str):
     """Shared ``specify`` / ``decompose`` arguments."""
     return (
         _arg("task_id", nargs="?", help=f"Task id to {verb} (required unless --all is given)"),
-        _arg("--all", dest="all_triage", action="store_true", help=f"{Verb} every task currently in the triage column"),
+        _arg("--all", dest="all_triage", action="store_true", help=f"{Verb} the cards in Triage, oldest first, at most 10 a command"),
         _arg("--tenant", help="When used with --all, restrict the sweep to this tenant"),
         _arg("--author",
-             help=f"Author name recorded on the audit comment (default: $HERMES_PROFILE or '{noun}')"),
+             help="Not here: the comment on the card always names who ran the command"),
         _json_flag(help="Emit one JSON object per task on stdout"),
     )
 
@@ -229,14 +229,14 @@ _SPECS = [
     ], help="Create a new task"),
     _cmd("swarm", [
         _arg("goal", help="Swarm goal / final outcome"),
-        _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE[:SKILL,SKILL]",
-             help="Parallel worker card (repeatable)"),
-        _arg("--verifier", required=True, help="Verifier profile"),
-        _arg("--synthesizer", required=True, help="Synthesizer/writer profile"),
+        _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE",
+             help="A worker's card: the agent and what it does (repeat it, 1 to 8 times)"),
+        _arg("--verifier", required=True, help="The agent that checks every worker's result; not one of the workers"),
+        _arg("--synthesizer", required=True, help="The agent that writes the answer once the verifier confirmed the results"),
         _TENANT,
         _PRIORITY,
-        _arg("--created-by", help="Creator/anchor profile"),
-        _arg("--idempotency-key", help="Dedup key for the root card"),
+        _arg("--created-by", help="Not here: the cards always name who ran the command"),
+        _arg("--idempotency-key", help="The same swarm asked for again with this key is not made twice"),
         _json_flag(help="Emit JSON output"),
     ], help="Create a Kanban Swarm v1 graph (parallel workers → verifier → synthesizer)"),
     _cmd("list", [
@@ -446,14 +446,12 @@ _SPECS = [
     _cmd("context", [_TASK_ID],
          help="Print the full context a worker sees for a task (title + body + parent results + comments)."),
     _cmd("specify", _triage_sweep_args("specify", "Specify", "specifier"),
-         help="Flesh out a triage-column task into a concrete spec (title + "
-              "body) and promote it to todo. Uses the auxiliary LLM "
-              "configured under auxiliary.triage_specifier."),
+         help="Rewrite a card in Triage into a clear task (title and body) with the local "
+              "model, and let it out of Triage. The words it had stay on it as a comment."),
     _cmd("decompose", _triage_sweep_args("decompose", "Decompose", "decomposer"),
-         help="Decompose a triage-column task into a graph of child tasks "
-              "routed to specialist profiles by description. Falls back "
-              "to specify-style single-task promotion when the task "
-              "doesn't benefit from fan-out. Uses auxiliary.kanban_decomposer."),
+         help="Split a card in Triage with the local model into linked cards, each for the "
+              "agent whose description fits. A card that is one piece of work is "
+              "written out as one clear task instead."),
     _cmd("gc", [
         _arg("--event-retention-days", type=_nonnegative_int, default=30,
              help="Delete task_events older than N days for terminal tasks (default: 30; 0 disables)"),

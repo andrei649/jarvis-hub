@@ -102,9 +102,27 @@ event, its run and the `CHANGES REQUESTED:` comment together. `reviewed_event` b
 asks the owner for the lane the card has left. An owner who finishes or archives a card with a folder passes
 `keep_workspace`: nothing is removed.
 
-`planner.py` is behind `estimate`, `specify` and `decompose`: one `run_oneshot` each on the local rail, in the
-owner's request, 1024 tokens at most, an answer of another shape changes nothing. Automatic decomposition
-(`auto_decompose`) is stored and not acted on.
+**Triage** (H469). `planner.py` holds the prompts and the clamp behind `estimate`, `specify` and `decompose`: one
+`run_oneshot` each on the local rail, 1024 tokens at most, an answer of another shape changes nothing. `decompose` gets
+the agents with their descriptions (`agent_card.description`) and answers with 2 to 5 cards or with the card written
+out; an unknown agent becomes the default assignee, a repeated title or a need of a later card is no plan. `triage.py`
+is the one way there for the routes, the CLI, `/kanban` and the hub's own pass: it reads the card, spends one request of
+`llm.kanban_planning_daily`, asks, and writes only when title and body are still the ones that were read (compared
+inside the write). The count is one row of `nerva_board_state` in the default board, taken before the request and given
+back when nothing reached a model (`PlannerUnavailable.asked`). `AutoPass` runs at the end of
+`KanbanDispatcher.tick()` when `auto_decompose` is on, asks `_admission_limits` before each card and again before
+the write, and skips cards with a run, a block or an earlier plan. A card it has no plan for gets `triage_declined` with a
+digest of its text and is left alone while that is the same; an import marks every card in triage that way. Without a
+model it waits 5 minutes, doubled up to an hour. With `auto_promote_children` off the new cards are blocked in the write that makes
+them (`hold`); left in `todo` the next pass would promote them.
+
+**A swarm** (`swarm.py`, H470) is a graph of ordinary cards, made in one transaction through `task_creation`: a root
+that is done, the workers under it, the verifier under all of them, the synthesizer under the verifier. They share
+`workflow_template_id = 'swarm:<root>'`, with the part in `current_step_key`. No table, no scheduler: gate, dispatch,
+approval and recovery are the board's. `swarm.settle`, inside `complete_task`, refuses the end of a verifier's run
+without `{"verified": true}` in the metadata; a call without a run id is the owner's and passes. The blackboard is the
+comments on the root that start with `[swarm:blackboard]`; the first one is the plan. `swarm.allows` is the only case
+in which a worker reaches another card: it reads cards of its own swarm and adds a bounded entry to that blackboard.
 
 **Updates** (`notifier.py`, H323) go out from `watch_boards()`, after the watch. A `kanban_notify_subs` row holds a
 name in `chat_id` (`home` or `#name` of `channels.directory`), never a chat; the chat is resolved when a message

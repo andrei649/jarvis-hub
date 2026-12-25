@@ -96,8 +96,9 @@ def test_profiles_list_registered_dispatch_agents_read_only(tmp_path, monkeypatc
     assert response.status_code == 200, response.text
     assert response.json() == {
         "profiles": [
-            {"name": name, "is_default": False, "description": "", "description_auto": False}
-            for name in ("frigga", "jarvis", "ultron")
+            {"name": name, "is_default": False, "description": said, "description_auto": False}
+            for name, said in (("frigga", "Family Matriarch"), ("jarvis", "Prime Orchestrator"),
+                               ("ultron", "Security Plus Automation"))      # H469: what a plan routes by
         ],
         "editable": False,
     }

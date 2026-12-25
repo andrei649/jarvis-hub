@@ -16,7 +16,7 @@ from agents.core.capability_manifests import RollbackContract
 from agents.core.tool_profiles import classify_turn
 from agents.core.tool_rpc import current_tool_actor
 
-from . import judge
+from . import judge, swarm
 from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
 
 READ_TOOLS = frozenset({"kanban_show", "kanban_attachments"})
@@ -57,8 +57,7 @@ def _validate_scope(context, name, args):
             raise PermissionError("worker cannot switch boards")
         if name in ORCHESTRATOR_TOOLS:
             raise PermissionError("orchestrator tool is not available to a worker")
-        if name != "kanban_create" and args.get("task_id") not in (None, context.task_id):
-            raise PermissionError("worker cannot access another task")
+        elsewhere = name != "kanban_create" and args.get("task_id") not in (None, context.task_id)
         if name == "kanban_link" and args.get("child_id") != context.task_id:
             raise PermissionError("worker cannot change another task's dependencies")
         from .upstream import kanban_db as kb
@@ -68,6 +67,8 @@ def _validate_scope(context, name, args):
                     or task.current_run_id != context.run_id
                     or task.status not in {"running", "review"}):
                 raise PermissionError("worker no longer owns the current run")
+            if elsewhere and not swarm.allows(conn, task, name, args):
+                raise PermissionError("worker cannot access another task")
     if name == "kanban_create" and any(args.get(key) is not None for key in
             ("workspace_kind", "workspace_path", "project", "project_id")):
         raise ValueError("workspace/project adapter is not bound")

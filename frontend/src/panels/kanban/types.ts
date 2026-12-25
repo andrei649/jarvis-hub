@@ -29,6 +29,8 @@ export interface KanbanTask {
   worker_pid?: null | number
   last_heartbeat_at?: null | number
   current_run_id?: null | number
+  /** `swarm:<root>` on the cards of one swarm. */
+  workflow_template_id?: null | string
   /** Present only when the native hub can check this exact run for recovery. */
   recoverable_run_id?: null | number
   /** When a parked card goes on by itself, in seconds; null when it waits for you. */
@@ -257,6 +259,10 @@ export interface OrchestrationSettings {
   orchestrator_profile: null | string
   default_assignee: null | string
   auto_decompose: boolean
+  /** False: a card made by Decompose is blocked until the owner unblocks it. */
+  auto_promote_children?: boolean
+  /** What the local model may be asked for the board; `used` is null when it cannot be counted. */
+  planning?: { used: number | null; daily: number; per_pass: number }
   /** The same, as long as the hub still has that agent. */
   resolved_orchestrator_profile: null | string
   resolved_default_assignee: null | string
@@ -280,6 +286,34 @@ export interface ReviewAnswer {
   task: KanbanTask
   ended_run_id?: number
   workspace_kept?: string
+}
+
+/** POST /tasks/:id/decompose. Without `children` the card itself was written out as one clear task. */
+export interface DecomposeAnswer {
+  ok: boolean
+  children: string[]
+  /** What was made waits until the owner has read it. */
+  held: boolean
+}
+
+export interface SwarmPlan {
+  goal: string
+  workers: Array<{ profile: string; title: string }>
+  verifier: string
+  synthesizer: string
+  /** The same plan sent again with this key is not made twice. */
+  idempotency_key: string
+}
+
+/** A swarm as its cards stand now (GET /swarm/:root). */
+export interface SwarmView {
+  root: string
+  goal: string
+  state: 'open' | 'blocked' | 'done' | 'stopped'
+  waits_for_you: string[]
+  cards: Array<{ id: string; step: 'worker' | 'verifier' | 'synthesizer'; title: null | string; status: string; assignee: null | string }>
+  blackboard: Record<string, { value: unknown; by: string }>
+  answer: null | string
 }
 
 /** GET /profiles — the roster the decomposer routes across. */

@@ -3,6 +3,7 @@ import { BoardCanvas, NewTaskDialog } from './board';
 import { BoardSwitcher } from './board-switcher';
 import { Diagnostics } from './diagnostics';
 import { TaskDrawer } from './drawer';
+import { SwarmDialog } from './swarm';
 import { useKanban } from './i18n';
 import * as api from './api';
 import type {
@@ -82,7 +83,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
   const [openTab, setOpenTab] = useState<DiagnosticTab | undefined>(undefined);
   const setOpenId: typeof setOpenIdState = next => { setOpenTab(undefined); setOpenIdState(next); };
   const [pressing, setPressing] = useState(false);
-  const [addStatus, setAddStatus] = useState<string | null>(null);
+  const [addStatus, setAddStatus] = useState<string | null>(null); const [addSwarm, setAddSwarm] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const generation = useRef(0);
   const boardRequest = useRef(0);
@@ -341,6 +342,8 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     try { setOrchestration(await api.saveOrchestration(change)); setError(''); }
     catch (e) { setError(errText(e)); }
   };
+  /** What the model was asked today moves while the page is open. */
+  const onReadOrchestration = () => { api.fetchOrchestration().then(setOrchestration, () => undefined); };
   const boardOff = error.includes('(llm.kanban)');
   const viewGeneration = generation.current;
   return <section className="nerva-kanban" aria-label={k.title}>
@@ -348,6 +351,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
       <div><span className="kb-eyebrow">NERVA · KANBAN</span><h2>{k.title}</h2></div>
       <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} paused={board?.dispatch_paused} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
       <button type="button" onClick={() => setShowOps(v => !v)}>{k.ui.statsAndDiagnostics}{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
+      <button type="button" onClick={() => setAddSwarm(true)}>{k.ui.newSwarm}</button>
       <button type="button" onClick={() => setAddStatus('triage')}>{k.newTask}</button>
     </div>
     {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label={k.ui.dismissError} onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
@@ -388,8 +392,9 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
         </li>)}</ul> : <span className="kb-muted">{k.ui.noActiveDiagnostics}</span>}
       </div>
     </div>}
-    <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} onOrchestration={onOrchestration} />
+    <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} onOrchestration={onOrchestration} onReadOrchestration={onReadOrchestration} />
     {addStatus && <NewTaskDialog target={addStatus} board={activeMeta} slug={activeSlug} profiles={profiles} knownAssignees={knownAssignees} existingAssignees={board?.assignees} orchestration={orchestration} modelOptions={modelOptions} modelOptionsError={modelOptionsError} parents={allTasks} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setAddStatus(null); }} onCreated={async () => { if (sameScope(activeSlug, viewGeneration)) { setAddStatus(null); await loadBoard(activeSlug); } }} />}
+    {addSwarm && <SwarmDialog slug={activeSlug} profiles={profiles} onClose={() => setAddSwarm(false)} onCreated={rootId => { if (sameScope(activeSlug, viewGeneration)) { setAddSwarm(false); setOpenId(rootId); void loadBoard(activeSlug); } }} />}
     {openId && <TaskDrawer slug={activeSlug} id={openId} columns={columns} profiles={profiles} knownAssignees={knownAssignees} allTasks={allTasks} modelOptions={modelOptions} modelOptionsError={modelOptionsError} onRefreshModelOptions={reloadModelOptions} onOpen={id => { if (sameScope(activeSlug, viewGeneration)) setOpenId(id); }} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setOpenId(current => current === openId ? null : current); }} onChanged={() => sameScope(activeSlug, viewGeneration) ? loadBoard(activeSlug) : undefined} onDiscussResult={onDiscussResult} initialTab={openTab} />}
   </section>;
 }

@@ -208,14 +208,14 @@ _RESTRICTIVE: dict[str, bool] = {
 #: in most of them, so a zero stays behind.
 _CAPPED = frozenset().union(
     _names("llm", "cost_confirm_usd_per_mtok kanban_max_workers kanban_max_workers_per_agent "
-                  "kanban_failure_limit "
+                  "kanban_failure_limit kanban_planning_daily kanban_auto_decompose_per_tick "
                   "tool_loop_web_search_cap tool_loop_subagent_spawn_cap model_pull_max_gb"),
     _names("security", "sandbox_timeout sandbox_memory"),
     _names("learning", "review_daily_budget"),
     _names("channels", "rate_limit max_inbound_media_bytes max_inbound_voice_seconds"),
     _names("autonomy", "cap_per_action daily_ceiling interrupt_budget max_subagent_spawns_per_boot"),
 )
-_ZERO_IS_LEAST = frozenset({"learning.review_daily_budget", "autonomy.cap_per_action",
+_ZERO_IS_LEAST = frozenset({"learning.review_daily_budget", "llm.kanban_planning_daily", "autonomy.cap_per_action",
                             "autonomy.daily_ceiling", "autonomy.interrupt_budget"})
 
 #: Choices from the most open to the most closed; one travels only at or past the shipped one.

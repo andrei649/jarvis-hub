@@ -11193,8 +11193,13 @@ def cmd_secrets(ns: argparse.Namespace, ctx: Context) -> int:
 
 def cmd_kanban(ns: argparse.Namespace, ctx: Context) -> int:
     # H323: a goal card is handed in through a judge, a local model that may be slow.
-    judged = len(getattr(ns, "task_ids", None) or [""]) if getattr(ns, "kanban_action", None) in ("complete", "request-review") else 0
-    result = ctx.client().post("/api/kanban/command", {"argv": ns._kanban_argv}, **({"timeout": 360.0 * judged} if judged else {}))
+    # H469: so does a card that a local model writes out or splits, up to ten of them with --all.
+    action, waits = getattr(ns, "kanban_action", None), 0.0
+    if action in ("complete", "request-review"):
+        waits = 360.0 * len(getattr(ns, "task_ids", None) or [""])
+    elif action in ("specify", "decompose"):
+        waits = 180.0 * (10 if ns.all_triage else 1)
+    result = ctx.client().post("/api/kanban/command", {"argv": ns._kanban_argv}, **({"timeout": waits} if waits else {}))
     if not isinstance(result, dict) or type(result.get("exit_code")) is not int:
         ctx.err.write("Kanban returned an invalid command result\n")
         return EXIT_FAILED

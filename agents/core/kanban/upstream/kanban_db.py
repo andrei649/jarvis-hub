@@ -2747,7 +2747,7 @@ def complete_task(
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False
-    from agents.core.kanban import judge
+    from agents.core.kanban import judge, swarm
     from agents.core.kanban.upstream.kanban_pr_acceptance_store import (
         prepare_acceptance,
         record_acceptance,
@@ -2800,6 +2800,7 @@ def complete_task(
         if conn.execute(sql, params).rowcount != 1:
             return False
         judge.settle(conn, task_id, goal, step="completion", summary=summary, result=result, metadata=metadata)
+        swarm.settle(conn, task_id, by_worker=expected_run_id is not None, metadata=metadata)
         if isinstance(metadata, dict):
             _stage_completion_artifacts(conn, task_id, metadata, now)
         run_id = _end_run(
@@ -3929,12 +3930,16 @@ def specify_triage_task(
     conn: sqlite3.Connection, task_id: str, *, title: str | None = None,
     body: str | None = None, assignee: str | None = None, author: str | None = None,
     expected: tuple[str, str | None] | None = None, comment: str | None = None,
+    hold: str | None = None,
 ) -> bool:
     """Update title/body/assignee (when given) and move ``triage -> todo`` in one
     txn; False when not in triage, or when the title and body are no longer *expected*.
     *comment* is written in place of the donor's line. Lands in ``todo`` (not ``ready``) so parent
     gating still applies; the audit comment is written only when a field changed.
+    With *hold* it is parked as ``blocked`` with that reason instead (Nerva, H469).
     """
+    from agents.core.kanban.upstream.kanban_db_graph import hold_task
+
     if title is not None and not title.strip():
         raise ValueError("title cannot be blank")
     assignee = _canonical_assignee(assignee)
@@ -3978,6 +3983,8 @@ def specify_triage_task(
             conn, task_id, "specified",
             {"changed_fields": changed_fields} if changed_fields else None,
         )
+        if hold:
+            hold_task(conn, task_id, hold, author)
     # Own IMMEDIATE txn (outside the one above): a parent-free specified task
     # flips to 'ready' now instead of idling until the next tick.
     recompute_ready(conn)

@@ -17,7 +17,8 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable
 
-from . import dispatch_store
+from . import dispatch_store, triage
+from .context import current_context
 from .dispatcher import BOARD_PAUSED, claim_free_at, failure_limit, preview_board, recovery_refusal
 from .upstream import kanban_db as kb
 
@@ -52,8 +53,10 @@ def rule_config(orch) -> dict:
     for key, (name, least, shipped, most, factor) in THRESHOLDS.items():
         value = get_setting(key, shipped) if callable(get_setting) else shipped
         limits[name] = (value if type(value) is int and least <= value <= most else shipped) * factor
-    return {"kanban": {"failure_limit": failure_limit(orch), "auto_decompose": False, "diagnostics": {
-        **limits, "triage_aux_status": {"auto_decompose": False, "main_model_visible": _can_plan(orch)}}}}
+    context = current_context()
+    auto = context is not None and triage.settings(orch, context.home)["auto_decompose"]
+    return {"kanban": {"failure_limit": failure_limit(orch), "auto_decompose": auto, "diagnostics": {
+        **limits, "triage_aux_status": {"auto_decompose": auto, "main_model_visible": _can_plan(orch)}}}}
 
 
 def _can_plan(orch) -> bool:

@@ -113,6 +113,8 @@ FORCED_SETTINGS: dict[str, object] = {
     "llm.kanban_max_workers": _MORE_LOOSENS,
     "llm.kanban_max_workers_per_agent": _MORE_LOOSENS,
     "llm.kanban_failure_limit": _MORE_LOOSENS,
+    "llm.kanban_planning_daily": _MORE_LOOSENS,
+    "llm.kanban_auto_decompose_per_tick": _MORE_LOOSENS,
     "autonomy.earned_autonomy_enabled": _ON_LOOSENS,
     "ambient.enabled": _ON_LOOSENS,
     "acquisition.enabled": _ON_LOOSENS,

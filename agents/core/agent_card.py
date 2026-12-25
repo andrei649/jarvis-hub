@@ -124,24 +124,29 @@ def _saved_role(orch: Any, agent: str) -> str:
     return saved.get("role") or ""
 
 
-def card(orch: Any, agent: str, role: str = "") -> dict[str, Any]:
-    """``path`` (the folder of the persona in use), ``description``, ``skill_count`` and ``picture``
-    (its digest, so a page asks for the picture only when it changed; None without one).
+def description(orch: Any, agent: str, role: str = "") -> str:
+    """What *agent* is for, in a few words.
 
     A persona without a description of its own is described by its role: *role* when the caller
     lists the agent with one, else the role the owner saved, else the persona's archetype."""
     from .agent import soul_path_for
     from .soul_edit import archetype_in, description_in
 
-    persona = soul_path_for(agent)
     try:
-        text = persona.read_text(encoding="utf-8")
+        text = soul_path_for(agent).read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         text = ""
-    description = description_in(text) or role or _saved_role(orch, agent) or archetype_in(text)
+    return description_in(text) or role or _saved_role(orch, agent) or archetype_in(text)
+
+
+def card(orch: Any, agent: str, role: str = "") -> dict[str, Any]:
+    """``path`` (the folder of the persona in use), ``description`` (:func:`description`), ``skill_count``
+    and ``picture`` (its digest, so a page asks for the picture only when it changed; None without one)."""
+    from .agent import soul_path_for
+
     skills = getattr(orch, "skills", None)
     mine = getattr(skills, "get_skills_for_agent", None)
     data = _read(agent)
-    return {"path": str(persona.parent), "description": description,
+    return {"path": str(soul_path_for(agent).parent), "description": description(orch, agent, role),
             "skill_count": len(mine(agent)) if callable(mine) else 0,
             "picture": _digest(data) if data is not None else None}

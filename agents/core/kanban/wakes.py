@@ -71,17 +71,33 @@ def wake_due(conn: sqlite3.Connection) -> list[str]:
     return woken
 
 
+def kept(conn: sqlite3.Connection, key: str) -> str | None:
+    """What this hub keeps under *key* in the board's database, or None."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_STATE,)).fetchone() is None:
+        return None
+    row = conn.execute(f"SELECT value FROM {_STATE} WHERE key = ?", (key,)).fetchone()  # nosec B608 - fixed name
+    return row["value"] if row is not None else None
+
+
+def keep(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Keep *value* under *key*, inside the caller's write."""
+    _state_table(conn)
+    conn.execute(f"INSERT INTO {_STATE} (key, value) VALUES (?, ?) "  # nosec B608 - fixed name
+                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+
+def _state_table(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {_STATE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+
 def is_paused(conn: sqlite3.Connection) -> bool:
     """Whether the owner paused this board: nothing on it is proposed or started."""
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_STATE,)).fetchone() is None:
-        return False
-    return conn.execute(
-        f"SELECT 1 FROM {_STATE} WHERE key = 'dispatch_paused'").fetchone() is not None  # nosec B608 - fixed name
+    return kept(conn, "dispatch_paused") is not None
 
 
 def set_paused(conn: sqlite3.Connection, paused: bool) -> None:
     with kb.write_txn(conn):
-        conn.execute(f"CREATE TABLE IF NOT EXISTS {_STATE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        _state_table(conn)
         if paused:
             conn.execute(f"INSERT OR IGNORE INTO {_STATE} (key, value) VALUES ('dispatch_paused', ?)",  # nosec B608
                          (str(int(time.time())),))

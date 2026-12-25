@@ -376,7 +376,26 @@ type KanbanMessages = {
     boardOff: string
     dispatchOff: string
     orchestrationNote: string
-    autoDecomposeNote: string
+    autoDecomposeNote: (perPass: number) => string
+    planningUsed: (used: number | null, daily: number) => string
+    readFirst: string
+    readFirstNote: string
+    splitInto: (n: number, held: boolean) => string
+    writtenOut: (held: boolean) => string
+    swarm: string
+    newSwarm: string
+    swarmNote: string
+    swarmGoal: string
+    swarmWorker: (n: number) => string
+    swarmWorkerTitle: (n: number) => string
+    swarmAddWorker: string
+    swarmRemoveWorker: (n: number) => string
+    swarmVerifier: string
+    swarmSynthesizer: string
+    swarmCreate: string
+    swarmState: Record<string, string>
+    swarmStep: Record<string, string>
+    swarmBlackboard: string
     nobody: string
     specify: string
     decompose: string
@@ -759,7 +778,26 @@ export const en: KanbanMessages = {
     boardOff: 'The board is switched off. Turn on “Owner Kanban board tools” (llm.kanban) in Settings, then come back here.',
     dispatchOff: 'Agents cannot start cards yet. In Settings turn on “Governed Kanban worker dispatch” (llm.kanban_dispatch) and the agent tool loop (llm.tool_loop_enabled). Each card still needs your approval.',
     orchestrationNote: 'The default assignee is chosen for you when you make a card on this page, and for cards made by Specify or Decompose. The orchestrator gets a card that was split, to put the parts together.',
-    autoDecomposeNote: 'Automatic splitting is not available. Use Decompose on a card in Triage.',
+    autoDecomposeNote: (n) => `While its workers are on, the hub plans up to ${n} of the oldest Triage cards a pass with the local model: each becomes one clear card, or linked cards for the agents that fit. None of them starts without your approval. A card that came back to Triage waits for you.`,
+    planningUsed: (used, daily) => `Planning requests to the local model today: ${used ?? '?'} of ${daily}.`,
+    readFirst: 'Let me read new cards first',
+    readFirstNote: 'Cards made by Decompose are blocked until you unblock them.',
+    splitInto: (n, held) => `Split into ${n} cards; this one waits for them.${held ? ' Read them, then unblock them to let them start.' : ''}`,
+    writtenOut: held => `One piece of work, so it was written out and not split.${held ? ' Read it, then unblock it to let it start.' : ''}`,
+    swarm: 'Swarm',
+    newSwarm: 'New swarm',
+    swarmNote: 'Workers go side by side, the verifier checks what they hand in, and only then the synthesizer writes the answer. Each card waits for your approval before it starts.',
+    swarmGoal: 'Goal',
+    swarmWorker: n => `Agent of worker ${n}`,
+    swarmWorkerTitle: n => `Task of worker ${n}`,
+    swarmAddWorker: 'Add a worker',
+    swarmRemoveWorker: n => `Remove worker ${n}`,
+    swarmVerifier: 'Verifier (not one of the workers)',
+    swarmSynthesizer: 'Synthesizer',
+    swarmCreate: 'Create swarm',
+    swarmState: { open: 'Open', blocked: 'Waits for you', done: 'Done', stopped: 'Stopped' },
+    swarmStep: { worker: 'Worker', verifier: 'Verifier', synthesizer: 'Synthesizer' },
+    swarmBlackboard: 'Blackboard',
     nobody: 'Nobody',
     specify: 'Specify',
     decompose: 'Decompose',
@@ -1142,7 +1180,26 @@ export const ro: KanbanMessages = {
     boardOff: 'Panoul este oprit. Pornește „Owner Kanban board tools” (llm.kanban) în Setări, apoi revino aici.',
     dispatchOff: 'Agenții nu pot începe încă sarcini. În Setări pornește „Governed Kanban worker dispatch” (llm.kanban_dispatch) și bucla de unelte (llm.tool_loop_enabled). Fiecare card cere în continuare aprobarea ta.',
     orchestrationNote: 'Responsabilul implicit este ales când creezi un card pe această pagină și pentru cardurile făcute de Specifică sau Descompune. Orchestratorul primește cardul împărțit, ca să pună părțile laolaltă.',
-    autoDecomposeNote: 'Împărțirea automată nu este disponibilă. Folosește Descompune pe un card din Triaj.',
+    autoDecomposeNote: (n) => `Cât timp workerii sunt porniți, hub-ul planifică la fiecare trecere până la ${n} dintre cele mai vechi carduri din Triaj, cu modelul local: fiecare devine un card clar sau carduri legate, pentru agenții potriviți. Niciunul nu pornește fără aprobarea ta. Un card care s-a întors în Triaj te așteaptă pe tine.`,
+    planningUsed: (used, daily) => `Cereri de planificare către modelul local azi: ${used ?? '?'} din ${daily}.`,
+    readFirst: 'Vreau să citesc întâi cardurile noi',
+    readFirstNote: 'Cardurile făcute de Descompune sunt blocate până le deblochezi.',
+    splitInto: (n, held) => `Împărțit în ${n} carduri; acesta le așteaptă.${held ? ' Citește-le, apoi deblochează-le ca să pornească.' : ''}`,
+    writtenOut: held => `E o singură lucrare, așa că a fost scris clar și nu a fost împărțit.${held ? ' Citește-l, apoi deblochează-l ca să pornească.' : ''}`,
+    swarm: 'Roi',
+    newSwarm: 'Roi nou',
+    swarmNote: 'Workerii lucrează în paralel, verificatorul controlează ce predau, și abia apoi sintetizatorul scrie răspunsul. Fiecare card așteaptă aprobarea ta înainte să pornească.',
+    swarmGoal: 'Obiectiv',
+    swarmWorker: n => `Agentul workerului ${n}`,
+    swarmWorkerTitle: n => `Sarcina workerului ${n}`,
+    swarmAddWorker: 'Adaugă un worker',
+    swarmRemoveWorker: n => `Scoate workerul ${n}`,
+    swarmVerifier: 'Verificator (nu unul dintre workeri)',
+    swarmSynthesizer: 'Sintetizator',
+    swarmCreate: 'Creează roiul',
+    swarmState: { open: 'Deschis', blocked: 'Te așteaptă', done: 'Gata', stopped: 'Oprit' },
+    swarmStep: { worker: 'Worker', verifier: 'Verificator', synthesizer: 'Sintetizator' },
+    swarmBlackboard: 'Tablă comună',
     nobody: 'Nimeni',
     specify: 'Specifică',
     decompose: 'Descompune',
@@ -1524,7 +1581,26 @@ const ja: KanbanMessages = {
     boardOff: 'ボードは無効です。設定で「Owner Kanban board tools」(llm.kanban) を有効にしてから戻ってください。',
     dispatchOff: 'エージェントはまだカードを開始できません。設定で「Governed Kanban worker dispatch」(llm.kanban_dispatch) とツールループ (llm.tool_loop_enabled) を有効にしてください。各カードには引き続き承認が必要です。',
     orchestrationNote: '既定の担当者は、このページで作るカードと、仕様化・分解で作られるカードに使われます。オーケストレーターは分解されたカードを受け取り、結果をまとめます。',
-    autoDecomposeNote: '自動分解は利用できません。トリアージのカードで「分解」を使ってください。',
+    autoDecomposeNote: (n) => `ワーカーが有効な間、ハブは巡回ごとにトリアージの古いカードを最大 ${n} 件、ローカルモデルで計画します。明確なカード 1 枚、または適したエージェント向けの連結カードになります。承認なしに始まるものはありません。トリアージに戻ったカードはあなたを待ちます。`,
+    planningUsed: (used, daily) => `今日のローカルモデルへの計画依頼: ${daily} 件中 ${used ?? '?'} 件。`,
+    readFirst: '新しいカードを先に読む',
+    readFirstNote: '分解で作られたカードは、ブロックを解除するまで止まっています。',
+    splitInto: (n, held) => `${n} 枚のカードに分解しました。このカードはそれらを待ちます。${held ? '読んでからブロックを解除すると始まります。' : ''}`,
+    writtenOut: held => `1 つの作業なので、分解せずに書き直しました。${held ? '読んでからブロックを解除すると始まります。' : ''}`,
+    swarm: 'スウォーム',
+    newSwarm: '新しいスウォーム',
+    swarmNote: 'ワーカーが並行して作業し、検証者がその結果を確認し、その後で統合者が答えを書きます。各カードは開始前にあなたの承認を待ちます。',
+    swarmGoal: '目標',
+    swarmWorker: n => `ワーカー ${n} のエージェント`,
+    swarmWorkerTitle: n => `ワーカー ${n} の作業`,
+    swarmAddWorker: 'ワーカーを追加',
+    swarmRemoveWorker: n => `ワーカー ${n} を削除`,
+    swarmVerifier: '検証者（ワーカー以外）',
+    swarmSynthesizer: '統合者',
+    swarmCreate: 'スウォームを作成',
+    swarmState: { open: '進行中', blocked: 'あなたを待っています', done: '完了', stopped: '停止' },
+    swarmStep: { worker: 'ワーカー', verifier: '検証者', synthesizer: '統合者' },
+    swarmBlackboard: '共有ボード',
     nobody: 'なし',
     specify: '仕様化',
     decompose: '分解',
@@ -1903,7 +1979,26 @@ const zh: KanbanMessages = {
     boardOff: '看板已关闭。请在设置中打开“Owner Kanban board tools”(llm.kanban)，然后回到这里。',
     dispatchOff: '智能体尚不能开始卡片。请在设置中打开“Governed Kanban worker dispatch”(llm.kanban_dispatch) 和工具循环 (llm.tool_loop_enabled)。每张卡片仍需你的批准。',
     orchestrationNote: '默认负责人用于你在此页创建的卡片，以及“细化规格”或“分解任务”生成的卡片。编排者会收到被拆分的卡片，以汇总各部分。',
-    autoDecomposeNote: '自动拆分不可用。请在“分诊”中的卡片上使用“分解任务”。',
+    autoDecomposeNote: (n) => `当工作单元开启时，中枢每轮用本地模型规划最多 ${n} 张最早的分诊卡片：每张变成一张清晰的卡片，或分给合适代理的关联卡片。未经你批准不会开始。退回分诊的卡片等你处理。`,
+    planningUsed: (used, daily) => `今天向本地模型发出的规划请求：${used ?? '?'} / ${daily}。`,
+    readFirst: '让我先阅读新卡片',
+    readFirstNote: '“分解任务”生成的卡片会保持阻塞，直到你解除阻塞。',
+    splitInto: (n, held) => `已拆分为 ${n} 张卡片；此卡片等待它们完成。${held ? '请阅读后解除阻塞，让它们开始。' : ''}`,
+    writtenOut: held => `这是一项完整的工作，因此已写清楚而未拆分。${held ? '请阅读后解除阻塞，让它开始。' : ''}`,
+    swarm: '协作组',
+    newSwarm: '新建协作组',
+    swarmNote: '工作代理并行工作，核验者检查其结果，之后汇总者才撰写答案。每张卡片开始前都等待你的批准。',
+    swarmGoal: '目标',
+    swarmWorker: n => `工作代理 ${n}`,
+    swarmWorkerTitle: n => `工作代理 ${n} 的任务`,
+    swarmAddWorker: '添加工作代理',
+    swarmRemoveWorker: n => `移除工作代理 ${n}`,
+    swarmVerifier: '核验者（不能是工作代理之一）',
+    swarmSynthesizer: '汇总者',
+    swarmCreate: '创建协作组',
+    swarmState: { open: '进行中', blocked: '等待你处理', done: '完成', stopped: '已停止' },
+    swarmStep: { worker: '工作代理', verifier: '核验者', synthesizer: '汇总者' },
+    swarmBlackboard: '共享黑板',
     nobody: '无人',
     specify: '细化规格',
     decompose: '分解任务',
@@ -2282,7 +2377,26 @@ const zhHant: KanbanMessages = {
     boardOff: '看板已關閉。請在設定中開啟「Owner Kanban board tools」(llm.kanban)，然後回到這裡。',
     dispatchOff: '代理尚無法開始卡片。請在設定中開啟「Governed Kanban worker dispatch」(llm.kanban_dispatch) 和工具迴圈 (llm.tool_loop_enabled)。每張卡片仍需你的核准。',
     orchestrationNote: '預設負責人用於你在此頁建立的卡片，以及「細化規格」或「分解任務」產生的卡片。編排者會收到被拆分的卡片，以彙整各部分。',
-    autoDecomposeNote: '自動拆分無法使用。請在「分流」中的卡片上使用「分解任務」。',
+    autoDecomposeNote: (n) => `工作單元開啟時，中樞每輪用本機模型規劃最多 ${n} 張最早的分流卡片：每張變成一張清楚的卡片，或分給合適代理的關聯卡片。未經你核准不會開始。退回分流的卡片等你處理。`,
+    planningUsed: (used, daily) => `今天向本機模型發出的規劃請求：${used ?? '?'} / ${daily}。`,
+    readFirst: '讓我先閱讀新卡片',
+    readFirstNote: '「分解任務」產生的卡片會保持封鎖，直到你解除封鎖。',
+    splitInto: (n, held) => `已拆分為 ${n} 張卡片；此卡片等待它們完成。${held ? '請閱讀後解除封鎖，讓它們開始。' : ''}`,
+    writtenOut: held => `這是一項完整的工作，因此已寫清楚而未拆分。${held ? '請閱讀後解除封鎖，讓它開始。' : ''}`,
+    swarm: '協作組',
+    newSwarm: '新增協作組',
+    swarmNote: '工作代理並行工作，核驗者檢查其結果，之後彙整者才撰寫答案。每張卡片開始前都等待你的核准。',
+    swarmGoal: '目標',
+    swarmWorker: n => `工作代理 ${n}`,
+    swarmWorkerTitle: n => `工作代理 ${n} 的任務`,
+    swarmAddWorker: '新增工作代理',
+    swarmRemoveWorker: n => `移除工作代理 ${n}`,
+    swarmVerifier: '核驗者（不能是工作代理之一）',
+    swarmSynthesizer: '彙整者',
+    swarmCreate: '建立協作組',
+    swarmState: { open: '進行中', blocked: '等待你處理', done: '完成', stopped: '已停止' },
+    swarmStep: { worker: '工作代理', verifier: '核驗者', synthesizer: '彙整者' },
+    swarmBlackboard: '共享黑板',
     nobody: '無人',
     specify: '細化規格',
     decompose: '分解任務',

@@ -10,6 +10,7 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  DecomposeAnswer,
   DiagnosticPress,
   HomeChannelsResponse,
   KanbanAssignee,
@@ -26,9 +27,13 @@ import type {
   ReviewAnswer,
   ReviewStep,
   RunProcessInspection,
+  SwarmPlan,
+  SwarmView,
   TaskEstimate,
 } from './types';
 
+/** What the owner changes in the orchestration settings of the board. */
+export type OrchestrationChange = Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee' | 'auto_decompose' | 'auto_promote_children'>>;
 const root = '/api/kanban';
 const boardQuery = (slug: string) => (slug ? '?' + new URLSearchParams({ board: slug }) : '');
 export function scopedPath(path: string, slug: string): string {
@@ -64,7 +69,7 @@ export const fetchTask = (slug: string, id: string) => apiGet<KanbanTaskDetail>(
 export const fetchProjects = () => apiGet<{projects: KanbanProject[]}>(root + '/projects', { admin: true });
 export const fetchProfiles = () => apiGet<KanbanProfilesResponse>(root + '/profiles', { admin: true });
 export const fetchOrchestration = () => apiGet<OrchestrationSettings>(root + '/orchestration', { admin: true });
-export const saveOrchestration = (change: Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee'>>) => apiPut<OrchestrationSettings>(root + '/orchestration', change, { admin: true });
+export const saveOrchestration = (change: OrchestrationChange) => apiPut<OrchestrationSettings>(root + '/orchestration', change, { admin: true });
 export const fetchConfig = () => apiGet<KanbanConfig>(root + '/config', { admin: true });
 export const fetchModelOptions = () => apiGet<KanbanModelOptionsResponse>(root + '/model-options', { admin: true });
 export const fetchAssignees = (slug: string) => apiGet<{assignees: KanbanAssignee[]}>(scopedPath('/assignees', slug), { admin: true });
@@ -90,7 +95,9 @@ export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPos
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
 export const pressDiagnosticAction = (slug: string, id: string, press: DiagnosticPress) => apiPost<{ok: boolean; said: string; status: string | null}>(`/api/kanban/tasks/${encodeURIComponent(id)}/diagnostic-action${boardQuery(slug)}`, press, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
-export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });
+export const decomposeTask = (slug: string, id: string) => apiPost<DecomposeAnswer>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });
+export const createSwarm = (slug: string, plan: SwarmPlan) => apiPost<{ok: boolean; swarm: SwarmView & {created: boolean}}>(`/api/kanban/swarm${boardQuery(slug)}`, plan, { admin: true });
+export const fetchSwarm = (slug: string, rootId: string) => apiGet<{swarm: SwarmView}>(`/api/kanban/swarm/${encodeURIComponent(rootId)}${boardQuery(slug)}`, { admin: true });
 export const estimateDraft = (title: string, body?: string) => apiPost<TaskEstimate>(root + '/estimate', { title, ...(body ? { body } : {}) }, { admin: true });
 export const estimateTask = (slug: string, id: string) => apiPost<TaskEstimate>(scopedPath(`/tasks/${encodeURIComponent(id)}/estimate`, slug), undefined, { admin: true });
 export const subscribeTaskChannel = (slug: string, id: string, platform: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/home-subscribe/${encodeURIComponent(platform)}`, slug), undefined, { admin: true });

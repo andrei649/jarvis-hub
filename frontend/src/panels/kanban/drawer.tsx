@@ -7,6 +7,7 @@ import { ago, shortId } from './board';
 import { Diagnostics } from './diagnostics';
 import { columnLabel, useKanban } from './i18n';
 import {
+  type DecomposeAnswer,
   type DiagnosticPress,
   type DiagnosticTab,
   type HomeChannelsResponse,
@@ -24,6 +25,7 @@ import {
   type TaskEstimate,
 } from './types';
 import { errText, isLockedTarget } from './KanbanView';
+import { SwarmSection } from './swarm';
 
 type Tab = DiagnosticTab;
 function runState(value: string): string {
@@ -452,6 +454,7 @@ function TaskDetails({
         {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">{k.ui.decisionNeededBanner}</div>}
         {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>
           <Diagnostics items={task.diagnostics} busy={busy} onPress={pressDiagnostic} onOpen={openTab} onSay={setNotice} /></Section>}
+        {task.workflow_template_id?.startsWith('swarm:') && <SwarmSection slug={slug} rootId={task.workflow_template_id.slice(6)} stamp={detail} onOpen={onOpen} />}
         <Section title={k.description}>{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label={k.editDescription} value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>{k.cancel}</button><button type="submit" disabled={busy}>{k.ui.saveDescription}</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">{k.ui.noDescriptionShort}</span>}</div><button type="button" onClick={() => setEditBody(true)}>{k.editDescription}</button></>}</Section>
         {task.result && <Section title={k.result}><Markdown text={task.result} className="md kb-markdown" /></Section>}
         {task.latest_summary && <Section title={k.latestSummary}><Markdown text={task.latest_summary} className="md kb-markdown" /></Section>}
@@ -622,7 +625,10 @@ function TaskDetails({
               onClick={() => submitReassign(reassignTarget, Number(activeRun.id))}>{k.ui.stopAndReassign}</button>}
             <button type="button" disabled={busy} onClick={() => void runTaskEstimate()}>{k.estimate}</button>
             <button type="button" disabled={busy} onClick={() => void mutate(() => api.specifyTask(slug, id))}>{k.ui.specify}</button>
-            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id))}>{k.ui.decompose}</button>
+            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id), result => {
+              const made = result as DecomposeAnswer;
+              setNotice(made.children?.length ? k.ui.splitInto(made.children.length, made.held) : k.ui.writtenOut(made.held));
+            })}>{k.ui.decompose}</button>
             <button type="button" disabled={busy} onClick={() => void loadTaskLog()}>{k.ui.taskLog}</button>
           </div>
           {taskEstimate && <div role="status" className="kb-muted">{taskEstimate.complexity ? `${taskEstimate.complexity} · ` : ''}{typeof taskEstimate.est_tokens === 'number' ? `${taskEstimate.est_tokens} ${k.tokUnit}` : k.roughEstimate}{taskEstimate.rationale ? ` — ${taskEstimate.rationale}` : ''}</div>}

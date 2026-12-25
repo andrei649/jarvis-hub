@@ -24,7 +24,7 @@ from agents.core.maintenance_commands import _finish_worker_before_cancellation
 from agents.core.paths import data_path
 from agents.core.tool_profiles import classify_turn
 
-from . import child_resume, child_store, judge, wakes
+from . import child_resume, child_store, judge, triage, wakes
 from . import dispatch_store as store
 from .context import KanbanContext, kanban_scope, require_mutation
 from .upstream import kanban_db as kb
@@ -284,6 +284,7 @@ class KanbanDispatcher:
         self.home = Path(home) if home is not None else data_path("kanban")
         self.runner = runner
         self._unwell: set[str] = set()          # boards that could not be read, said once each
+        self._planning = triage.AutoPass(orch, self.home)
 
     def _enabled(self):
         return all(
@@ -337,11 +338,14 @@ class KanbanDispatcher:
         return await self._dispatch(board=board, limit=limit, failure_limit=failure_limit)
 
     async def tick(self):
-        """One whole pass: look after every board, then propose work on the default one."""
+        """One whole pass: look after every board, propose work on the default one, and last, when the
+        owner turned it on, plan the oldest cards in Triage: that waits for a model."""
         watched = await self.watch()
         answer = await self._dispatch(board="default", limit=4)
         reclaimed = [*watched["reclaimed"], *answer.get("reclaimed", ())]
-        return {**answer, "reclaimed": reclaimed} if reclaimed else answer
+        planned = await self._planning.run(self._boards, lambda: self._admission_limits(None)[0] > 0, self._say_unwell)
+        return {**answer, **({"reclaimed": reclaimed} if reclaimed else {}),
+                **({"planned": [outcome.task_id for outcome in planned]} if planned else {})}
 
     async def watch(self):
         """Look after every board: let go of the cards whose worker is gone, wake the parked ones

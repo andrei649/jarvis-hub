@@ -510,9 +510,11 @@ The board is under **Projects**. It is off until you turn on **Owner Kanban boar
 Settings; agents can start cards when **Governed Kanban worker dispatch** (`llm.kanban_dispatch`) and the agent
 tool loop (`llm.tool_loop_enabled`) are on too. The board says which of them is missing.
 
-1. **New task** makes a card. In **Triage** it is only an idea. A model on this computer can estimate it, give it a
-   clearer text (**Specify**; your own words stay on the card as a comment) or split it into up to five smaller
-   cards (**Decompose**). It can be wrong, and it only writes cards.
+1. **New task** makes a card. In **Triage** it is only an idea: one line is enough. A model on this computer can
+   estimate it, give it a clearer text (**Specify**; your own words stay on the card as a comment) or split it into
+   two to five linked cards (**Decompose**), each for the agent whose description fits it best. When the model finds
+   that the card is one piece of work, Decompose writes it out as one clear task instead. It can be wrong, and it
+   only writes cards. Details are [below](#let-the-local-model-plan-your-cards).
 2. Choose an agent on the card and move it to **Ready**. Under **Orchestration** you can set the agent that is
    chosen for new cards when you name nobody.
 3. **Request dispatch** asks for your approval, card by card. An agent starts a card only after you approve it.
@@ -533,6 +535,45 @@ it still tries to write on the card counts. A card with a judge (below) goes to 
 In a terminal or your own chat (`/kanban …`): `nerva kanban request-review <card> [--reviewer <agent>]`,
 `request-review <card> --force --reason '…'`, `request-changes <card> '…'`, `reopen-review <card>`,
 `complete <card>`.
+
+### Let the local model plan your cards
+
+- **Read first.** Under **Orchestration**, *Let me read new cards first* keeps the cards that Decompose makes blocked
+  until you unblock them (`nerva kanban unblock <card> …`), also over a restart. Without it they are ready at once,
+  or wait for the card they depend on. Either way an agent starts a card only after you approve it.
+- **By itself.** *Auto decompose* lets the hub do it for the oldest cards in Triage, on every board that is not
+  paused, while its workers are on (`llm.kanban_dispatch` and the agent tool loop, and the autonomy mode is not off).
+  It is off as shipped. A pass takes one card; `llm.kanban_auto_decompose_per_tick` (1 to 10) changes that. The hub
+  leaves alone what came back to Triage after a worker was on it or after it was planned before, and every card of an
+  imported board: those wait for you. A card the model has no plan for is not tried again until you change its title
+  or description; its history says why. While the model reads a card, the hub starts no other approved work.
+- **The limit.** Estimate, Specify, Decompose and the hub's own pass may ask the model `llm.kanban_planning_daily`
+  times a day together (40; 0 switches them off). **Orchestration** shows how many are used. A request that reached no
+  model is not counted.
+- **In a terminal or your own chat**: `nerva kanban create "sort out the garage sale" --triage`, then
+  `nerva kanban decompose <card>` or `specify <card>`. `--all` takes the ten oldest cards in Triage.
+
+### Let several agents work and one check them
+
+A **swarm** is one goal for several agents: up to eight workers side by side, a verifier that checks what they hand
+in, and a synthesizer that writes the answer. **New swarm** on the board makes it, or:
+
+```bash
+nerva kanban swarm "Compare two routers for a flat of 90 m2" \
+  --worker "vision:Read about router A" --worker "veronica:Read about router B" \
+  --verifier athena --synthesizer jarvis
+```
+
+It writes ordinary cards and links them, all of them or none; `--idempotency-key` makes sure that the same swarm sent
+twice is made once. The verifier must be an agent that is not one of the workers. You approve each card before it starts, with the
+results it builds on in the text you approve.
+
+- The verifier's agent can only finish its card by saying that the results hold. Otherwise it blocks the card and says
+  why, and the answer is not written. The swarm then waits for you: unblock the card to have it checked again, or
+  finish it yourself to accept the results as they are.
+- A worker that fails holds the verifier back in the same way. Archiving a card lets the ones after it go on without it.
+- The workers share a **blackboard**, notes that all of them can read. Each card of the swarm shows it with the state of the
+  whole swarm; `nerva kanban show <first card>` prints both.
 
 ### Let a judge decide when a card is done
 

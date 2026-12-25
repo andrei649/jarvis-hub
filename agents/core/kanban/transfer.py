@@ -35,7 +35,7 @@ from agents.core.security.log_redaction import scrub_record
 from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.security.store_seal import mask_database, open_text
 
-from . import wakes
+from . import triage, wakes
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
 from .upstream import kanban_db as kb
@@ -67,6 +67,8 @@ _ONLY_A_PATH = re.compile(r"(?:/[^/\s]+/|\\\\|[A-Za-z]:[\\/])\S+")
 _TABLES = ("tasks", "task_links", "task_comments", "task_events", "task_runs", "task_attachments")
 _TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _IMPORT_WAIT_SECONDS = 10
+_PLANNED_BY_YOU = ("This card came with a board from another place, so the hub does not plan it by itself. "
+                   "Specify or split it, or change its text.")
 _HELD = "This card came with a board from another place. Read it, then unblock it to let it start."
 
 
@@ -461,6 +463,8 @@ def _hold(conn: sqlite3.Connection) -> dict[str, int]:
                          "WHERE id = ?", (ident,))
             kb._append_event(conn, ident, "blocked", {"kind": "needs_input", "reason": _HELD, "source_status": back})
         held[status] = len(rows)
+    for card in kb.list_tasks(conn, status="triage"):
+        triage.decline(conn, card, _PLANNED_BY_YOU)             # nor does the hub plan them by itself
     return held
 
 

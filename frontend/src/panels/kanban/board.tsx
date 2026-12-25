@@ -104,7 +104,7 @@ function Column({ name, tasks, columns, selected, collapsed, onToggle, onAdd, on
 }
 export function BoardCanvas({
   board, meta, profiles, profilesEditable = true, profilesError = '', knownAssignees = [], orchestration, config = null, configError = '', auxiliaryError,
-  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles, onOrchestration,
+  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles, onOrchestration, onReadOrchestration,
 }: {
   board: KanbanBoard | null; meta?: BoardMeta; profiles: KanbanProfile[]; profilesEditable?: boolean; profilesError?: string; knownAssignees?: KanbanAssignee[];
   orchestration: OrchestrationSettings | null; config?: KanbanConfig | null; configError?: string; auxiliaryError: string;
@@ -112,7 +112,8 @@ export function BoardCanvas({
   onMove: (id: string, status: string) => void; onDelete: (id: string) => void; onBulk: (patch: Record<string, unknown>) => void;
   onBulkDelete: () => void; onDispatch: () => void; archived: boolean; onArchived: (v: boolean) => void;
   onRefreshProfiles?: () => Promise<void> | void;
-  onOrchestration?: (change: Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee'>>) => Promise<void> | void;
+  onOrchestration?: (change: api.OrchestrationChange) => Promise<void> | void;
+  onReadOrchestration?: () => void;
 }) {
   const k = useKanban();
   const [search, setSearch] = useState(''); const [assignee, setAssignee] = useState(''); const [tenant, setTenant] = useState('');
@@ -192,7 +193,7 @@ export function BoardCanvas({
     <div className="kb-toolbar"><span title={k.countTip(runningTasksCount, readyTasksCount)}>{k.ui.tasksCount(totalTasks)}</span>
       <input aria-label={k.ui.searchTasks} placeholder={k.filterCards} value={search} onChange={e => setSearch(e.target.value)} />
       <button type="button" onClick={() => setShowFilters(v => !v)}>{k.filters}</button>
-      <button type="button" onClick={() => setShowOrchestration(v => !v)}>{k.ui.orchestration}</button>
+      <button type="button" onClick={() => { if (!showOrchestration) onReadOrchestration?.(); setShowOrchestration(v => !v); }}>{k.ui.orchestration}</button>
       <button type="button" onClick={onDispatch}>{k.ui.requestDispatch}</button>
     </div>
     {showFilters && <div className="kb-filters">
@@ -213,8 +214,13 @@ export function BoardCanvas({
           {profiles.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
         </select></label>;
       })}
-      <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled />{k.ui.autoDecomposeShort}</label>
-      <p className="kb-muted">{k.ui.autoDecomposeNote}</p>
+      <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled={!orchestration || !onOrchestration}
+        onChange={e => void onOrchestration?.({ auto_decompose: e.target.checked })} />{k.ui.autoDecomposeShort}</label>
+      <p className="kb-muted">{k.ui.autoDecomposeNote(orchestration?.planning?.per_pass ?? 1)}</p>
+      <label><input type="checkbox" checked={orchestration?.auto_promote_children === false} disabled={!orchestration || !onOrchestration}
+        onChange={e => void onOrchestration?.({ auto_promote_children: !e.target.checked })} />{k.ui.readFirst}</label>
+      <p className="kb-muted">{k.ui.readFirstNote}</p>
+      {orchestration?.planning && <p className="kb-muted">{k.ui.planningUsed(orchestration.planning.used, orchestration.planning.daily)}</p>}
       <h4>{profilesEditable ? k.profileDescriptions : k.ui.registeredProfiles}</h4>
       {!profilesEditable && <p className="kb-muted">{k.ui.registeredProfilesReadonly}</p>}
       {!profilesEditable && profiles.map(p => <div className="kb-profile-row" key={p.name}><strong>{p.name}</strong>{p.description && <span className="kb-muted">{p.description}</span>}</div>)}

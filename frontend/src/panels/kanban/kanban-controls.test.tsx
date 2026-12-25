@@ -254,10 +254,10 @@ describe('Kanban advanced HUD controls (all 23 routes)', () => {
     render(<KanbanView />);
     await screen.findByText('Running job');
 
-    // Orchestration panel shows config 503 note, keeps Auto decompose disabled, and surfaces profile 503s.
+    // Orchestration panel shows config 503 note, offers Auto decompose, and surfaces profile 503s.
     fireEvent.click(screen.getByRole('button', { name: 'Orchestration' }));
     const orch = screen.getByLabelText('Orchestration settings');
-    expect((within(orch).getByLabelText('Auto decompose') as HTMLInputElement).disabled).toBe(true);
+    expect((within(orch).getByLabelText('Auto decompose') as HTMLInputElement).disabled).toBe(false);
     expect(within(orch).getByText(/Runtime config: Kanban config requires a Nerva adapter/)).toBeTruthy();
 
     fireEvent.change(within(orch).getByLabelText('Profile description researcher'), { target: { value: 'Deep web specialist' } });

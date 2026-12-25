@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sqlite3
 import sys
 from pathlib import Path
 
 from agents.core.paths import data_path
 
-from . import diagnostic_actions, dispatcher, judge, notifier
+from . import diagnostic_actions, dispatcher, judge, notifier, planner, swarm, triage
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
 from .cli_upstream.output import _err
 from .cli_upstream.sink import capture, emit
-from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
+from .context import KanbanContext, current_context, kanban_scope, require_context, scope_is_bound
 from .runtime import _DELEGATED
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
@@ -63,9 +64,9 @@ def _owner(principal) -> bool:
     return bool(getattr(principal, "admin", False)) and channel not in {"", "internal", "system"}
 
 
-_UNBOUND = frozenset({
-    "swarm", "claim", "gc", "specify", "decompose", "heartbeat",
-})
+_UNBOUND = frozenset({"claim", "gc", "heartbeat"})
+#: The most cards one ``specify --all`` or ``decompose --all`` takes: each may wait for the model.
+SWEEP = 10
 #: These would run until stopped, and a command here answers once. What does their work instead.
 _ENDLESS = {
     "tail": "`nerva kanban show <task>` prints what happened to a card, `nerva kanban runs <task>` its attempts",
@@ -115,6 +116,8 @@ def _preflight(args, context):
             return "kanban create: worker skill injection adapter is not bound"
         if args.completion_contract not in (None, "local-only"):
             return "kanban create: GitHub/PR completion contract adapter is not bound"
+    if (action == "swarm" and args.created_by) or (action in {"specify", "decompose"} and args.author):
+        return f"kanban {action}: a card always names who really made it. Leave {'--created-by' if action == 'swarm' else '--author'} out"
     if action == "attach":
         require_scoped_path(Path(args.path))
     if action == "attach-rm":
@@ -283,6 +286,77 @@ async def _take_back(orch, args, board) -> tuple[int, bool]:
     return 0, True
 
 
+async def _plan(orch, args, board) -> int:
+    """``specify`` and ``decompose``: one card, or with ``--all`` the oldest ones in Triage."""
+    verb, context = args.kanban_action, require_context()
+    if bool(args.task_id) == args.all_triage:
+        return _err(f"kanban {verb}: name one card, or --all", 2)
+    if args.tenant and not args.all_triage:
+        return _err(f"kanban {verb}: --tenant belongs to --all", 2)
+    ids, left = [args.task_id], 0
+    if args.all_triage:
+        with kb.connect_closing() as conn:
+            waiting = triage.waiting(conn, args.tenant)
+        ids, left = waiting[:SWEEP], max(0, len(waiting) - SWEEP)
+        if not ids:
+            emit(json.dumps({"total": 0}) if args.json
+                 else "No cards in Triage" + (f" of tenant {args.tenant!r}" if args.tenant else ""))
+    planned = 0
+    for at, tid in enumerate(ids, 1):
+        try:
+            done = await getattr(triage, verb)(orch, tid, board=board, author=context.profile, home=context.home)
+        except (planner.PlannerUnavailable, planner.CardChanged, triage.NotInTriage) as exc:
+            if args.json:
+                emit(json.dumps({"task_id": tid, "ok": False, "reason": str(exc)}, ensure_ascii=False))
+            else:
+                _err(f"kanban {verb}: {tid}: nothing was changed: {exc}")
+            if isinstance(exc, planner.PlannerUnavailable) and not exc.asked:       # nor would the next card be
+                left += len(ids) - at
+                break
+            continue
+        planned += 1
+        if args.json:
+            emit(json.dumps({"task_id": tid, "ok": True, "fanout": bool(done.children), "child_ids": list(done.children),
+                             "new_title": done.title or None, "held": done.held}, ensure_ascii=False))
+        else:
+            emit((f"Split {tid} into {len(done.children)} cards, and it waits for them: {', '.join(done.children)}"
+                  if done.children else f"Specified {tid}: {done.title}")
+                 + (". Read what is new, then unblock it to let it start" if done.held else ""))
+    if left:
+        emit(json.dumps({"left": left}) if args.json else f"Not looked at: {left} more in Triage. Run it again for them")
+    return 0 if planned or not ids else 1
+
+
+def _swarm(orch, args, board) -> int:
+    with kb.connect_closing() as conn:
+        made = swarm.create(conn, args.goal, [swarm.worker_from(said) for said in args.worker], args.verifier,
+                            args.synthesizer, agents=triage.takers(orch), board=board, tenant=args.tenant,
+                            priority=args.priority, idempotency_key=args.idempotency_key)
+    if args.json:
+        emit(json.dumps(made, ensure_ascii=False, indent=2))
+    else:
+        emit(f"Made swarm {made['root']}" if made["created"] else f"Swarm {made['root']} was made before with this key; nothing was added")
+        _say_swarm(made)
+    return 0
+
+
+def _say_swarm(view: dict) -> None:
+    waits = f", waits for you: {', '.join(view['waits_for_you'])}" if view["waits_for_you"] else ""
+    emit(f"  swarm:     {view['state']}{waits}")
+    for card in view["cards"]:
+        emit(f"    {card['step']:<11} {card['id']}  {card['status']:<8} {card['assignee'] or '-'}  {card['title'] or ''}")
+    for key, entry in view["blackboard"].items():
+        emit(f"    blackboard  {key} ({entry['by']}): {json.dumps(entry['value'], ensure_ascii=False)[:200]}")
+
+
+def _show_swarm(task_id: str) -> None:
+    """After ``show`` of the first card of a swarm: where the whole swarm stands."""
+    with kb.connect_closing() as conn:
+        task = kb.get_task(conn, task_id)
+        if task is not None and swarm.root_of(task) == task.id:
+            _say_swarm(swarm.view(conn, task.id))
+
+
 async def execute_command(orch, argv, principal, session_id=None, profile="owner", *, owner_command=None):
     """Run one parsed command against a trusted, scoped Nerva board.
 
@@ -439,8 +513,14 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                         code = await _hand_in(orch, args, handler)
                     elif action.startswith("notify-"):
                         code = notifier.command(orch, args)
+                    elif action in {"specify", "decompose"}:
+                        code = await _plan(orch, args, board)
+                    elif action == "swarm":
+                        code = _swarm(orch, args, board)
                     else:
                         code = int(handler(args) or 0)
+                    if action == "show" and code == 0 and not args.json:
+                        _show_swarm(args.task_id)
                     await _withdraw(orch, action, args, board)
                 return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
             except (ValueError, PermissionError, RuntimeError, NotImplementedError, OSError,

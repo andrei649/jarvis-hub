@@ -34,7 +34,17 @@ from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import MaskedRoute
 
-from . import diagnostic_actions, dispatch_store, judge, notifier, planner, projects, wakes
+from . import (
+    diagnostic_actions,
+    dispatch_store,
+    judge,
+    notifier,
+    planner,
+    projects,
+    swarm,
+    triage,
+    wakes,
+)
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
@@ -49,7 +59,7 @@ from .task_creation import create_task as create_scoped_task
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
 from .upstream import kanban_diagnostics as kd
-from .upstream.compat import normalize_profile_name, require_scoped_path
+from .upstream.compat import normalize_profile_name
 from .workspaces import _git_root
 
 router = APIRouter(route_class=MaskedRoute)      # H495: a card shows its text without credentials
@@ -1220,36 +1230,19 @@ class DescribeAutoBody(StrictBody):
     overwrite: bool = False
 
 
-def _orchestration_path() -> Path:
-    context = _scope()
-    return require_scoped_path(context.home.expanduser().resolve() / "kanban" / "orchestration.json")
-
-
 def _read_orchestration_doc() -> dict:
-    defaults = {
-        "orchestrator_profile": None,
-        "default_assignee": None,
-        "auto_decompose": False,
-        "auto_promote_children": True,
-    }
+    return triage.settings(get_orch(), _scope().home)
+
+
+def _orchestration_view() -> dict:
+    """The settings, with what the local model may still be asked today (H469)."""
+    orch = get_orch()
     try:
-        path = _orchestration_path()
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for k in ("orchestrator_profile", "default_assignee"):
-                    if k in raw and (raw[k] is None or isinstance(raw[k], str)):
-                        defaults[k] = raw[k].strip() or None if isinstance(raw[k], str) else None
-                for k in ("auto_decompose", "auto_promote_children"):
-                    if k in raw and isinstance(raw[k], bool):
-                        defaults[k] = raw[k]
-    except (OSError, ValueError, PermissionError):
-        pass
-    # What the setting comes to now: an agent the hub no longer has is nobody.
-    roster = getattr(get_orch(), "agents", None) or {}
-    for key in ("orchestrator_profile", "default_assignee"):
-        defaults["resolved_" + key] = defaults[key] if defaults[key] in roster else None
-    return defaults
+        used = triage.used_today()
+    except (OSError, sqlite3.Error, RuntimeError):
+        used = None                                         # the default board cannot be read; its page says so
+    return {**_read_orchestration_doc(), "planning": {
+        "used": used, "daily": triage.limit(orch, triage.DAILY), "per_pass": triage.limit(orch, triage.EACH_TICK)}}
 
 
 @router.get("/config")
@@ -1278,7 +1271,7 @@ def get_config():
 @router.get("/orchestration")
 def get_orchestration():
     _scope()
-    return _read_orchestration_doc()
+    return _orchestration_view()
 
 
 @router.put("/orchestration")
@@ -1302,13 +1295,13 @@ def set_orchestration(payload: OrchestrationBody):
         if key in payload.model_fields_set and getattr(payload, key) is not None:
             doc[key] = bool(getattr(payload, key))
     try:
-        path = _orchestration_path()
+        path = triage.settings_path(_scope().home)
         path.parent.mkdir(parents=True, exist_ok=True)
         with archive_safe.atomic_write(path) as fh:
             fh.write((json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except PermissionError as exc:
         raise _error(403, str(exc)) from exc
-    return _read_orchestration_doc()
+    return _orchestration_view()
 
 
 @router.get("/model-options")
@@ -1661,62 +1654,74 @@ def _press_write(slug: str, task, action: dict, step: str, payload: DiagnosticAc
 @router.post("/tasks/{task_id}/specify")
 async def specify(task_id: str, payload: EmptyBody, board: str | None = None):
     owner = _scope(mutate=True)
-    task = _in_triage(task_id, board)
-    title, body = await _planned(planner.specify(_router(), task))
-
-    def write():
-        with _conn(board, mutate=True) as (_slug, conn):
-            planner.write_specification(conn, task, title, body, author=owner.profile, assignee=_default_assignee())
-            return _task_view(kb.get_task(conn, task_id))
-
-    return {"ok": True, "task": await _written(write)}
+    slug = _card_on(task_id, board)
+    outcome = await _planned(triage.specify(get_orch(), task_id, board=slug, author=owner.profile, home=owner.home))
+    return {"ok": True, "task": _planned_card(slug, outcome.task_id)}
 
 
-def _router():
-    return getattr(get_orch(), "llm_router", None)
+def _card_on(task_id: str, board: str | None) -> str:
+    with _conn(board) as (slug, conn):
+        _task(conn, task_id)
+    return slug
 
 
-def _in_triage(task_id: str, board: str | None):
-    with _conn(board) as (_slug, conn):
-        task = _task(conn, task_id)
-    if task.status != "triage":
-        raise _error(409, f"Only a card in Triage is specified or split; this one is {task.status}.")
-    return task
-
-
-def _default_assignee() -> str | None:
-    """The agent a card gets when nobody was named, while the hub still has that agent."""
-    return _read_orchestration_doc()["resolved_default_assignee"]
+def _planned_card(slug: str, task_id: str) -> dict:
+    with _conn(slug) as (_slug, conn):
+        return _task_view(_task(conn, task_id))
 
 
 async def _planned(asked):
     try:
         return await asked
+    except triage.BudgetSpent as exc:
+        raise _error(429, f"Nothing was changed: {exc}.") from exc
     except planner.PlannerUnavailable as exc:
         raise _error(503, f"Nothing was changed: {exc}.") from exc
-
-
-async def _written(write):
-    try:
-        return await asyncio.to_thread(write)
-    except (planner.CardChanged, ValueError) as exc:
+    except (planner.CardChanged, ValueError) as exc:        # NotInTriage is one of these
         raise _error(409, f"Nothing was changed: {exc}.") from exc
 
 
 @router.post("/tasks/{task_id}/decompose")
 async def decompose(task_id: str, payload: EmptyBody, board: str | None = None):
+    """Split a card among the agents that fit; ``children`` is empty when it was written out instead."""
     owner = _scope(mutate=True)
-    task, doc = _in_triage(task_id, board), _read_orchestration_doc()
-    agents = sorted(name for name in getattr(get_orch(), "agents", None) or {} if isinstance(name, str) and name)
-    children = await _planned(planner.decompose(_router(), task, agents))
+    slug = _card_on(task_id, board)
+    outcome = await _planned(triage.decompose(get_orch(), task_id, board=slug, author=owner.profile, home=owner.home))
+    return {"ok": True, "children": list(outcome.children), "held": outcome.held, "task": _planned_card(slug, task_id)}
 
-    def write():
-        with _conn(board, mutate=True) as (_slug, conn):
-            return planner.write_children(
-                conn, task, children, author=owner.profile, root=doc["resolved_orchestrator_profile"],
-                assignee=doc["resolved_default_assignee"], promote=doc["auto_promote_children"])
 
-    return {"ok": True, "children": await _written(write)}
+class SwarmWorker(StrictBody):
+    profile: str = Field(max_length=64)
+    title: str = Field(max_length=swarm.MAX_TITLE)
+
+
+class SwarmBody(StrictBody):
+    goal: str = Field(max_length=swarm.MAX_GOAL)
+    workers: list[SwarmWorker] = Field(min_length=1, max_length=swarm.MAX_WORKERS)
+    verifier: str = Field(max_length=64)
+    synthesizer: str = Field(max_length=64)
+    tenant: str | None = Field(default=None, max_length=200)
+    priority: int = Field(default=0, ge=-1_000_000, le=1_000_000)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/swarm")
+def create_swarm(payload: SwarmBody, board: str | None = None):
+    """Workers side by side, a verifier under all of them, a synthesizer under the verifier (H470)."""
+    with _conn(board, mutate=True) as (slug, conn):         # SwarmRefused is a ValueError: a 400 with its reason
+        return {"ok": True, "swarm": swarm.create(
+            conn, payload.goal, [swarm.Worker(one.profile, one.title) for one in payload.workers], payload.verifier,
+            payload.synthesizer, agents=triage.takers(get_orch()), board=slug, tenant=payload.tenant,
+            priority=payload.priority, idempotency_key=payload.idempotency_key)}
+
+
+@router.get("/swarm/{root}")
+def get_swarm(root: str, board: str | None = None):
+    with _conn(board, read_only=True) as (_slug, conn):
+        try:
+            return {"swarm": swarm.view(conn, root)}
+        except swarm.SwarmRefused as exc:
+            raise _error(404, str(exc)) from exc
 
 
 @router.post("/estimate")
@@ -1724,7 +1729,13 @@ async def estimate(payload: EstimateBody):
     _scope()
     if not payload.title.strip():
         raise _error(400, "the card needs a title first")
-    return await _planned(planner.estimate(_router(), payload.title, payload.body))
+    return await _estimated(payload.title, payload.body)
+
+
+async def _estimated(title: str, body: str | None) -> dict:
+    orch = get_orch()
+    return await _planned(triage.within_budget(
+        orch, lambda: planner.estimate(getattr(orch, "llm_router", None), title, body)))
 
 
 @router.post("/tasks/{task_id}/estimate")
@@ -1732,7 +1743,7 @@ async def estimate_task(task_id: str, board: str | None = None):
     _scope()
     with _conn(board) as (_slug, conn):
         task = _task(conn, task_id)
-    return await _planned(planner.estimate(_router(), task.title, task.body))
+    return await _estimated(task.title, task.body)
 
 
 @router.post("/boards/{slug}/export")
@@ -1796,9 +1807,8 @@ def profiles():
         raise _error(503, "live agent roster unavailable")
     return {
         "profiles": [
-            {"name": name, "is_default": False, "description": "", "description_auto": False}
-            for name in sorted(name for name in agents
-                               if isinstance(name, str) and name.strip() and name == normalize_profile_name(name))
+            {"name": name, "is_default": False, "description": said, "description_auto": False}
+            for name, said in triage.roster(get_orch()).items()
         ],
         "editable": False,
     }

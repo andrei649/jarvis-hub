@@ -88,9 +88,20 @@ def _validate_children_graph(children: list) -> None:
         raise ValueError("cyclic dependency detected in decomposed children list")
 
 
+def hold_task(conn: sqlite3.Connection, task_id: str, reason: str, by: str | None) -> None:
+    """Park a card that was made just now until an operator unblocks it (Nerva, H469); inside the
+    caller's write. Like ``create_task(initial_status="blocked")`` it has no block kind, so the
+    first question a worker asks later is not counted as the second."""
+    from agents.core.kanban.upstream.kanban_db import _append_event
+
+    conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ? AND status = 'todo'", (task_id,))
+    _append_event(conn, task_id, "blocked", {"reason": reason, "status": "blocked", "actor": by or "user"})
+
+
 def decompose_triage_task(
     conn: sqlite3.Connection, task_id: str, *, root_assignee: str | None, children: list[dict],
     author: str | None = None, auto_promote: bool = True,
+    expected: tuple[str, str | None] | None = None, hold: str | None = None,
 ) -> list[str] | None:
     """Fan a triage task out into children and move the root to ``todo``; the root
     waits on every child and wakes (``ready``) when all are done.
@@ -99,6 +110,10 @@ def decompose_triage_task(
     ``parents`` (indices into this list), optional workspace overrides.
     Returns child ids in input order, or None when the root is missing / not
     in triage, or has already decomposed. Atomic: malformed entries abort fan-out.
+
+    Nerva (H469): None also when the root's title and body are no longer *expected*. *hold* parks
+    every child as ``blocked`` with that reason, in the same write, until an operator unblocks it:
+    a child left in ``todo`` would be promoted by the next pass over the board.
     """
     from agents.core.kanban.upstream.kanban_db import (
         _append_event,
@@ -120,10 +135,12 @@ def decompose_triage_task(
     now = int(time.time())
     with write_txn(conn):
         root_row = conn.execute(
-            "SELECT id, status, tenant, workspace_kind, workspace_path "
+            "SELECT id, title, body, status, tenant, workspace_kind, workspace_path "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if root_row is None or root_row["status"] != "triage":
+            return None
+        if expected not in (None, (root_row["title"], root_row["body"])):
             return None
         # Dependency links alone do not imply lineage. The completion event is
         # committed with the graph, and survives re-triage or unlinking.
@@ -142,6 +159,8 @@ def decompose_triage_task(
                 parent_id, child_id = child_ids[p_idx], child_ids[idx]
                 _link(conn, parent_id, child_id)
                 _append_event(conn, child_id, "linked", {"parent": parent_id, "child": child_id})
+        for cid in child_ids if hold else ():
+            hold_task(conn, cid, hold, author)
         # Root waits for the whole graph: link it under EVERY child (simpler
         # than computing leaves; cycle-free since the root is only ever a child).
         for cid in child_ids:

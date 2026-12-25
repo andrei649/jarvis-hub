@@ -338,6 +338,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="kanban_max_workers_per_agent", value=1, label="Maximum concurrent Kanban workers per agent", kind="number"),
     # H467: a card may carry its own limit (max retries), which wins over this one.
     dict(category="llm", key="kanban_failure_limit", value=2, label="Stop a Kanban card after this many failed attempts in a row, until you unblock it (1-20)", kind="number"),
+    # H469: what the local model may be asked for the board: Estimate, Specify, Split and the hub's own pass over Triage.
+    dict(category="llm", key="kanban_planning_daily", value=40, label="Ask the local model to plan Kanban cards at most this many times a day (0 = never, up to 1000)", kind="number"),
+    dict(category="llm", key="kanban_auto_decompose_per_tick", value=1, label="With automatic planning on for the board: Kanban cards in Triage planned per pass (1-10)", kind="number"),
     # H471: when a card is shown as stuck. They only change what is said, never what runs.
     dict(category="llm", key="kanban_diag_blocked_hours", value=24, label="Say that a blocked Kanban card waits for you after this many hours without a comment (1-8760)", kind="number"),
     dict(category="llm", key="kanban_diag_ready_minutes", value=30, label="Say that a ready Kanban card is not started after this many minutes (1-10080)", kind="number"),
@@ -1746,6 +1749,7 @@ _LIFECYCLE_INT_BOUNDS: dict[tuple[str, str], tuple[int, int]] = {
     ("retention", "min_vacuum_interval_days"): (0, 365), ("memory", "auto_archive_days"): (0, 3650),
     ("llm", "kanban_failure_limit"): (1, 20), ("llm", "kanban_diag_blocked_hours"): (1, 8760),
     ("llm", "kanban_diag_ready_minutes"): (1, 10080), ("llm", "kanban_diag_block_cycles"): (2, 100),
+    ("llm", "kanban_planning_daily"): (0, 1000), ("llm", "kanban_auto_decompose_per_tick"): (1, 10),
 }
 
 
