@@ -5782,6 +5782,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/procedures/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Procedure
+         * @description H417 — a first draft of a skill, for the owner to edit: one description and its steps,
+         *     written by the local model against Nerva's authoring standard (``skills/authoring.py``)
+         *     from ``topic`` and the conversation ``session_id``. Nothing is saved; what the owner
+         *     makes of it goes to ``POST /api/skills/procedures``.
+         */
+        post: operations["draft_procedure_api_skills_procedures_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/procedures/revision": {
         parameters: {
             query?: never;
@@ -5863,6 +5886,28 @@ export interface paths {
         get: operations["pending_skill_detail_api_skills_pending__name__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/pending/{name}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit Pending Skill
+         * @description H417 — the owner's own words in a skill that waits for review: its description and its
+         *     steps are replaced and it goes on waiting, under a new ``fingerprint`` to approve
+         *     (``skills/pending_edit.py``). 409 when it changed or was decided after it was read.
+         */
+        post: operations["edit_pending_skill_api_skills_pending__name__edit_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9106,7 +9151,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Decompose */
+        /**
+         * Decompose
+         * @description Split a card among the agents that fit; ``children`` is empty when it was written out instead.
+         */
         post: operations["decompose_api_kanban_tasks__task_id__decompose_post"];
         delete?: never;
         options?: never;
@@ -9278,6 +9326,40 @@ export interface paths {
         put?: never;
         /** Project Command */
         post: operations["project_command_api_kanban_projects_command_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kanban/swarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Swarm */
+        post: operations["create_swarm_api_kanban_swarm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kanban/swarm/{root}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Swarm */
+        get: operations["get_swarm_api_kanban_swarm__root__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -13141,6 +13223,30 @@ export interface paths {
          *     failed mid-call). ``found`` is false for a conversation the ledger has no row for.
          */
         get: operations["get_session_usage_api_analytics_session_usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/analytics/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Insights
+         * @description H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
+         *     estimated cost by day and model, chats and messages, which tools replies called and in
+         *     which order, the hours and weekdays messages came in, how agents' runs went, the skills
+         *     used and what was learned (``observability/usage_insights.py``). Read-only, no model.
+         *     ``missing`` names a store that could not be read; its part is null, never a zero.
+         */
+        get: operations["get_usage_insights_api_analytics_insights_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -26410,6 +26516,15 @@ export interface components {
              */
             cancel: boolean;
         };
+        /** PendingWordsBody */
+        PendingWordsBody: {
+            /** Description */
+            description: string;
+            /** Steps */
+            steps: string[];
+            /** Expected Fingerprint */
+            expected_fingerprint: string;
+        };
         /** PetImportBody */
         PetImportBody: {
             /** Zip Base64 */
@@ -26720,6 +26835,27 @@ export interface components {
             steps: string[];
             /** Request Id */
             request_id: string;
+        };
+        /**
+         * ProcedureDraftBody
+         * @description H417: what a draft is written from: the owner's words, one conversation, or both.
+         */
+        ProcedureDraftBody: {
+            /** Agent */
+            agent: string;
+            /**
+             * Topic
+             * @default
+             */
+            topic: string;
+            /** Session Id */
+            session_id?: string | null;
+            /**
+             * Kind
+             * @default procedure
+             * @enum {string}
+             */
+            kind: "procedure" | "knowledge";
         };
         /** ProcedureRevisionAccepted */
         ProcedureRevisionAccepted: {
@@ -28105,6 +28241,33 @@ export interface components {
             decision: "accept" | "dismiss";
             /** Revision */
             revision?: string | null;
+        };
+        /** SwarmBody */
+        SwarmBody: {
+            /** Goal */
+            goal: string;
+            /** Workers */
+            workers: components["schemas"]["SwarmWorker"][];
+            /** Verifier */
+            verifier: string;
+            /** Synthesizer */
+            synthesizer: string;
+            /** Tenant */
+            tenant?: string | null;
+            /**
+             * Priority
+             * @default 0
+             */
+            priority: number;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
+        };
+        /** SwarmWorker */
+        SwarmWorker: {
+            /** Profile */
+            profile: string;
+            /** Title */
+            title: string;
         };
         /** SyncDeviceLabelBody */
         SyncDeviceLabelBody: {
@@ -38468,6 +38631,39 @@ export interface operations {
             };
         };
     };
+    draft_procedure_api_skills_procedures_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProcedureDraftBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_procedure_revision_api_skills_procedures_revision_get: {
         parameters: {
             query: {
@@ -38598,6 +38794,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_pending_skill_api_skills_pending__name__edit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PendingWordsBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -44355,6 +44586,74 @@ export interface operations {
                 "application/json": components["schemas"]["CommandBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_swarm_api_kanban_swarm_post: {
+        parameters: {
+            query?: {
+                board?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwarmBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_swarm_api_kanban_swarm__root__get: {
+        parameters: {
+            query?: {
+                board?: string | null;
+            };
+            header?: never;
+            path: {
+                root: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -50419,6 +50718,37 @@ export interface operations {
         parameters: {
             query?: {
                 session_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_usage_insights_api_analytics_insights_get: {
+        parameters: {
+            query?: {
+                days?: number;
             };
             header?: never;
             path?: never;

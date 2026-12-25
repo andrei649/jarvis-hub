@@ -1705,7 +1705,6 @@ class SwarmBody(StrictBody):
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
-@router.post("/swarm")
 def create_swarm(payload: SwarmBody, board: str | None = None):
     """Workers side by side, a verifier under all of them, a synthesizer under the verifier (H470)."""
     with _conn(board, mutate=True) as (slug, conn):         # SwarmRefused is a ValueError: a 400 with its reason
@@ -1715,7 +1714,6 @@ def create_swarm(payload: SwarmBody, board: str | None = None):
             priority=payload.priority, idempotency_key=payload.idempotency_key)}
 
 
-@router.get("/swarm/{root}")
 def get_swarm(root: str, board: str | None = None):
     with _conn(board, read_only=True) as (_slug, conn):
         try:

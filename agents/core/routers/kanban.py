@@ -80,6 +80,16 @@ async def project_command(body: CommandBody):
     return await execute_project_command(get_orch(), body.argv, Principal(channel="web", admin=True))
 
 
+@http_router.post("/swarm")
+def create_swarm(payload: dashboard_api.SwarmBody, board: str | None = None):
+    return dashboard_api.create_swarm(payload, board)
+
+
+@http_router.get("/swarm/{root}")
+def get_swarm(root: str, board: str | None = None):
+    return dashboard_api.get_swarm(root, board)
+
+
 router.include_router(http_router)
 
 

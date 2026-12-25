@@ -57,6 +57,7 @@ RULES = [
     ("/api/os/brain/note", "cockpit"),
     ("/api/kanban/board-note/preview", "cockpit"),
     ("/api/kanban/events/ticket", "build"),  # H159: opens the board's live events (KanbanView)
+    ("/api/kanban/swarm", "build"),  # H470: makes a swarm and reads its state (KanbanView)
     ("/api/os/workshop/project", "cockpit"),  # GET project and projects; saving stays in /os.
     # Separate /os client owns the 3D galaxy (/api/os/brain) and live 3D workshop editor:
     # docs/design/HUD_V2_REMAINING.md and mobile/PARITY.md.
