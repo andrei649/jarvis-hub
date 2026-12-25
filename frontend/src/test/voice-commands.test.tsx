@@ -78,6 +78,11 @@ describe('Settings → Voice — H613', () => {
     const post = calls.find((c) => c.method === 'POST');
     expect(post.body).toEqual({ side: 'tts', argv });
     expect(post.headers['Content-Type']).toBe('application/json');
+    // H525: what the voice is goes with the request, when the owner says it.
+    fireEvent.change(screen.getByLabelText('tts command voice'), { target: { value: 'stock' } });
+    fireEvent.click(screen.getAllByText('Request')[0]);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST').at(-1).body)
+      .toEqual({ side: 'tts', argv, voice_capability: 'stock' }));
   });
 
   it('a refusal shows the hub’s problems, and bad JSON never reaches the hub', async () => {

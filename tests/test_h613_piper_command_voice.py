@@ -275,11 +275,11 @@ async def _edge_stub(text, voice):
 
 @pytest.mark.asyncio
 async def test_piper_voice_invokes_piper_argv(env, monkeypatch):
-    exe = _piper(env, "ro_RO-test-medium")
+    exe = _piper(env, "ro_RO-mihai-medium")
     engine = _engine()
-    path = await engine.speak("Bună ziua, lume.", voice="piper:ro_RO-test-medium", lang="ro")
+    path = await engine.speak("Bună ziua, lume.", voice="piper:ro_RO-mihai-medium", lang="ro")
     [rec] = _records(env.tmp)
-    model = (env.models / "ro_RO-test-medium.onnx").resolve()
+    model = (env.models / "ro_RO-mihai-medium.onnx").resolve()
     assert rec["argv"][:6] == [str(exe.resolve()), "--model", str(model), "--config", f"{model}.json",
                                "--output_file"]
     out = Path(rec["argv"][6])
@@ -584,7 +584,9 @@ async def _approve(env, side: str, argv: list[str]) -> dict:
     problems, exe = lp.validate_command(argv, side)
     assert problems == [], problems
     orch = _queue_orch()
-    status, body = await command_settings.request(orch, side, argv)
+    # H525: these tests are about the command; one whose voice nobody classified needs a consent too.
+    status, body = await command_settings.request(orch, side, argv,
+                                                  voice_capability="stock" if side == "tts" else None)
     assert status == 202, body
     task = SimpleNamespace(id=body["pending"], kind=command_settings.APPROVAL_KIND, decided_by="owner",
                            decision="accept", payload=orch.tasks[body["pending"]]["payload"])
@@ -1869,23 +1871,23 @@ def test_n2_a_waiting_card_for_a_program_that_changed_is_not_handed_back(armed, 
 
 @pytest.mark.asyncio
 async def test_n3_local_only_tries_a_failing_piper_voice_once(env, monkeypatch):
-    _piper(env, "ro_RO-x-medium")
+    _piper(env, "ro_RO-mihai-medium")
     _mode(env.tmp, "fail")
     monkeypatch.setattr(tts_module, "HAS_KOKORO", False)
     settings_db.put_category("voice", {"local_only": True})
-    assert await _engine().speak("Salut", voice="piper:ro_RO-x-medium", lang="ro") is None
+    assert await _engine().speak("Salut", voice="piper:ro_RO-mihai-medium", lang="ro") is None
     assert len(_records(env.tmp)) == 1
 
 
 @pytest.mark.asyncio
 async def test_n3_local_only_still_tries_another_piper_model_after_a_missing_one(env, monkeypatch):
-    _piper(env, "ro_RO-y-medium")
+    _piper(env, "ro_RO-mihai-medium")
     monkeypatch.setattr(tts_module, "HAS_KOKORO", False)
     settings_db.put_category("voice", {"local_only": True})
     path = await _engine().speak("Salut", voice="piper:ro_RO-missing-low", lang="ro")
     assert path and path.endswith(".wav")
     [rec] = _records(env.tmp)
-    assert any("ro_RO-y-medium" in arg for arg in rec["argv"])
+    assert any("ro_RO-mihai-medium" in arg for arg in rec["argv"])
 
 
 # ── mutation round: cases for the survivors ───────────────────────────────────────────
@@ -2030,7 +2032,7 @@ async def test_accept_is_refused_when_the_script_changed_while_the_card_waited(a
 
 @pytest.mark.asyncio
 async def test_n3_local_only_tries_a_failing_bare_piper_once(env, monkeypatch):
-    _piper(env, "ro_RO-x-medium")
+    _piper(env, "ro_RO-mihai-medium")
     _mode(env.tmp, "fail")
     monkeypatch.setattr(tts_module, "HAS_KOKORO", False)
     settings_db.put_category("voice", {"local_only": True})

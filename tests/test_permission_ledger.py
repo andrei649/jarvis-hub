@@ -688,6 +688,7 @@ def test_contract_shape_for_the_manifest():
         "skill_switch",
         "chat_file_edits",
         "command_rule",
+        "persona_voice",
     )
 
 
@@ -747,6 +748,7 @@ def test_routes_are_user_guarded():
         "/api/permissions/chat-edits": {"owner_web_principal", "admin_guard"},
         "/api/permissions/chat-edits/{task_id}/decision": {"owner_web_principal", "admin_guard"},
         "/api/permissions/command-rules": {"owner_web_principal", "admin_guard"},   # GET: admin_guard (H482)
+        "/api/permissions/voices": {"owner_web_principal", "admin_guard"},          # GET: admin_guard (H525)
         "/api/permissions/{grant_id}/revoke": {"user_guard"},
     }
 

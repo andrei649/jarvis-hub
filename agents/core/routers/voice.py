@@ -16,12 +16,13 @@ so they move here with the domain. No orchestrator dependency.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -92,6 +93,10 @@ async def tts_endpoint(req: TTSRequest):
                 ready = await asyncio.to_thread(command_ready, "tts", provider_id=provider_id)
                 if not ready.ok:
                     return JSONResponse({"error": "named TTS provider unavailable"}, status_code=503)
+            if engine.last_consent_status.get("allowed") is False:
+                # H525: the voice needs a consent it does not have, and no stock voice could speak instead.
+                return JSONResponse({"error": engine.last_consent_status["message"], "reason": "voice_consent_required"},
+                                    status_code=503)
             if engine.last_refusal:
                 # No engine here speaks the reply's language: a setup answer, not a crash.
                 return JSONResponse({"error": engine.last_refusal, "reason": "language_not_supported"},
@@ -167,8 +172,10 @@ async def tts_stream_endpoint(req: TTSRequest):
                     "idx": idx, "text": sentence, "lang": req.lang,
                     "bytes": len(audio), "done": False,
                 }
-                if not audio and engine.last_refusal:
-                    head["error"] = engine.last_refusal
+                refused = engine.last_refusal or (
+                    engine.last_consent_status["message"] if engine.last_consent_status.get("allowed") is False else None)
+                if not audio and refused:
+                    head["error"] = refused
                 header = _json.dumps(head)
                 yield header.encode("utf-8") + b"\n" + audio
         except Exception:
@@ -295,10 +302,8 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
     finally:
         if tmp:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except Exception:
-                pass
 
 
 def _no_stt(failed: Optional[str]) -> JSONResponse:
@@ -406,6 +411,8 @@ async def voice_capabilities():
             if consent_fn else
             {"required": True, "granted": False, "allowed": False, "message": "voice consent status unavailable"}
         ),
+        # H525: the voice in Settings, what it is and whether it may be spoken now
+        "configured_voice": local["configured_voice"],
         "last_consent_status": last_consent_fn() if callable(last_consent_fn) else None,
         "providers": {
             "stt": ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
@@ -454,7 +461,21 @@ def _local_providers_state(has_whisper: bool = False) -> dict:
     return {'provider_store_error': store_error, 'named': named, 'selected_stt_provider': selected, 'selected_stt_ready': selected_status['ready'],
             "piper": local_providers.piper_status(),
             "command": {side: local_providers.command_status(side) for side in local_providers.SIDES},
+            "configured_voice": _configured_voice(),
             "local_only": local_providers.local_only(), "stt_mode": mode, "stt": stt}
+
+
+def _configured_voice() -> dict:
+    """What ``voice.tts_voice`` is and whether it may be spoken now (H525). This read is open: it names
+    no file, program or reference."""
+    from agents.core.settings_db import get_value
+    from agents.core.voice import voice_capability, voice_consent
+
+    voice = str(get_value("voice", "tts_voice", "en-GB-RyanNeural") or "")
+    found = voice_capability.classify(voice)
+    answer = voice_consent.check(found)
+    return {"voice": voice, "capability": found.capability, "allowed": answer.allowed, "reason": answer.reason or None,
+            "message": answer.message}
 
 
 # ── H613: the TTS / STT command providers (admin-only) ───────────
@@ -472,6 +493,7 @@ class VoiceCommandBody(BaseModel):
     side: str = Field(..., max_length=8)                   # "tts" or "stt"
     argv: Optional[list[str]] = Field(None, max_length=64)
     provider_id: Optional[StrictStr] = None
+    voice_capability: Optional[Literal["stock", "cloning"]] = None    # H525: what the TTS command's voice is
     clear: bool = False                                    # the only way to clear a side
     dry_run: bool = False                                  # validate / preview; never writes
 
@@ -503,7 +525,8 @@ async def voice_commands_write(request: Request):
     try:
         body = VoiceCommandBody.model_validate(json.loads(raw or b"null"))
     except Exception:  # noqa: BLE001 — malformed JSON or a body that is not this shape
-        return nocache_json({"error": "expected {side: tts|stt, argv: [strings], dry_run?} or "
+        return nocache_json({"error": "expected {side: tts|stt, argv: [strings], voice_capability?: "
+                                      "stock|cloning (tts), dry_run?} or "
                                       "{side: tts|stt, clear: true, dry_run?}"}, status_code=422)
     if body.side not in command_settings.KEYS:
         return nocache_json({"error": "side: tts or stt"}, status_code=422)
@@ -522,7 +545,8 @@ async def voice_commands_write(request: Request):
         return nocache_json({"error": "argv: a list of strings, the program first — to clear the command, "
                                       "send {side, clear: true}"}, status_code=422)
     else:
-        status, answer = await command_settings.request(orch, body.side, list(body.argv), dry_run=body.dry_run, **named_kwargs)
+        status, answer = await command_settings.request(orch, body.side, list(body.argv), dry_run=body.dry_run,
+                                                        voice_capability=body.voice_capability, **named_kwargs)
     return nocache_json(answer, status_code=status)
 
 

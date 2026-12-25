@@ -183,11 +183,14 @@ class SpokenReply:
             return None, False
         try:
             local_only = local_providers.local_only()
+            chosen, named = _owner_voice()
+            command = not local_only and local_providers.command_ready(
+                "tts", verify_content=False, provider_id=named if chosen == "provider" else None).ok
+            if command and chosen in ("command", "provider"):
+                return "command", local_only
             if local_providers.piper_status(load=False)["available"]:
                 return "piper", local_only
-            if not local_only and local_providers.command_ready("tts", verify_content=False).ok:
-                return "command", local_only
-            return None, local_only
+            return ("command" if command else None), local_only
         except Exception:  # noqa: BLE001 — a probe that fails reports no local engine
             return None, False
 
@@ -212,6 +215,11 @@ class SpokenReply:
         kokoro = "kokoro (local, English only)" + (", else piper (local)" if local == "piper" else "")
         if has_kokoro and _owner_chose_kokoro():
             return kokoro
+        chosen, _name = _owner_voice()
+        if chosen == "piper" and local == "piper":
+            return "piper (local)"
+        if chosen in ("command", "provider") and local == "command":
+            return "your TTS command (locality not checked)"
         if has_edge and not local_only:
             return "edge-tts (Microsoft, cloud)"
         if local_only and local:            # voice.local_only: Piper, then Kokoro
@@ -285,6 +293,18 @@ class SpokenReply:
         if not path and engine.last_refusal:
             raise SpeechRefused(REASON_LANGUAGE)
         return path
+
+
+def _owner_voice() -> tuple[str | None, str]:
+    """The engine ``voice.tts_voice`` names, and what follows its colon (a named command)."""
+    try:
+        from agents.core.settings_db import get_value
+        from agents.core.voice.voice_capability import backend_of
+
+        voice = get_value("voice", "tts_voice", "")
+        return backend_of(voice), str(voice).partition(":")[2].strip()
+    except Exception:  # noqa: BLE001 — no settings: the default voice
+        return None, ""
 
 
 def _owner_chose_kokoro() -> bool:

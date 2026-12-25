@@ -75,6 +75,7 @@ import React, { useState } from 'react';
 import { apiPut } from '../api/client';
 import { useApi, note, asLive, Card, State, Row, Tag, Json } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { VoiceConsent } from './voice-consent';
 
 /* The single error literal every bundle section degrades to. Returned verbatim so the
    panel renders the backend's own word and never a synonym of its own. */
@@ -477,25 +478,25 @@ function VoicePersonaCard() {
     <Card
       title="VOICE PERSONA & CONSENT"
       live={asLive(d, granted === true)}
-      sub={pv ? (granted ? 'cloned voice allowed' : 'cloned voice blocked') : null}
+      sub={pv ? (granted ? 'each voice needs its own consent' : 'stock voices only') : null}
       onReload={reload}
     >
       <State e={e} loading={loading} n={d ? 1 : 0} />
       {d && (
         <>
           <Row>
-            <span style={note}>persona / cloned voice consent ({pv?.setting || 'voice.persona_voice_consent'})</span>
+            <span style={note}>all cloned, persona and unclassified voices ({pv?.setting || 'voice.persona_voice_consent'})</span>
             <span style={RIGHT}>
               {pv === null ? (
                 <Tag c="var(--ink-2)">not reported</Tag>
               ) : granted ? (
-                <Tag c="var(--green)">granted</Tag>
+                <Tag c="var(--green)">on · each needs its own consent</Tag>
               ) : (
-                <Tag c="var(--amber)">withheld · fail-closed</Tag>
+                <Tag c="var(--amber)">off · fail-closed</Tag>
               )}
               {pv !== null && (
                 <button className="tool-btn" disabled={saving} onClick={toggleConsent}>
-                  {saving ? 'saving…' : (granted ? 'Revoke persona consent' : 'Grant persona consent')}
+                  {saving ? 'saving…' : (granted ? 'Stop all cloned and persona voices' : 'Allow cloned and persona voices')}
                 </button>
               )}
             </span>
@@ -538,13 +539,18 @@ function VoicePersonaCard() {
               )}
             </span>
           </Row>
+          {last && last.allowed === false && typeof last.message === 'string' && last.message && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>{last.message}</div>
+          )}
           {saveErr && <div role="alert" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 6 }}>{saveErr}</div>}
         </>
       )}
+      <VoiceConsent />
       <div style={FOOT}>
-        GET /api/voice/capabilities · cloned/persona TTS providers (XTTS, ElevenLabs, Fish) are blocked fail-closed
-        unless <code style={MONO}>voice.persona_voice_consent</code> is explicitly granted by the owner via admin-guarded
-        PUT /api/admin/settings/voice.
+        GET /api/voice/capabilities · a voice that can sound like a person (XTTS, ElevenLabs, Fish, a Piper or Kokoro
+        voice nobody published, a command nobody classified) is spoken only while
+        {' '}<code style={MONO}>voice.persona_voice_consent</code> is on and its own consent below is in force. Otherwise a
+        stock voice speaks.
       </div>
     </Card>
   );

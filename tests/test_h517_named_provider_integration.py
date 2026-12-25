@@ -44,7 +44,8 @@ def http_rig(env, monkeypatch):
 async def propose(value, client, side, name):
     program = _fake(value.env.tmp / f'{side}-{name}.py', value.env.tmp)
     argv = [_py(), str(program)] + (['--out', '{output}'] if side == 'tts' else ['--audio', '{audio}'])
-    response = await client.post(PATH, json={'side': side, 'provider_id': name, 'argv': argv})
+    voice = {'voice_capability': 'stock'} if side == 'tts' else {}      # H525: else it needs a consent of its own
+    response = await client.post(PATH, json={'side': side, 'provider_id': name, 'argv': argv, **voice})
     assert response.status_code == 202, response.text
     tid = response.json()['pending']
     assert value.rig.q.get(tid).mediation_receipt['effective_tier'] == 3

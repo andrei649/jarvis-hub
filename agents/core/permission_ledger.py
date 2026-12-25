@@ -31,6 +31,9 @@ Governance (MOONSHOT §5 — capability growth only through approval):
 * ``command_rule`` (H482) lets one agent run one class of terminal command without asking, on
   one target, in one folder, until the owner revokes it. Its key is the digest of those terms
   too, and whether a given command is covered is decided in ``autonomy/command_rules.py``.
+* ``persona_voice`` (H525) is the owner's consent to one voice that can sound like a person, until
+  it is revoked. Its terms name the voice and the digest of its recording, model or program;
+  ``voice/voice_consent.py`` asks for it and reads it before every synthesis.
 * ``once`` grants are consumed by exactly one required check that answers ``allow``.
 * ``os_input`` grants mint a *restore token* kept in the SecretStore (never in the
   SQLite row), so an input driver can re-arm consent after a restart only with the
@@ -49,6 +52,7 @@ fingerprint so a tampered row is detectable on read.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -79,7 +83,7 @@ KIND = "permission.grant"
 FLAG = "JARVIS_PERMISSION_LEDGER"
 
 SURFACES = ("app", "site", "os_input", "file_root", "terminal_target", "session_command", "skill_switch",
-            "chat_file_edits", "command_rule")
+            "chat_file_edits", "command_rule", "persona_voice")
 SCOPES = ("once", "session", "always", "never")
 REQUESTABLE_SCOPES = ("once", "session", "always")
 
@@ -95,8 +99,12 @@ CHAT_EDITS_PER_MINUTE = 8
 
 #: One class of terminal command that runs without asking until it is revoked (H482).
 COMMAND_RULE = "command_rule"
+#: One voice that can sound like a person, spoken until the owner revokes it (H525).
+PERSONA_VOICE = "persona_voice"
 #: The surfaces whose grant is described by terms. The key is their digest and names no thing.
-TERMS_SURFACES = frozenset({CHAT_EDITS, COMMAND_RULE})
+TERMS_SURFACES = frozenset({CHAT_EDITS, COMMAND_RULE, PERSONA_VOICE})
+#: The ones where a newly approved grant replaces an older one for the same terms.
+_ONE_PER_KEY = frozenset({COMMAND_RULE, PERSONA_VOICE})
 
 GRANT_STATUSES = ("active", "consumed", "revoked", "expired", "never")
 # Strict transition table: a row may only move along these edges.
@@ -357,9 +365,23 @@ def valid_command_rule_terms(terms: Any) -> bool:
             and re.fullmatch(r"[0-9a-f]{64}", terms["target_digest"]) is not None)
 
 
+#: Every term of a voice consent and its longest value; the card says them in full, the digest shortened.
+_PERSONA_VOICE_TEXT = {"voice": 160, "backend": 16, "capability": 16, "source": 300, "mark": 64}
+
+
+def valid_persona_voice_terms(terms: Any) -> bool:
+    """Whether *terms* are exactly one voice, its engine, what it is, and the digest of what makes it."""
+    return (isinstance(terms, Mapping) and set(terms) == set(_PERSONA_VOICE_TEXT)
+            and all(isinstance(terms[name], str) and 0 < len(terms[name]) <= limit and terms[name].isprintable()
+                    for name, limit in _PERSONA_VOICE_TEXT.items())
+            and terms["capability"] in ("cloning", "unclassified")
+            and re.fullmatch(r"[0-9a-f]{64}", terms["mark"]) is not None)
+
+
 def _terms_bound(view: Mapping[str, Any]) -> bool:
     """The terms fit the surface, and the key is their digest. Other surfaces have none."""
-    valid = {CHAT_EDITS: valid_chat_edit_terms, COMMAND_RULE: valid_command_rule_terms}.get(view.get("surface"))
+    valid = {CHAT_EDITS: valid_chat_edit_terms, COMMAND_RULE: valid_command_rule_terms,
+             PERSONA_VOICE: valid_persona_voice_terms}.get(view.get("surface"))
     if valid is None:
         return view.get("terms") is None
     return valid(view.get("terms")) and view.get("key") == terms_key(view["terms"])
@@ -408,7 +430,7 @@ def _permission_grant_contract() -> ContractTemplate:
                 and (view.get("surface") != "session_command" or view.get("scope") == "always")
                 and (view.get("surface") != "skill_switch" or view.get("scope") == "once")
                 and (view.get("surface") != CHAT_EDITS or view.get("scope") == "session")
-                and (view.get("surface") != COMMAND_RULE or view.get("scope") == "always"),
+                and (view.get("surface") not in _ONE_PER_KEY or view.get("scope") == "always"),
                 reason="scope_not_requestable",
             ),
             predicate(
@@ -787,7 +809,7 @@ class PermissionLedger:
         if default_denied(surface, norm) is not None:
             return "deny"
         if surface in TERMS_SURFACES:
-            return "ask"   # the key does not name an action; see chat_edits.py, command_rules.py
+            return "ask"   # the key names no action: see chat_edits.py, command_rules.py, voice_consent.py
         with self._lock:
             if self._forbidden(surface, norm):
                 return "deny"
@@ -911,21 +933,42 @@ class PermissionLedger:
         with self._lock:
             return self._used_by(self._expire_timed(), task_id, task_birth)
 
-    # ── command rules (H482) ──────────────────────────────────────────────
+    # ── command rules (H482) and voices (H525) ────────────────────────────
 
-    def _command_rules(self) -> list[Grant]:
-        """The rules in force, oldest first. A row that does not read back as it was written
-        is not a rule. Caller holds ``self._lock``."""
+    def _in_force(self, surface: str) -> list[Grant]:
+        """The command rules or the voice consents in force, oldest first. A row that does not
+        read back as it was written is not one. Caller holds ``self._lock``."""
+        valid = {COMMAND_RULE: valid_command_rule_terms, PERSONA_VOICE: valid_persona_voice_terms}[surface]
         found = []
-        for row in self._conn.execute(
-                "SELECT * FROM grants WHERE surface=? AND status='active' ORDER BY created_at ASC",
-                (COMMAND_RULE,)).fetchall():
+        for row in self._rows(surface, "active"):
             try:
                 grant = self._row_to_grant(row)
-                if valid_command_rule_terms(grant.terms_dict()):
+                if valid(grant.terms_dict()):
                     found.append(grant)
             except ValueError:
-                logger.warning("a command rule does not match its fingerprint; it is not used")
+                logger.warning("a %s permission does not match its fingerprint; it is not used", surface)
+        return found
+
+    def _command_rules(self) -> list[Grant]:
+        """The rules in force, oldest first. Caller holds ``self._lock``."""
+        return self._in_force(COMMAND_RULE)
+
+    def persona_voices(self) -> list[Grant]:
+        """The consents to a voice in force, oldest first."""
+        with self._lock:
+            return self._in_force(PERSONA_VOICE)
+
+    def persona_voice_history(self, limit: int = 50) -> list[tuple[Grant, str | None]]:
+        """Every consent to a voice, in force or ended, newest first, with who ended it."""
+        found = []
+        with self._lock:
+            for row in self._conn.execute(
+                    "SELECT * FROM grants WHERE surface=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (PERSONA_VOICE, int(limit))).fetchall():
+                ended = self._conn.execute("SELECT actor FROM audit WHERE grant_id=? AND event=? ORDER BY seq DESC LIMIT 1",
+                                           (row["id"], f"grant.{row['status']}")).fetchone()
+                with contextlib.suppress(ValueError):       # a row somebody edited is no record
+                    found.append((self._row_to_grant(row), ended["actor"] if ended is not None else None))
         return found
 
     def command_rules(self) -> list[Grant]:
@@ -1161,8 +1204,8 @@ class PermissionLedger:
                         if grant.surface == CHAT_EDITS:
                             self._supersede_chat_edits(payload["terms"]["session_id"], decided_by)
                             self._deadlines[grant.id] = self._monotonic() + left
-                        for older in self._command_rules() if grant.surface == COMMAND_RULE else ():
-                            if older.key == grant.key:   # one revoke must end the rule
+                        for older in self._in_force(grant.surface) if grant.surface in _ONE_PER_KEY else ():
+                            if older.key == grant.key:   # one revoke must end it
                                 self._transition(older, "revoked", actor=decided_by,
                                                  detail="replaced by a newer one")
                         self._insert(grant)
@@ -1314,6 +1357,7 @@ __all__ = [
     "MACHINE_DECIDERS",
     "MIGRATIONS",
     "PERMISSION_GRANT_CONTRACT",
+    "PERSONA_VOICE",
     "PermissionLedger",
     "PermissionRequestError",
     "REQUESTABLE_SCOPES",
@@ -1323,4 +1367,5 @@ __all__ = [
     "default_denied",
     "normalize_key",
     "valid_chat_edit_terms",
+    "valid_persona_voice_terms",
 ]

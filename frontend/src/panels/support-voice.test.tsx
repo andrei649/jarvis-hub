@@ -321,7 +321,7 @@ describe('VOICE PERSONA & CONSENT', () => {
     });
     render(<SupportVoicePanel />);
 
-    await screen.findByText('withheld · fail-closed');
+    await screen.findByText('off · fail-closed');
     screen.getByText('Cloned voice playback requires owner consent.');
     screen.getByText('local-only enforced');
     screen.getByText('local TTS ready');
@@ -329,7 +329,7 @@ describe('VOICE PERSONA & CONSENT', () => {
     screen.getByText('req xtts:andrei');
     screen.getByText('fallback ro-RO-EmilNeural');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Grant persona consent' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow cloned and persona voices' }));
     await waitFor(() => {
       expect(apiPut).toHaveBeenCalledWith(
         '/api/admin/settings/voice',

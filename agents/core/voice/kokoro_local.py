@@ -27,6 +27,7 @@ from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, ZipMemberRe
 from .local_providers import timeout_for
 from .sentence_stream import split_sentences
 from .speech_text import voice_lang
+from .voice_catalogue import KOKORO
 
 logger = logging.getLogger("jarvis.voice.kokoro")
 
@@ -223,9 +224,10 @@ def _pick_voice(model: Any, requested: Any) -> str:
     preferred = DEFAULT_AMERICAN if name.lower().startswith("en-us") else DEFAULT_BRITISH
     if preferred in known:
         return preferred
-    english = next((voice for voice in known if _VOICE_NAME.match(voice)), None)
+    # Only a published one: another may be a copy of a person, and nobody asked for it by name (H525).
+    english = next((voice for voice in known if _VOICE_NAME.match(voice) and voice in KOKORO), None)
     if english is None:
-        raise ValueError("the voices file has no English voice")
+        raise ValueError("the voices file has no published English voice")
     return english
 
 

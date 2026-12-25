@@ -41,6 +41,26 @@ export function parseArgv(text: string): { argv?: string[]; error?: string } {
   return { argv: value as string[] };
 }
 
+/* H525: what the voice of a TTS command is. Only the owner can know it, so the request says it and the card
+   shows it. A command nobody classified, or one that copies a person, is not spoken without a consent of its own. */
+const CAPABILITIES = [['', 'not said'], ['stock', 'a stock voice'], ['cloning', 'a cloned or persona voice']];
+const VOICE_IS = { stock: 'a stock voice', cloning: 'a cloned or persona voice', unclassified: 'a voice nobody classified' };
+
+function VoiceIs({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  return <label style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>It speaks in{' '}
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+      {CAPABILITIES.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+    </select>
+  </label>;
+}
+
+/** What a command's voice is and why, and what it still needs. */
+export function voiceLine(voice: any): string {
+  if (!voice || !VOICE_IS[voice.capability]) return '';
+  return `speaks in ${VOICE_IS[voice.capability]}: ${voice.why}`
+    + (voice.needs_consent ? '. It needs your consent too: Console, Admin, Support Voice' : '');
+}
+
 /** What the hub answered, as the owner reads it. */
 export function commandNote(r: any): string {
   if (r && r.pending != null) return `Waiting for your approval in the Decision Inbox (task ${r.pending})`;
@@ -61,12 +81,13 @@ export function commandRefusal(err: any): string {
 
 function SideRow({ side, state, onDone, providerId }: { side: string; state: any; onDone: () => void; providerId?: string }) {
   const [text, setText] = useState('');
+  const [voiceIs, setVoiceIs] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const post = (body: Record<string, unknown>) =>
     apiPost(VOICE_COMMANDS_PATH, { ...body, ...(providerId ? { provider_id: providerId } : {}) }, { admin: true })
       .then((r: any) => { setNote({ ok: true, text: commandNote(r) }); onDone(); })
       .catch((err: any) => setNote({ ok: false, text: commandRefusal(err) }));
-  const send = (argv: string[]) => post({ side, argv });
+  const send = (argv: string[]) => post({ side, argv, ...(voiceIs ? { voice_capability: voiceIs } : {}) });
   const clear = () => post({ side, clear: true });      // a clear is only ever explicit
   const request = () => {
     const parsed = parseArgv(text);
@@ -82,10 +103,12 @@ function SideRow({ side, state, onDone, providerId }: { side: string; state: any
       {s.exe && <span style={{ color: 'var(--ink-2)' }}> · {s.exe}</span>}
       {s.pending_task != null && <span style={{ color: 'var(--amber)' }}> · waiting in the Decision Inbox (task {s.pending_task})</span>}
     </div>
+    {s.voice && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: s.voice.needs_consent ? 'var(--amber)' : 'var(--ink-2)' }}>{voiceLine(s.voice)}</div>}
     <textarea aria-label={`${side}${providerId ? ' ' + providerId : ''} command argv`} value={text} placeholder={EXAMPLE[side]} rows={2}
       onChange={(e) => setText(e.target.value)}
       style={{ width: '100%', background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)' }} />
     <div style={{ display: 'flex', gap: 6, marginTop: 3 }}>
+      {side === 'tts' && <VoiceIs value={voiceIs} onChange={setVoiceIs} label={`tts${providerId ? ' ' + providerId : ''} command voice`} />}
       <button className="tool-btn" onClick={request}>Request</button>
       {(s.configured || (providerId && s.pending_task != null)) && <button className="tool-btn" onClick={clear}>Clear</button>}
     </div>
@@ -97,6 +120,7 @@ function NamedProviders({ data, reload }: { data: any; reload: () => void }) {
   const [name, setName] = useState('');
   const [side, setSide] = useState('tts');
   const [argv, setArgv] = useState('');
+  const [voiceIs, setVoiceIs] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [selection, setSelection] = useState('');
   const [selectionNote, setSelectionNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -112,7 +136,9 @@ function NamedProviders({ data, reload }: { data: any; reload: () => void }) {
     const parsed = parseArgv(argv);
     if (parsed.error) { setNote({ ok: false, text: parsed.error }); return; }
     try {
-      const result = await apiPost(VOICE_COMMANDS_PATH, { side, provider_id: name, argv: parsed.argv }, { admin: true });
+      const result = await apiPost(VOICE_COMMANDS_PATH, {
+        side, provider_id: name, argv: parsed.argv, ...(side === 'tts' && voiceIs ? { voice_capability: voiceIs } : {}),
+      }, { admin: true });
       setNote({ ok: true, text: commandNote(result) }); reload();
     } catch (error) { setNote({ ok: false, text: commandRefusal(error) }); }
   };
@@ -135,6 +161,7 @@ function NamedProviders({ data, reload }: { data: any; reload: () => void }) {
     </div>
     <textarea aria-label="new provider argv" placeholder={EXAMPLE[side]} rows={2} value={argv}
       onChange={e => setArgv(e.target.value)} style={{ width: '100%', marginTop: 4, ...mono }} />
+    {side === 'tts' && <VoiceIs value={voiceIs} onChange={setVoiceIs} label="new provider voice" />}
     <button className="tool-btn" onClick={request}>Request named provider</button>
     {note && <div role={note.ok ? 'status' : 'alert'}>{note.text}</div>}
     <div style={{ marginTop: 6 }}>
@@ -185,6 +212,7 @@ export function VoiceCommandCard({ task }: { task: any }) {
   return <div data-testid="voice-command-card" style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
     <div>kind: <span style={mono}>{side.toUpperCase()}</span> voice command provider</div>
     {providerId && <div>provider: <span style={mono}>{String(providerId)}</span> · revision {String(revision ?? '?')}</div>}
+    {preview.voice && <div data-testid="voice-command-voice" style={{ color: preview.voice.needs_consent ? 'var(--amber)' : 'var(--ink-2)' }}>{voiceLine(preview.voice)}</div>}
     <div style={{ marginTop: 2 }}>runs {files.length === 1 ? 'this file' : 'these files'}:</div>
     {files.map((f, i) => <div key={i} data-testid="voice-command-file" style={{ ...mono, marginLeft: 8, overflowWrap: 'anywhere' }}>
       {String(f?.path ?? '?')} · {bytes(f?.size)} · sha256 {short(f?.sha256)}

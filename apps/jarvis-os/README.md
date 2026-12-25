@@ -234,7 +234,7 @@ Omit `q` for the opening of the note.
 | `/api/config` | POST | Save settings to `config.json` |
 | `/api/claude/login` | POST | Start the Claude Code CLI subscription sign-in |
 | `/api/chat` | POST | Vault-grounded chat through the provider chain |
-| `/api/tts` | POST | ElevenLabs speech, or a browser-speech fallback without a key |
+| `/api/tts` | POST | ElevenLabs speech, or a browser-speech fallback without a key. A voice ID other than the default one is spoken only after you tick its consent in Settings; each yes and no is kept with its date in `config.json` (`elevenlabsConsents`) |
 
 ## Key Capabilities
 

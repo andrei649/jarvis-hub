@@ -454,6 +454,7 @@ class JarvisOSApp {
       document.getElementById("cfg-openrouter-url").value = st.openrouterUrl || "";
       document.getElementById("cfg-openrouter-model").value = st.openrouterModel || "";
       document.getElementById("cfg-elevenlabs-voice").value = st.elevenlabsVoiceId || "";
+      document.getElementById("cfg-elevenlabs-consent").checked = st.elevenlabsVoiceConsent === true;
 
       // Claude Subscription Badge
       const cSub = st.claudeSubscription || {};
@@ -1255,6 +1256,11 @@ class JarvisOSApp {
       this.refreshAIStatus(true);
     });
 
+    // A consent is for one voice: another voice ID starts without one.
+    document.getElementById("cfg-elevenlabs-voice").addEventListener("input", () => {
+      document.getElementById("cfg-elevenlabs-consent").checked = false;
+    });
+
     // Save AI Connections
     const saveAllSettings = async (statusElId) => {
       const payload = {
@@ -1273,6 +1279,7 @@ class JarvisOSApp {
         openrouterKey: document.getElementById("cfg-openrouter-key").value,
         elevenlabsKey: document.getElementById("cfg-elevenlabs").value,
         elevenlabsVoiceId: document.getElementById("cfg-elevenlabs-voice").value,
+        elevenlabsVoiceConsent: document.getElementById("cfg-elevenlabs-consent").checked,
       };
       // On the hub, providers, keys and paths are the hub's own: only re-index.
       let data = { activeEngine: "nerva hub" };

@@ -993,6 +993,14 @@ def _remind(ctx: CommandContext) -> str:
             "/jobs lists it; the HUD or `nerva jobs` can pause or delete it.")
 
 
+def _voice_not_used() -> str:
+    """Why the voice asked for last was replaced by a stock one, when it was (H525)."""
+    from .voice.tts import last_persona_consent_status
+
+    last = last_persona_consent_status() or {}
+    return f" A stock voice speaks for now: {last['message']}" if last.get("allowed") is False and last.get("message") else ""
+
+
 def _voice(ctx: CommandContext) -> str:
     """Per-chat voice mode (Hermes ``/voice``): off, voice-for-voice, or always.
 
@@ -1016,7 +1024,7 @@ def _voice(ctx: CommandContext) -> str:
         else "No text-to-speech engine is installed on this host yet, so replies stay text "
         "until one is (pip install edge-tts, or pip install piper-tts for a fully local voice "
         "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md)."
-    )
+    ) + _voice_not_used()
     usage = "Usage: /voice off | voice | always."
     store = voice_mode.default_store()
     wanted = (ctx.args or "").strip().lower()

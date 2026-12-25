@@ -300,13 +300,15 @@ def load_config() -> dict:
         "openrouterModel": "anthropic/claude-sonnet-4",
         "openrouterDataCollection": "deny",
         "elevenlabsKey": os.environ.get("ELEVENLABS_API_KEY", ""),
-        "elevenlabsVoiceId": os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9"),
+        "elevenlabsVoiceId": os.environ.get("ELEVENLABS_VOICE_ID", STOCK_VOICE_ID),
+        "elevenlabsConsents": [],
     }
     if CONFIG_PATH.exists():
         try:
             disk = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if not isinstance(disk, dict):
                 disk = {}
+            cfg["elevenlabsConsents"] = _voice_consents(disk.get("elevenlabsConsents"))
             for k in CONFIG_KEYS:
                 if k in BOOLEAN_KEYS:
                     cfg[k] = disk.get(k) is True
@@ -326,6 +328,35 @@ def load_config() -> dict:
 
 
 _VOICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+#: "Daniel", a voice ElevenLabs publishes for everybody. Any other id can be a copy of a person, so it is
+#: spoken only with a recorded consent for that id (H525, as the hub does in ``voice_consent.py``).
+STOCK_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
+_MAX_VOICE_CONSENTS = 200
+
+
+def _voice_consents(raw) -> list:
+    """The recorded yes and no of each voice, oldest first; a malformed row says nothing."""
+    return [row for row in raw if isinstance(row, dict) and isinstance(row.get("voiceId"), str)
+            and row.get("action") in ("granted", "revoked")][-_MAX_VOICE_CONSENTS:] if isinstance(raw, list) else []
+
+
+def voice_id_of(cfg: dict) -> str:
+    return (cfg.get("elevenlabsVoiceId") or STOCK_VOICE_ID).strip()
+
+
+def voice_consented(cfg: dict, voice_id: str) -> bool:
+    """Whether the last word recorded about *voice_id* is a yes."""
+    said = [row["action"] for row in _voice_consents(cfg.get("elevenlabsConsents")) if row["voiceId"] == voice_id]
+    return bool(said) and said[-1] == "granted"
+
+
+def _record_voice_consent(cfg: dict, consent: bool) -> None:
+    voice_id = voice_id_of(cfg)
+    if voice_id == STOCK_VOICE_ID or voice_consented(cfg, voice_id) is consent:
+        return
+    cfg["elevenlabsConsents"] = _voice_consents([*_voice_consents(cfg.get("elevenlabsConsents")), {
+        "voiceId": voice_id, "action": "granted" if consent else "revoked",
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])
 
 
 def _validate_http_url(url: str, *, field_name: str = "url") -> str:
@@ -358,6 +389,9 @@ def save_config(updates: dict) -> dict:
     for key in BOOLEAN_KEYS:
         if key in updates and type(updates[key]) is not bool:
             raise ValueError(f"{key} must be a JSON boolean")
+    consent = updates.get("elevenlabsVoiceConsent")
+    if consent is not None and type(consent) is not bool:
+        raise ValueError("elevenlabsVoiceConsent must be a JSON boolean")
     if "preferredProvider" in updates and (
         not isinstance(updates["preferredProvider"], str) or updates["preferredProvider"] not in PROVIDERS
     ):
@@ -382,6 +416,8 @@ def save_config(updates: dict) -> dict:
             elif key == "elevenlabsVoiceId" and val and not _VOICE_ID_RE.fullmatch(val):
                 raise ValueError("Invalid elevenlabsVoiceId")
             current[key] = val
+    if consent is not None:         # about the voice saved with it
+        _record_voice_consent(current, consent)
     _atomic_private_json_write(CONFIG_PATH, current)
     invalidate_brain_cache()
     return current
@@ -2640,7 +2676,8 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             "ollamaModel": cfg.get("ollamaModel", "qwen3.5:4b"),
             "openrouterUrl": cfg.get("openrouterUrl", "https://openrouter.ai/api/v1/chat/completions"),
             "openrouterModel": cfg.get("openrouterModel", "anthropic/claude-sonnet-4"),
-            "elevenlabsVoiceId": cfg.get("elevenlabsVoiceId", "onwK4e9ZLuTAKqWW03F9"),
+            "elevenlabsVoiceId": voice_id_of(cfg),
+            "elevenlabsVoiceConsent": voice_consented(cfg, voice_id_of(cfg)),
             "claudeSubscription": claude_sub,
             "ollama": ollama_st,
             "providers": {
@@ -2864,9 +2901,12 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = self._read_json()
                 text = body.get("text", "").strip()
-                voice_id = (cfg.get("elevenlabsVoiceId") or "onwK4e9ZLuTAKqWW03F9").strip()
+                voice_id = voice_id_of(cfg)
                 if not _VOICE_ID_RE.fullmatch(voice_id):
                     raise ValueError("Invalid ElevenLabs voice ID")
+                if voice_id != STOCK_VOICE_ID and not voice_consented(cfg, voice_id):
+                    raise ValueError("That ElevenLabs voice can be a copy of a person. Tick the consent under Voice "
+                                     "Synthesis in Settings, or clear the voice ID.")
                 url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
                 payload = json.dumps({
                     "text": text,

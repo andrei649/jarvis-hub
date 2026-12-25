@@ -157,6 +157,7 @@ so a headless deploy is unaffected.
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
 | `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
+| `agents/core/voice/voice_capability.py`, `voice_consent.py` | what each voice is, and the owner's consent to the ones that can sound like a person | — |
 | `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro → Piper**; an engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
 | `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
@@ -169,8 +170,38 @@ TTS env: `XTTS_SERVER_URL` (default `http://localhost:8020/api/tts`), `XTTS_SPEA
 **Emotion tags.** Replies may carry inline square-bracket emotion tags (`[calm]`, `[amused]`,
 … — the full set is `tts.py:EMOTION_TAGS`). Fish Audio S-series models render them as delivery;
 every other backend gets the text through `strip_emotion_tags()` so tags are never read aloud.
-Fish voices count as cloned/persona voices — the same owner-consent gate as XTTS/ElevenLabs
-applies (`voice.persona_voice_consent`).
+Fish voices count as cloned voices and need the consent below, as XTTS and ElevenLabs do.
+
+### Which voices need your consent (H525)
+
+`agents/core/voice/voice_capability.py` gives every voice one of three classes, by the engine that speaks it and
+not by what it is called:
+
+| Class | Which voices | Spoken |
+|-------|--------------|--------|
+| stock | an Edge voice, a Kokoro or Piper voice by its published name (`voice_catalogue.py`), a command you declared to speak in a stock voice | always |
+| cloning | XTTS, ElevenLabs and Fish Audio, a command you declared to clone, a command that names such an engine | with your consent |
+| unclassified | a Piper or Kokoro voice under any other name, a command without a declaration, a name no engine here has | with your consent; a name no engine has, never |
+
+Two things have to hold for the last two classes: the switch `voice.persona_voice_consent` is on, and the consent
+ledger has your consent for exactly that voice. Without one of them a stock voice speaks, and
+`last_consent_status` in the capabilities, the voice card and `/voice` on Telegram say why. When the refused voice
+was on this machine or a command, Piper and Kokoro are tried before Edge.
+
+To give a consent: **Console → Admin → Support Voice**, turn the switch on, then **ask for consent** beside the
+voice (a voice that is not listed, for example `elevenlabs:<voice id>`, can be looked up there). That files a card
+in the Decision Inbox; the voice is spoken after you approve it. **revoke** ends it with the next sentence. The list
+keeps every consent with who gave and ended it and when.
+
+A consent is for one voice as it is now: the digest of the XTTS recording, the Piper model, Kokoro's voices file or
+the approved program is part of it, so a changed file asks again. Of a hosted voice only its id is known. A published
+name is taken at its word: a model you put in the folder under the name of a published one counts as that one.
+
+**After an update** a cloned voice, a Piper model of your own and an approved TTS command are not spoken until you do
+this once (a stock voice answers), also when the switch was already on: the switch never said for which voice. For a command you can instead
+ask again in Settings, Voice, Command providers and say that it speaks in a stock voice.
+
+A new engine needs a row in `BACKENDS`; `tests/test_h525_voice_capability.py` fails for one without.
 
 **Spoken morning brief.** The HUD Autonomy panel's MORNING BRIEF header has a 🔊 SPEAK button
 (`frontend/src/modes2.tsx`): it reads the brief aloud via `POST /tts` (the chain above) with

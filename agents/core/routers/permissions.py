@@ -21,6 +21,11 @@ one narrow class at a time, until the owner revokes them. ``GET`` (admin: it sho
 reports the rules, the cards that wait and what the signed history of the owner's approvals
 suggests. ``POST`` files a ``permission.grant`` card and grants nothing: the owner answers it
 in the decision inbox like any other.
+
+``/api/permissions/voices`` (H525) is for a voice that can sound like a person. ``GET`` (admin: it names
+recordings and programs) reports every voice the hub knows with its class, its consent and the history of
+consents, and one more when ``?voice=`` names it. ``POST`` files a ``permission.grant`` card and grants nothing.
+Revoking is the ordinary revoke.
 """
 
 from __future__ import annotations
@@ -185,6 +190,39 @@ async def command_rules_request(body: CommandRuleBody):
         return _refused(exc.reason, str(exc))
     return nocache_json({"ok": True, "task_id": task_id,
                          "title": get_orch().autonomy_queue.get(task_id).title})
+
+
+class VoiceConsentBody(BaseModel):
+    voice: str = Field(min_length=1, max_length=200)
+    #: The digest ``GET`` showed for that voice: a voice that changed since is not asked for.
+    key: str = Field(max_length=64)
+
+
+@router.get("/api/permissions/voices", dependencies=[Depends(admin_guard)])
+async def voice_consents_state(voice: str = ""):
+    """Every voice this hub knows: what it is, whether it may be spoken, and the consents so far."""
+    from agents.core.voice import voice_consent
+
+    if len(voice) > 200:
+        return _refused("too_long", voice_consent.REFUSALS["too_long"], 422)
+    try:
+        return nocache_json({"ok": True, **await asyncio.to_thread(voice_consent.state, get_orch(), voice)})
+    except voice_consent.ConsentRefused as exc:
+        return _refused(exc.reason, str(exc), 503)
+
+
+@router.post("/api/permissions/voices", dependencies=[Depends(owner_web_principal)])
+async def voice_consents_request(body: VoiceConsentBody):
+    """File the card that asks for one voice. It is not spoken until the owner approves the card."""
+    from agents.core.voice import voice_consent
+
+    try:
+        terms = await asyncio.to_thread(voice_consent.prepare, body.voice, body.key)
+        # On the loop: the intake schedules the card's notification there.
+        task_id = voice_consent.request(get_orch(), terms)
+    except voice_consent.ConsentRefused as exc:
+        return _refused(exc.reason, str(exc), 503 if exc.reason == "unavailable" else 409)
+    return nocache_json({"ok": True, "task_id": task_id, "title": get_orch().autonomy_queue.get(task_id).title})
 
 
 @router.post("/api/permissions/{grant_id}/revoke", dependencies=[Depends(user_guard)])

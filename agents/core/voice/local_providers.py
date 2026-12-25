@@ -63,6 +63,7 @@ import uuid
 import wave
 import weakref
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -823,25 +824,20 @@ def model_lang(voice: Any) -> str | None:
     return match.group(1) if match else None
 
 
-def _persona_flagged(name: str) -> bool:
-    """Whether the persona/cloned-voice consent gate would flag ``piper:<name>``."""
-    from .tts import is_persona_or_cloned_voice
-
-    return is_persona_or_cloned_voice(f"piper:{name}")
-
-
-def pick_piper_model(lang: Any, model_dir: Path | None = None, *, allow_persona: bool = False) -> str | None:
+def pick_piper_model(lang: Any, model_dir: Path | None = None, *,
+                     allow_persona: bool | Callable[[str], bool] = False) -> str | None:
     """The first model whose name starts with ``<lang>_`` (``ro`` → ``ro_RO-…``), else the
-    first model, else None. A model the persona/cloned-voice consent gate would flag is
-    never picked unless *allow_persona* (the owner's consent is granted)."""
-    names = [name for name in _model_names(model_dir) if allow_persona or not _persona_flagged(name)]
-    if not names:
-        return None
+    first model, else None. A model Piper does not publish can be a copy of a person (H525): it is
+    never picked unless *allow_persona* says so, for all of them or for that name."""
+    from agents.core.voice.voice_capability import is_stock_piper
+
+    def usable(name: str) -> bool:
+        return is_stock_piper(name) or bool(allow_persona(name) if callable(allow_persona) else allow_persona)
+
+    names = _model_names(model_dir)
     primary = safe_lang(lang, "").split("-", 1)[0] if isinstance(lang, str) else ""
-    for name in names:
-        if primary and name.lower().startswith(f"{primary}_"):
-            return name
-    return names[0]
+    spoken = [name for name in names if primary and name.lower().startswith(f"{primary}_")]
+    return next((name for name in [*spoken, *names] if usable(name)), None)
 
 
 def piper_status(*, load: bool = True) -> dict[str, Any]:
@@ -890,7 +886,7 @@ def _synth_pkg(voice_cls: Any, model: Path, config: Path, line: str, out: Path,
         _PKG_SLOT.release()
 
 
-def _piper_target(voice: Any, lang: Any, allow_persona: bool) -> tuple[str, tuple[Path, Path] | None]:
+def _piper_target(voice: Any, lang: Any, allow_persona: bool | Callable[[str], bool]) -> tuple[str, tuple[Path, Path] | None]:
     """The model a Piper voice names (bare ``piper``: the one for *lang*), resolved."""
     name = voice.split(":", 1)[1] if isinstance(voice, str) and ":" in voice else ""
     if not name:
@@ -899,11 +895,11 @@ def _piper_target(voice: Any, lang: Any, allow_persona: bool) -> tuple[str, tupl
 
 
 async def speak_piper(text: str, voice: str, lang: Any, *, temp_dir: Path,
-                      allow_persona: bool = False) -> str | None:
+                      allow_persona: bool | Callable[[str], bool] = False) -> str | None:
     """Synthesize *text* with Piper; the audio's path, or None (the caller falls back).
 
     The package import, the model listing and the lookup run in a worker thread. Bare
-    ``piper`` never picks a model the consent gate would flag unless *allow_persona*."""
+    ``piper`` never picks a model Piper does not publish unless *allow_persona*."""
     backend = await asyncio.to_thread(piper_backend)
     if backend is None:
         return None
@@ -1122,7 +1118,7 @@ def command_ready(side: str, *, verify_content: bool = True, provider_id: str | 
         binding = json.dumps(
             {key: value.get(key) for key in (
                 "argv", "fingerprint", "exe", "bound", "approved_task", "approved_at",
-                "provider_id", "provider_revision",
+                "provider_id", "provider_revision", "voice_capability",
             )}, sort_keys=True, separators=(",", ":"), allow_nan=False,
         )
     except (TypeError, ValueError):
@@ -1150,9 +1146,11 @@ def _substitute(ready: Ready, values: dict[str, str]) -> list[str]:
     return head + [values.get(item, item) if item in PLACEHOLDERS else item for item in rest]
 
 
-def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: str | None = None):
+def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: str | None = None,
+             still_allowed: Callable[[], bool] | None = None):
     """The ``prepare`` of :func:`run_bounded`: the command checked again once the slot is
-    held (every bound file, digest included), and the argv of *that* check, or None."""
+    held (every bound file, digest included), and the argv of *that* check, or None.
+    *still_allowed* is the owner's consent to its voice, read again after that check (H525)."""
     async def prepare() -> list[str] | None:
         kwargs = {} if provider_id is None else {"provider_id": provider_id}
         fresh = await asyncio.to_thread(command_ready, side, **kwargs)
@@ -1161,12 +1159,16 @@ def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: st
             logger.warning("voice: the %s command changed while it waited to run (%s); not run",
                            side, fresh.reason or "argv")
             return None
+        if still_allowed is not None and not await asyncio.to_thread(still_allowed):
+            logger.warning("voice: the consent to the %s command's voice ended while it waited; not run", side)
+            return None
         return _substitute(fresh, values)
     return prepare
 
 
 async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: str = "en",
-                        provider_id: str | None = None, expected_revision: int | None = None) -> str | None:
+                        provider_id: str | None = None, expected_revision: int | None = None,
+                        still_allowed: Callable[[], bool] | None = None) -> str | None:
     """Synthesize *text* with the approved TTS command; the audio's path, or None."""
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
     ready = await asyncio.to_thread(command_ready, "tts", expected_revision=expected_revision, **kwargs)
@@ -1189,7 +1191,8 @@ async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: s
             values["{text_file}"] = str(text_file)
             stdin = None
         run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=stdin,
-                                timeout=timeout_for(TTS_TIMEOUT_S), prepare=_recheck("tts", ready, values, **kwargs))
+                                timeout=timeout_for(TTS_TIMEOUT_S), prepare=_recheck("tts", ready, values, still_allowed=still_allowed,
+                                                                 **kwargs))
         if not run["ok"]:
             if expected_revision is not None and run["reason"] == CHANGED_BEFORE_SPAWN:
                 raise SpeechApprovalChanged(CHANGED_BEFORE_SPAWN)

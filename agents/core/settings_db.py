@@ -401,7 +401,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="stt_model_size",   value="medium",              label="STT model size",     kind="select",  opts=["tiny","base","small","medium","large"]),
     dict(category="voice",   key="stt_language",     value="ro",                  label="STT language",       kind="text"),
     dict(category="voice",   key="tts_voice",        value="en-GB-RyanNeural",    label="TTS voice",          kind="text"),
-    dict(category="voice",   key="persona_voice_consent", value=False,           label="Allow cloned/persona voice playback (owner consent)", kind="toggle"),
+    dict(category="voice",   key="persona_voice_consent", value=False,           label="Allow cloned, persona and unclassified voices (each also needs your consent: Admin, Support Voice)", kind="toggle"),
     # H247 — which surfaces may open a microphone (agents/core/voice/mic.py). "host" is the
     # hub's own always-on wake-word listener: off until the owner adds it here.
     dict(category="voice",   key="mic_surfaces",     value=["hud", "mobile"],    label="Surfaces allowed to open a microphone (hud, mobile; add host for the hub's always-on wake word)", kind="tags", opts=["host", "hud", "mobile"]),

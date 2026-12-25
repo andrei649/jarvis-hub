@@ -115,6 +115,11 @@ export function PermissionsPanel() {
             <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
               {g.terms.folder} · chat “{g.terms.chat || g.terms.session_id}” · ends {stamp(g.expires_at)}
             </span>
+          ) : g.terms && g.terms.voice ? (
+            // A consent to one voice (H525): the voice and what makes it that voice.
+            <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
+              {`${g.terms.voice} · ${g.terms.source}`}
+            </span>
           ) : <span
             title={g.key}
             style={{ color: 'var(--accent-light)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...mono }}
