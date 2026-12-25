@@ -199,6 +199,10 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   the line and "connect" appears, without a restart. They are stored like a key and "remove your
   app" takes them out. A stored sign-in that can no longer be read shows as "damaged sign-in":
   connect again, or disconnect to remove it.
+- **Your Nous Portal account as a chat model.** On the **Nous Portal for chat** row press "set up"
+  and follow the steps: read what the portal gets and agree, sign in, choose a model, send a test
+  message. It then answers only where you choose it, and the row lists what used it. "withdraw"
+  ends it everywhere. In a terminal: `nerva portal`. [All details](nous-auth.md#use-the-account-for-chat).
 - **Your ChatGPT plan instead of API credits.** On the **ChatGPT plan** row press "Continue with
   ChatGPT", allow it on OpenAI's page, then choose a model. Your messages in the desktop chat are
   then answered with the allowance of your Plus or Pro plan. The row names the account, and "send a

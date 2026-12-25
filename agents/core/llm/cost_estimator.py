@@ -154,8 +154,10 @@ def price_record(provider: str, model: str) -> dict | None:
     Of this table and the hub's model list, the one that was read last speaks. Nothing here is a
     zero: at a cloud provider a 0 stands for a plan, a trial or a copy on the owner's machine, and
     a call priced by it would not count toward the daily limit."""
-    from . import model_catalog
+    from . import model_catalog, nous_portal
 
+    if provider == nous_portal.PROVIDER:           # H385: only the account's own list knows its prices
+        return nous_portal.price_record(model)
     own, listed = MODELS.get(model), model_catalog.row(provider, model)
     if own is not None and not (own["input"] or own["output"]):
         own = None

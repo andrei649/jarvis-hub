@@ -675,6 +675,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/skills/transfer.py",
         # H076: a channel's instructions and example messages stay out of the prompt.
         "agents/core/session_runtime.py",
+        # H385: nothing is sent to the owner's Nous Portal account in safe mode.
+        "agents/core/llm/nous_portal.py",
         "agents/core/commands.py",
         # H081: a reply that waits for another try keeps waiting; its text still expires.
         "agents/core/channels/redelivery.py",

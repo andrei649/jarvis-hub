@@ -1,0 +1,111 @@
+import React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { IntegrationsPanel } from './integrations';
+
+const PORTAL = '/api/admin/nous-portal';
+const places = { conversations: [], next_messages: [], channels: [], agents: [], fallback: false, pictures: false };
+const MODEL = { id: 'vendor/careful-1', name: 'Careful', context: 128000, input: 2, output: 8, cached: 0.2 };
+const start = { step: 'allow', terms: ['Who gets it: Nous Research.', 'What Nerva adds: product=nerva.'], revision: 'a'.repeat(64),
+  allowed: false, terms_changed: false, client_id: true, sign_in: 'none', model: null, tried: null, held: '', blocked: '', places,
+  choose_with: null, tools: 'Search tools use your own keys.', renewal: null };
+const ready = { ...start, step: 'use', allowed: true, sign_in: 'ok', model: MODEL, tried: { answer: 'ready' }, choose_with: '/model nous-portal:vendor/careful-1' };
+const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body });
+
+function hub(state: { now: any }, handler: (path: string, body: any) => unknown = () => reply({}, 404)) {
+  const calls: Array<{ path: string; method: string; body: any }> = [];
+  global.fetch = vi.fn(async (input, init = {}) => {
+    const path = new URL(String(input), 'http://localhost').pathname;
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ path, method: init.method || 'GET', body });
+    if (path === '/api/admin/integrations') return reply({ integrations: [], search: {}, video: {} });
+    if (path === PORTAL) return reply(state.now);
+    if (path.startsWith(PORTAL)) return handler(path.slice(PORTAL.length), body);
+    return reply({});
+  }) as unknown as typeof fetch;
+  return calls;
+}
+const line = () => screen.findByRole('listitem', { name: 'Nous Portal for chat' });
+const press = (card: HTMLElement, name: string | RegExp) => fireEvent.click(within(card).getByRole('button', { name }));
+
+beforeEach(() => { vi.restoreAllMocks(); localStorage.clear(); document.documentElement.lang = 'en'; });
+
+describe('Nous Portal for chat in Integrations', () => {
+  it('shows what it means first, and agrees to exactly the text that was shown', async () => {
+    const state = { now: start as any };
+    const calls = hub(state, (path, body) => {
+      if (path !== '/allow' || body.revision !== start.revision) return reply({ error: 'no' }, 409);
+      state.now = { ...start, step: 'sign_in', allowed: true };
+      return reply(state.now);
+    });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    await within(card).findByText('not allowed');
+    press(card, 'set up');
+    expect(within(card).getByText(/product=nerva/)).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: /sign in/ })).toBeNull();
+    press(card, 'I agree, allow it');
+    await within(card).findByRole('button', { name: 'sign in to Nous' });
+    expect(calls.filter((c) => c.path.startsWith(PORTAL) && c.method === 'POST').map((c) => c.path)).toEqual([`${PORTAL}/allow`]);
+  });
+
+  it('asks again before a dear model is set, and names its price', async () => {
+    const state = { now: { ...ready, step: 'model', model: null } as any };
+    const dear = { ...MODEL, id: 'vendor/huge-9', input: 50, output: 400 };
+    const guard = { guard: 'cost', needs: 'confirm_expensive', setting: 's', provider: 'nous-portal', model: dear.id, message: 'costs $400/M output' };
+    const calls = hub(state, (path, body) => {
+      if (path === '/models') return reply({ models: [MODEL, dear] });
+      if (path !== '/model') return reply({}, 404);
+      if (!body.confirm_expensive) return reply({ error: 'selection_guard', needs: ['confirm_expensive'], guards: [guard] }, 409);
+      state.now = { ...ready, model: dear };
+      return reply(state.now);
+    });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    press(card, /set up|details/);
+    fireEvent.click(await within(card).findByRole('button', { name: 'show the models' }));
+    fireEvent.click(await within(card).findByRole('button', { name: `use ${dear.id}` }));
+    const dialog = await within(card).findByRole('alertdialog');
+    expect(within(dialog).getByText(/costs \$400\/M output/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: dear.id } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'choose it anyway' }));
+    await waitFor(() => expect(calls.filter((c) => c.path === `${PORTAL}/model`).pop()?.body).toEqual(
+      { model: dear.id, confirm_expensive: true }));
+  });
+
+  it('lists what used it, and after a withdrawal says who answers now', async () => {
+    const state = { now: { ...ready, places: { ...places, conversations: ['c1'] } } as any };
+    hub(state, (path) => {
+      if (path === '/usage') return reply({ total: 1, days: 30, cost_usd: 0.001, requests: [{ at: 1798150000, session: 'c1', title: 'Boat plans',
+        agent: 'jarvis', purpose: 'chat', model: MODEL.id, state: 'settled', input_tokens: 1000, output_tokens: 10, cache_read_tokens: 600,
+        cost_usd: 0.001, set_aside_usd: null }] });
+      if (path !== '/withdraw') return reply({}, 404);
+      state.now = start;
+      return reply({ portal: 'the portal ended the sign-in', conversations: [{ session: 'c1', title: 'Boat plans', now: "Nerva's own routing" }],
+        channels: [], agents: [], fallback: true, still_named: [] });
+    });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    await within(card).findByText('ready');
+    press(card, 'details');
+    expect(within(card).getByText(/Used in: 1 conversation/)).toBeTruthy();
+    press(card, 'what used it');
+    const table = await within(card).findByRole('table', { name: 'what used Nous Portal' });
+    for (const said of ['chat', 'jarvis', 'Boat plans', '$0.001000']) expect(within(table).getByText(said)).toBeTruthy();
+    expect(within(table).getByText(/600 from the cache/)).toBeTruthy();
+    press(card, 'withdraw');
+    press(card, 'yes, withdraw');
+    await within(card).findByText(/Boat plans: answered by Nerva's own routing from now on/);
+    expect(within(card).getByText(/the portal ended the sign-in/)).toBeTruthy();
+    expect(within(card).getByText('not allowed')).toBeTruthy();
+  });
+
+  it('says when the account may not be used although every step is done', async () => {
+    hub({ now: { ...ready, blocked: 'chat may not choose a cloud model while the admin setting llm.chat_cloud_models is off' } });
+    render(<IntegrationsPanel />);
+    const card = await line();
+    await within(card).findByText('ready');
+    press(card, 'details');
+    expect(within(card).getByText(/Not used now: chat may not choose/)).toBeTruthy();
+  });
+});

@@ -457,6 +457,10 @@ class NousAuthService:
         self, state: dict[str, Any], payload: dict[str, Any], portal: str,
         client_id: str, now: float, *, preserve_scope: bool = False,
     ) -> None:
+        if not preserve_scope:                    # a new device login, not a renewal
+            from .nous_portal import signed_in_again
+
+            signed_in_again(state, payload["access_token"])
         # Only this service's configured Portal may receive a refresh token later.
         state.update({
             "access_token": payload["access_token"],

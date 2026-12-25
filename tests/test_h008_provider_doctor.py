@@ -304,7 +304,7 @@ def test_every_configured_provider_is_checked_or_named_with_the_reason_it_was_no
         if row["state"] == "not_checkable":
             assert len(row["message"]) > 20, row
     unset = {k for k, group in rows.items() if group[0]["state"] == "not_configured"}
-    assert unset == {("model", "nous"), ("model", "chatgpt-plan")}       # signed in, not keyed
+    assert unset == {("model", "nous"), ("model", "nous-portal"), ("model", "chatgpt-plan")}       # signed in, not keyed
     # What is still only named: a key of several hosts, a role that is off.
     named = {k for k, group in rows.items() if group[0]["state"] == "not_checkable"}
     assert named == {("model", "alibaba"), ("model", "alibaba-cn"), ("model", "alibaba-coding-plan"),

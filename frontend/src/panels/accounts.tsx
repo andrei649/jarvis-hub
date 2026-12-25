@@ -185,7 +185,13 @@ function NousRow({ app, onChanged }: { app?: AccountApp; onChanged: () => void }
   const disconnect = () => {
     setBusy(true); setMsg('');
     return apiPost('/api/oauth/nous/logout', { profile: name }, { admin: true })
-      .then(() => { cancel(); setMsg('Disconnected here. Nous keeps its own list of signed-in devices.'); return load(); })
+      .then((r: any) => {
+        cancel();
+        setMsg(r?.withdrawn ? `Disconnected, and chats do not use it any more. At the portal: ${r.withdrawn.portal}`
+          : 'Disconnected here. Nous keeps its own list of signed-in devices.');
+        onChanged();
+        return load();
+      })
       .catch((err) => setMsg(why(err)))
       .finally(() => setBusy(false));
   };

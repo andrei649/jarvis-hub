@@ -517,6 +517,11 @@ def row(provider: str, model: object) -> Model | None:
 
 def window(provider: str, model: object) -> int | None:
     """How many tokens this model reads at once, or None when the list does not say."""
+    if provider == "nous-portal":                  # H385: the account's own list
+        from .nous_portal import chosen
+
+        own = chosen()
+        return own["context"] if own is not None and own["id"] == model else None
     found = row(provider, model)
     # Under 1,000 is a placeholder in a public list, not a model that holds a conversation.
     return found.reads if found is not None and found.reads >= 1000 else None

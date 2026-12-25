@@ -42,6 +42,7 @@ from ..security.guardrails import GuardrailsEngine, bind_guardrails
 from ..turn_compaction import TurnCompaction, request_room
 from ..turn_notices import record_turn_notice
 from ..turn_usage import _wire_model, model_usage_scope
+from . import nous_portal
 from .base import (
     LMStudioBackend,
     OllamaBackend,
@@ -67,6 +68,7 @@ from .key_pools import runs_on_own_key
 from .model_rests import Rests, note, reason_of
 from .model_rests import rests as failure_rests
 from .model_roles import public_local_origin
+from .nous_portal_backend import backend_for
 from .physical_local import physical_local_required, physical_local_scope
 from .provider_errors import (
     GEMINI_DEGRADED_REPLY,
@@ -319,6 +321,8 @@ def _cloud_adapter(router, provider, model):
         return getattr(router, "_gemini_backend", None), "cloud-fallback", False
     if provider == "anthropic":
         return getattr(router, "_claude_backend", None), "claude", False
+    if provider == nous_portal.PROVIDER:
+        return backend_for(router, model), "cloud-compatible", False
     slot = getattr(router, "_compatible_backend", None)
     if slot is not None and getattr(router, "_compatible_provider_id", "") == provider:
         return slot, "cloud-compatible", False
@@ -450,7 +454,10 @@ class ModelOrder:
         offered = fixed_models(provider)
         if offered is not None and model not in offered:
             return "the provider does not offer that model here"
-        native, route, owned = _cloud_adapter(router, provider, model)
+        try:
+            native, route, owned = _cloud_adapter(router, provider, model)
+        except nous_portal.PortalError as exc:              # H385: allowed, signed in, and set to this model
+            return str(exc)
         if owned and native is not None:
             self._owned.append(native)
         if native is None:

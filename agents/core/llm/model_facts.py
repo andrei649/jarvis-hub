@@ -65,9 +65,16 @@ def about(provider: str, model: str) -> dict | None:
 def facts(provider: str, model: str) -> dict | None:
     """What a list shows beside a cloud model: :func:`about`, and what the hub's model list says
     where that is unknown. ``price_checked`` is the day of the price that is shown."""
-    from . import model_catalog
+    from . import model_catalog, nous_portal
     from .cost_estimator import price_record
 
+    if provider == nous_portal.PROVIDER:            # H385: what the account's own list said when it was chosen
+        row = nous_portal.chosen()
+        if row is None or row["id"] != model:
+            return about(provider, model)
+        return {"context_tokens": row["context"] or 0, "vision": None, "tools": None, "efforts": None,
+                "input_usd": row["input"], "output_usd": row["output"],
+                "price_checked": row["checked"] if row["input"] is not None else None}
     own, listed = about(provider, model), model_catalog.about(provider, model)
     if own is None or listed is None:
         return own

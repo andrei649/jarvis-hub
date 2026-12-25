@@ -46,6 +46,7 @@ class SchedulerService:
         self.schedule_tech_scout()
         self.schedule_llm_backend_refresh()
         self.schedule_model_catalog_refresh()
+        self.schedule_portal_keepalive()
         self.schedule_power_monitor()
         self.schedule_pressure_monitor()
         self.schedule_memory_trim()
@@ -420,6 +421,24 @@ class SchedulerService:
                           id="model-catalog-refresh", replace_existing=True)
         except Exception:
             logger.warning("Failed to schedule the model list refresh", exc_info=True)
+
+    def schedule_portal_keepalive(self):
+        """H385 — look every 15 minutes whether the owner's Nous Portal sign-in is about to run
+        out. Nothing is asked of the portal unless the owner allowed it, chose it somewhere and
+        the sign-in has less than half an hour left."""
+        sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
+        if sched is None:
+            return
+        try:
+            sched.add_job(self.run_portal_keepalive, "interval", minutes=15,
+                          id="portal-keepalive", replace_existing=True)
+        except Exception:
+            logger.warning("Failed to schedule the Nous Portal renewal", exc_info=True)
+
+    async def run_portal_keepalive(self) -> dict:
+        from agents.core.portal_uses import keep_alive
+
+        return {"portal": await keep_alive(self._orch)}
 
     # ── job bodies (no external callers) ──────────────────────────
     def schedule_power_monitor(self):

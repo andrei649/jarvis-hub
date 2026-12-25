@@ -63,9 +63,11 @@ logger = logging.getLogger("jarvis.session_runtime")
 LOCAL_PROVIDERS = ("lm-studio", "ollama")
 PROVIDER_ALIASES = {"lmstudio": "lm-studio", "lm-studio": "lm-studio", "ollama": "ollama",
                     "gemini": "gemini", "google": "gemini", "anthropic": "anthropic",
-                    "claude": "anthropic"}
+                    "claude": "anthropic", "nous-portal": "nous-portal"}
 PROVIDER_LABELS = {"lm-studio": "LM Studio", "ollama": "Ollama", "gemini": "Gemini",
-                   "anthropic": "Anthropic"}
+                   "anthropic": "Anthropic", "nous-portal": "Nous Portal"}
+#: H385: the owner's own portal account. It is no hub-wide provider: only a choice uses it.
+PORTAL = "nous-portal"
 
 #: The provider part of a Mixture-of-Agents preset chosen as a model (H375): ``moa:council``.
 COMMITTEE = "moa"
@@ -314,6 +316,30 @@ class RuntimeChoiceStore(JsonStore):
             self._once.pop(key, None)
             self._claims = [claim for claim in self._claims if claim.key != key]
         return True
+
+    def naming(self, provider: str) -> dict[str, list[str]]:
+        """The conversations whose own choice, or next-message choice, is a model at *provider*."""
+        with self._lock:
+            once = {claim.key: claim.row for claim in self._claims} | self._once
+            return {layer: [key for key, row in table.items() if (row.get("model") or {}).get("provider") == provider]
+                    for layer, table in (("session", self._sessions), ("once", once))}
+
+    def forget_provider(self, provider: str) -> dict[str, list[str]]:
+        """Take every model at *provider* out of the choices; what else a choice holds stays, and a
+        next-message choice a running turn holds does not come back. Returns :meth:`naming` of before."""
+        found = self.naming(provider)
+        if any(found.values()):
+            with self._change():
+                for table in (self._sessions, self._once):
+                    for key in found["session"] + found["once"]:
+                        if (table.get(key, {}).get("model") or {}).get("provider") == provider:
+                            row = {name: value for name, value in table.pop(key).items() if name != "model"}
+                            if row:
+                                table[key] = row
+                for claim in self._claims:
+                    if (claim.row.get("model") or {}).get("provider") == provider:
+                        claim.row = {name: value for name, value in claim.row.items() if name != "model"}
+        return found
 
     def migrate(self, old: object, new: object, *, keep: bool = False, once: bool = True) -> bool:
         """A conversation that continues under a new id keeps its choices; with *keep* the
@@ -968,7 +994,12 @@ def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> s
     if getattr(router, "_cloud_fallback_mode", "never") == "never":
         return "the admin setting llm.cloud_fallback is never"
     compatible = getattr(router, "_compatible_provider_id", "") or ""
-    if provider == "gemini":
+    if provider == PORTAL:
+        from .llm import nous_portal
+
+        if problem := nous_portal.problem(model):
+            return problem
+    elif provider == "gemini":
         if compatible:
             return f"the hub's cloud provider is {compatible}, not Gemini"
         if getattr(router, "_gemini_backend", None) is None:
@@ -1045,6 +1076,14 @@ def chosen_route(router: Any, frame: TurnRuntime, agent: str = "jarvis") -> tupl
         return router._gemini_backend, frame.model.removeprefix("google/"), "cloud"
     if frame.provider == "anthropic":
         return router._claude_backend, frame.model, "claude"
+    if frame.provider == PORTAL:
+        from .llm.nous_portal import PortalError
+        from .llm.nous_portal_backend import backend_for
+
+        try:
+            return backend_for(router, frame.model), frame.model, "cloud-compatible"
+        except PortalError as exc:                  # withdrawn since the check above
+            refuse(frame, str(exc))
     return router._compatible_backend, frame.model, "cloud-compatible"
 
 

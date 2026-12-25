@@ -36,6 +36,8 @@ _MAX_PROVIDER = 71
 _MODEL_NAME = re.compile(r"\A[\x21-\x7e]{1,256}\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
+#: H385: ``(agent, its own answer)`` of the model call in progress, also outside a counted turn.
+_ASKS: ContextVar[tuple[str, bool]] = ContextVar("turn_usage_asks", default=("", True))
 _SHARE: ContextVar[_Share | None] = ContextVar("turn_usage_share", default=None)
 _PART: ContextVar[TurnUsage | None] = ContextVar("turn_usage_part", default=None)
 
@@ -624,6 +626,11 @@ def current_route() -> str:
     return generation.route if generation is not None and generation.active else ""
 
 
+def who_asks() -> tuple[str, bool]:
+    """``(agent, whether this is its own answer)`` of the model call in progress; ``""`` when no agent asks."""
+    return _ASKS.get()
+
+
 def current_turn_usage() -> TurnUsage | None:
     return _CURRENT.get()
 
@@ -678,9 +685,11 @@ def model_usage_scope(*, model: str, route: str = "", context_window: int | None
                              parent if parent is not None and parent.active and
                              parent.collector is collector else None) if collector else None
     token = _MODEL.set(generation)
+    asks = _ASKS.set((_identity(agent_id, 128) or _ASKS.get()[0], primary))
     try:
         yield
     finally:
+        _ASKS.reset(asks)
         if generation is not None:
             generation.active = False
             if generation.dispatches == 0:
@@ -742,10 +751,12 @@ def detached_turn_usage():
     current = _CURRENT.set(None)
     model = _MODEL.set(None)
     part = _PART.set(None)
+    asks = _ASKS.set(("", True))
     try:
         with detached_turn_stops():
             yield
     finally:
+        _ASKS.reset(asks)
         _PART.reset(part)
         _MODEL.reset(model)
         _CURRENT.reset(current)

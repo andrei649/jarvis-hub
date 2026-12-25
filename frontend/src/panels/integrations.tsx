@@ -33,6 +33,7 @@ import { Card, Tag, inpS, mono, note, refusalReason, useApi } from '../panel-kit
 import { guardFlags, guardRefusal, type GuardFlags, type GuardRefusal } from '../selection-guard';
 import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan, ClaudePlanNote } from './chatgpt-plan';
+import { NousPortal, PORTAL_WORDS } from './nous-portal';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
 import { ModelFinder } from './model-finder';
 import { modelFacts, type ModelAbout } from '../model-facts';
@@ -373,6 +374,8 @@ export function IntegrationsPanel() {
     && (!q.trim() || 'chatgpt plan account connection model cont conectare'.includes(q.trim().toLowerCase()));
   const showClaudePlan = !demo && (kind === 'all' || kind === 'model' || kind === 'account')
     && (!q.trim() || 'claude plan pro max anthropic account sign-in cont conectare'.includes(q.trim().toLowerCase()));
+  const showPortal = !demo && (kind === 'all' || kind === 'model' || kind === 'account')
+    && (!q.trim() || PORTAL_WORDS.includes(q.trim().toLowerCase()));
   const counts = rows.reduce((acc: Record<string, number>, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {});
   const auto = () => apiDelete('/api/admin/integrations/search-choice', { admin: true })
     .then(() => { setNote('searches choose automatically again'); reload(); })
@@ -429,9 +432,10 @@ export function IntegrationsPanel() {
         <input id="integrations-filter" value={q} onChange={(ev) => setQ(ev.target.value)} style={{ ...inpS, minWidth: 120 }} />
       </div>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="integrations">
-        {(showChatGptPlan || showClaudePlan || showAccounts) && <Heading>Accounts you sign in to</Heading>}
+        {(showChatGptPlan || showClaudePlan || showPortal || showAccounts) && <Heading>Accounts you sign in to</Heading>}
         {showChatGptPlan && <ChatGptPlan onChanged={reload} />}
         {showClaudePlan && <ClaudePlanNote />}
+        {showPortal && <NousPortal onChanged={reload} />}
         {showAccounts && <AccountRows q={q} apps={((d as any)?.apps || {}) as AccountApps} onChanged={reload} />}
         {shown.map((r, i) => {
           const [label, color] = STATUS[r.status] || [r.status, 'var(--ink-2)'];
@@ -464,7 +468,7 @@ export function IntegrationsPanel() {
           );
         })}
       </ul>
-      {d && !shown.length && !showChatGptPlan && !showClaudePlan && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
+      {d && !shown.length && !showChatGptPlan && !showClaudePlan && !showPortal && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
       {d && <StoredSecrets onChanged={reload} />}
       {d && <SecretSources onChanged={reload} />}
     </Card>

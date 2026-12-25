@@ -2,7 +2,8 @@
 
 The account lifecycle and explicit Nous image route are implemented locally.
 Signing in alone does not select a vision provider, change the main model or enable
-cloud routing. No live Nous login or provider registration has been verified here.
+cloud routing. Chats use the account only after the steps under
+[Use the account for chat](#use-the-account-for-chat). No live Nous login or provider registration has been verified here.
 
 ## Connect an account
 
@@ -28,9 +29,89 @@ Login prints the Portal verification link and user code, then polls at the provi
 interval. Complete authorization in your own browser. Ctrl-C stops waiting; the
 pending flow expires without changing an existing account. Status is local and
 makes no network request. Logout clears that profile's local credentials and pending
-flow; it does not revoke the account at the provider. Other profiles remain intact.
+flow; it does not revoke the account at the provider. If you allowed the `default`
+profile for chat, logout is the withdrawal below. Other profiles remain intact.
 Profile names use 1–64 ASCII letters/digits/underscores/hyphens, starting with a letter
 or digit. Access tokens, refresh tokens and private device codes remain on the hub.
+
+## Use the account for chat
+
+Your Nous Portal account can also answer chats. It is off until you allow it, and it answers
+only where you choose it. No routing of Nerva picks it, and it cannot become the hub's cloud
+provider. On the desktop: **Console → Start → Integrations → Nous Portal for chat**. In a
+terminal:
+
+```sh
+nerva portal                 # where you are, and what comes next
+nerva portal setup           # all steps, one after the other; stop anywhere and go on later
+nerva portal models          # the account's chat models with their size and list price
+nerva portal model NAME      # set the account up for one of them
+nerva portal try             # one short test message, with its cost
+nerva portal usage           # what used the account, and for what
+nerva portal withdraw
+```
+
+1. **Allow.** You read what the portal gets, what it costs and how to stop, and agree. This flow
+   contacts the portal only after that. If the text or the portal's address changes, the account
+   is not used until you read it and agree again. (`nerva auth nous login` above, which serves
+   pictures, signs in without it; chats still need it.)
+2. **Sign in** with a code in your own browser. This needs the client id from the start of this page.
+   A sign-in to another account keeps your agreement and asks for the model again.
+3. **Choose a model** from the account's own list. A price above your question line, or no price
+   in the list, asks a second time. A model without a price cannot be used under a daily limit.
+4. **Try it.**
+5. **Use it** for one message (the model menu beside the message box, `nerva chat --provider
+   nous-portal --model NAME`), one conversation (`/model nous-portal:NAME`), one agent
+   (`llm.agent_overrides`), one channel (`llm.channel_overrides`), or as the last row of the
+   [fallback list](model-fallbacks.md) (`nerva portal fallback on`).
+
+The rules for every cloud model hold here as well: `llm.chat_cloud_models` must be on and
+`llm.cloud_fallback` not `never`; the web chat asks before earlier messages go; the daily cloud
+limit counts each request at the price of the portal's list; guests do not use the account unless you
+share it. `frigga`, `ultron` and `howard` never use it. With `JARVIS_STRICT_LOCAL`, in safe mode
+and while the emergency stop is on, nothing is sent. If the account cannot answer, the message is
+refused with the reason and no other model answers in its place.
+
+### What the portal is told, and what you are told
+
+Every chat request is marked with `"tags": ["product=nerva"]`. Beside the text of the request, Nerva
+sends no name, conversation id, file name, computer name or program version. The portal sees the
+account, your internet address and that text. Picture requests (below) carry no mark.
+
+On your side, each request is recorded with its conversation, agent and purpose (`chat`, `try`,
+`pictures`, `subagent`, `job`, …), its tokens, the part read from the portal's cache, and its cost:
+`nerva portal usage`, or **what used it** on the page. The record holds no text. It is kept for 400
+days; when you delete a conversation, its id is removed from the record. Requests from before this
+version are listed without a conversation.
+
+### The sign-in is kept while you use it
+
+Every 15 minutes the hub looks whether the sign-in has less than half an hour left. It renews it
+only if your agreement stands and the account is chosen somewhere (for chats or pictures). If the portal
+cannot be reached, it tries again later and later, eight times at most; the next message that uses
+the account tries again. If the portal refuses, Nerva does not ask again: the page, `nerva portal` and
+`nerva doctor --providers` say that you have to sign in again.
+
+### Withdraw
+
+**withdraw** on the page, or `nerva portal withdraw`:
+
+- deletes the agreement and the sign-in from this hub, first. A turn that is already running cannot
+  send another request; an answer that is being written at that moment still finishes.
+- takes the account out of the conversations, next messages, channels, agents and the fallback list
+  that named it, and says who answers each conversation from then on.
+- asks the portal to end the sign-in, if the portal publishes a way to do that. On 2026-12-25
+  the real portal published none, so there you end it on your account page; the answer says which
+  of the two happened.
+
+`JARVIS_ROLE_VISION_PROVIDER=nous` in the hub's environment is not changed: pictures use the same
+sign-in and are refused until you sign in again.
+
+### What Nerva does not do with it
+
+The portal can also route search, pictures, voice, browser and terminal tools to partner companies.
+Nerva does not send tools through it: they use your own keys or this computer, so that you see each
+company that gets your data. Nerva also does not register its desktop as an app at the portal.
 
 ## Endpoints and persistence
 
@@ -55,7 +136,8 @@ JWT parsing checks usability metadata only; the provider validates signatures.
 Owner routes are `GET /api/oauth/nous/status?profile=NAME` and
 `POST /api/oauth/nous/login`, `/poll`, `/logout`. POST bodies accept a profile;
 poll additionally requires the login_id returned by login. Responses are no-store
-and never return account credentials. No public endpoint returns prepared inference
+and never return account credentials. The chat steps are under `/api/admin/nous-portal`
+(owner only). No public endpoint returns prepared inference
 credentials or permits manual refresh-token injection.
 
 ## Select Nous for images

@@ -28,6 +28,7 @@ BILLING_PAGES: Final = {
     "deepinfra": "https://deepinfra.com/dash/billing",
     "xai": "https://console.x.ai",
     "nous": "https://portal.nousresearch.com",
+    "nous-portal": "https://portal.nousresearch.com",
 }
 
 #: What to try when the other side was reached and then went silent, the best first.
@@ -109,6 +110,12 @@ _SIGN_IN = {
                      "ChatGPT shows what is used under Settings > Usage (chatgpt.com/settings/usage). Ask again later, "
                      "or choose another model."),
 }
+#: H385 — likewise for the Nous Portal account.
+_PORTAL = {
+    "auth": ("Nous Portal did not accept your sign-in",
+             "Ask again: Nerva renews the sign-in first. If it stays refused, sign in again under Console > Start > "
+             "Integrations > Nous Portal."),
+}
 _MODEL = re.compile(r"[\w./:@+-]{1,128}")
 #: The longest wait worth naming in seconds; longer ones are said in minutes.
 _LONG_WAIT = 120
@@ -146,6 +153,8 @@ def error_surface(failure: Any, *, owner: bool = True) -> dict:
     named = f"the model {model}" if owner and model else "the model"
     refused = code == "auth" and failure.status is not None
     own = _SIGN_IN.get("refused" if refused else code) if owner and failure.provider == "chatgpt-plan" else None
+    if owner and failure.provider == "nous-portal":
+        own = _PORTAL.get(code)
     title = (own[0] if own else _TITLES[code]).format(who=who, model=named)
     wait = failure.retry_in if code == "rate_limited" and failure.retry_in else None
     action = (_wait_words(wait) if wait else

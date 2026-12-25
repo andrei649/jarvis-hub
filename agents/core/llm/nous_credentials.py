@@ -129,6 +129,13 @@ class NousAuthStore:
             db.close()
 
 
+    def discard(self, profile: str = "default") -> None:
+        """Delete a profile's record without reading it: a damaged one must not be in the way."""
+        with sqlite3.connect(self.path, timeout=_BUSY_TIMEOUT_SECONDS) as db:
+            db.execute("DELETE FROM nous_profiles WHERE profile = ?", (_profile_name(profile),))
+        db.close()
+
+
 def _jwt_payload(token: str) -> dict | None:
     if not isinstance(token, str) or len(token) > _MAX_JWT_CHARS or _JWT.fullmatch(token) is None:
         return None

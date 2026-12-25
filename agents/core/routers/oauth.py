@@ -358,6 +358,20 @@ async def nous_poll(body: NousPollBody):
 
 @router.post("/api/oauth/nous/logout", dependencies=[Depends(admin_guard)])
 async def nous_logout(body: NousProfileBody):
+    from agents.core import portal_uses
+    from agents.core.llm import nous_portal
+
+    try:
+        for_chat = body.profile == nous_portal.ACCOUNT and (await asyncio.to_thread(nous_portal.status))["allowed"]
+    except nous_portal.PortalError:
+        for_chat = False
+    if for_chat:                    # H385: the same sign-in answers chats, so signing out withdraws all of it
+        try:
+            ended = await portal_uses.withdraw(get_orch())
+        except nous_portal.PortalError as exc:
+            return nocache_json({"ok": False, "error": str(exc), "reason": exc.reason}, status_code=exc.status)
+        return nocache_json({"profile": body.profile, "authenticated": False, "usable": False,
+                             "has_refresh_token": False, "withdrawn": ended})  # nosec B105 - a flag, not a credential
     return await _nous_call("logout", body.profile)
 
 

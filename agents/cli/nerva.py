@@ -363,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_usage(verbs)
     from .insights_cmd import register_parser as configure_insights
     configure_insights(verbs)
+    from .portal import register_parser as configure_portal
+    configure_portal(verbs)
     from .browser_cmd import register_parser as configure_browser
     configure_browser(verbs)
     from .pets import register_parser as configure_pets
@@ -11352,6 +11354,12 @@ def cmd_browser(ns: argparse.Namespace, ctx: Context) -> int:
     return run_browser(ns, ctx)
 
 
+def cmd_portal(ns: argparse.Namespace, ctx: Context) -> int:
+    from .portal import run as run_portal
+
+    return run_portal(ns, ctx)
+
+
 def cmd_pets(ns: argparse.Namespace, ctx: Context) -> int:
     from .pets import run as run_pets
 
@@ -11416,6 +11424,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "rooms": cmd_rooms,
     "peers": cmd_peers,
     "outside": cmd_outside,
+    "portal": cmd_portal,
     "mcp": cmd_mcp,
     "webhook": cmd_webhook,
     "jobs": cmd_jobs,

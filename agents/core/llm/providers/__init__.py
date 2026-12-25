@@ -449,6 +449,17 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         data_policy_note=("Nous model data handling has not been verified for this vision route; the Portal picks "
                           "the upstream provider itself, so the llm.openrouter_* limits do not apply to it"),
     ),
+    # H385: hidden, so no picker and no routing offers it. A message, a conversation, an agent, a channel
+    # or the fallback list may name it once the owner allowed it (``nous_portal``), and nothing else builds it.
+    ProviderProfile(
+        id="nous-portal", display_name="Nous Portal", backend_kind="nous-portal",
+        auth_type="oauth", default_base_url="https://inference-api.nousresearch.com/v1",
+        base_url_env="JARVIS_NOUS_INFERENCE_BASE_URL",
+        capabilities=frozenset({"chat", "streaming", "cloud"}), hidden=True, stands_alone=True,
+        supports_health_check=False, supports_model_listing=False,
+        data_policy_note=("Nous Research and the company the portal chooses for a model may keep prompts or train on "
+                          "them; Nerva has not verified it"),
+    ),
     ProviderProfile(
         id="xai", display_name="xAI Grok (Responses)", backend_kind="xai-responses",
         api_mode="responses",
@@ -569,6 +580,10 @@ def provider_catalog(environ: Mapping[str, str] | None = None) -> list[dict]:
         except chatgpt_connection.ConnectionError:
             connected = False
         plan["configured"] = plan["auth"]["configured"] = connected
+        from ..nous_portal import PROVIDER, chosen
+
+        portal = next(row for row in rows if row["id"] == PROVIDER)
+        portal["configured"] = portal["auth"]["configured"] = chosen() is not None
         # H372: a key the owner added in the hub counts, one the owner removed does not.
         from ..key_pools import configured
 

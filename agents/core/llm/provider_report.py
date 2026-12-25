@@ -205,6 +205,8 @@ async def _model_rows(profile: ProviderProfile, selected: str, force: bool,
         return [await _plan_row(profile)]
     if profile.id == "nous":
         return [await _nous_row(profile)]
+    if profile.id == "nous-portal":
+        return [await asyncio.to_thread(_portal_row, profile)]
     if not provider_probe.is_cloud(profile):
         return [_row("model", profile.id, profile.display_name, "not_cloud",
                      "runs on this machine and needs no key; the runtimes row says whether it answers")]
@@ -355,6 +357,39 @@ async def _nous_row(profile: ProviderProfile) -> dict:
         "not_proven": (f"the Nous portal neither accepted nor refused the sign-in (HTTP {status})", _FIRST_USE),
     }.get(verdict) or _explain(profile, verdict, status, "")
     return row(verdict, message, action, status_code=status)
+
+
+def _portal_row(profile: ProviderProfile) -> dict:
+    """H385: the same account as a chat model: allowed, signed in, set to a model, and whether the
+    background renewal works. Read from this computer; the row above asks the portal."""
+    from .nous_portal import WHERE, PortalError, status
+
+    def row(verdict, message, action="", **facts):
+        return _row("model", profile.id, profile.display_name, verdict, message, action=action, **facts)
+
+    try:
+        found = status()
+    except PortalError as exc:
+        return row("error", str(exc), f"open {WHERE}")
+    if found["terms_changed"]:
+        return row("not_checkable", "what the account gets has changed since you allowed it, so it is not used",
+                   f"read it and allow it again ({WHERE})", state="failed")
+    if not found["allowed"]:
+        return row("not_configured", "not allowed for chat")
+    if found["sign_in"] == "ended":
+        return row("auth_failed", "the sign-in has ended: Nous Portal refused it or it could not be renewed in time",
+                   f"sign in again, or withdraw ({WHERE})")
+    if found["sign_in"] == "none" or not found["model"]:
+        return row("not_configured", f"allowed for chat, and not finished: {WHERE}")
+    renewal = found["renewal"]
+    if renewal and renewal["failures"]:
+        until = ("Nerva stopped trying in the background; the next message that uses it tries again" if renewal["stopped"]
+                 else "Nerva tries again by itself")
+        return row("unreachable", f"Nous Portal could not be reached to renew the sign-in ({renewal['failures']} "
+                                  f"time(s)). {until}", "check this machine's network and proxy")
+    if found["held"]:
+        return row("not_checkable", f"set up for {found['model']['id']}, and not used now: {found['held']}")
+    return row("ok", f"allowed for chat, with {found['model']['id']}")
 
 
 # ── the owner's endpoints and signed packages ────────────────────────────────────

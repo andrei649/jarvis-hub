@@ -193,6 +193,18 @@ class DailyLimitRefused(DataHandlingRefused):
         return f"{self.PREFIX}{self}"
 
 
+class PortalRefused(DataHandlingRefused):
+    """H385: the owner's Nous Portal account may not be used (now, or any more); nothing was sent."""
+
+    PREFIX = "⚠️ Nothing was sent to Nous Portal: "
+
+    def __init__(self, why):
+        super().__init__(f"{self.PREFIX}{str(why).rstrip('.')}.")
+
+    def reply(self):
+        return str(self)
+
+
 class StaleAcknowledgment(ValueError):
     """The configuration shown to the owner no longer matches."""
 
@@ -430,6 +442,11 @@ def resolve(router, backend, model, route="") -> Resolved:
         if not generation or chatgpt_connection.selected_chat_generation(model) != generation:
             raise DataHandlingRefused("ChatGPT plan selection changed")
         material.extend([model, generation])
+    if profile.id == "nous-portal":
+        from .nous_portal_backend import require_current
+
+        require_current(backend, model)
+        material.extend([model, backend.generation])
     try:
         scope = hmac.new(_scope_key(), json.dumps(material, sort_keys=True).encode(), hashlib.sha256).hexdigest()
     except Exception:
@@ -472,8 +489,17 @@ def _configured(router):
         yield resolve(router, backend, getattr(router, model_attr, "") or "")
     # H379: a background route the owner chose is listed (and acknowledged) like the
     # others, before its first call. The router's own adapter is not repeated.
+    from . import nous_portal
     from .auxiliary_routes import configured_backends
 
+    portal = nous_portal.chosen()          # H385: listed while the owner allows it, used or not
+    if portal is not None and router is not None:
+        from .nous_portal_backend import backend_for
+
+        try:
+            yield resolve(router, backend_for(router, portal["id"]), portal["id"])
+        except (nous_portal.PortalError, DataHandlingRefused):
+            logger.info("the Nous Portal account is not usable now")
     for backend, model in configured_backends(router):
         if id(backend) not in seen:
             seen.add(id(backend))
@@ -515,6 +541,10 @@ def posture(router, *, role_context=None):
                                   used.get(resolved.scope))
             row['can_acknowledge'] = False
             row['acknowledgment_unavailable'] = 'owner selection controls signed provider consent'
+        elif resolved.provider == "nous-portal":
+            row = resolved.public(bool(resolved.scope), used.get(resolved.scope))
+            row["can_acknowledge"] = False
+            row["acknowledgment_unavailable"] = "given and withdrawn under Integrations > Nous Portal"
         else:
             row = resolved.public(bool(resolved.scope) and acks.get(resolved.provider) == resolved.scope, used.get(resolved.scope))
             row["can_acknowledge"] = unique and resolved.provider in registered and bool(resolved.scope) and readable
@@ -581,6 +611,8 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
                 or resolved.warning and not selected.binding.data_policy_ack):
             raise DataHandlingRefused('selected provider consent scope unavailable')
         acknowledged = selected.binding.data_policy_ack
+    elif resolved.provider == "nous-portal":
+        acknowledged = bool(resolved.scope)        # H385: resolve() refuses without the owner's consent
     else:
         acks, readable = _read_ack()
         acknowledged = readable and acks.get(resolved.provider) == resolved.scope

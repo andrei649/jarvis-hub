@@ -14,7 +14,11 @@ a call that was cancelled, or made outside a turn, never gets a row. Here the un
   whole amount, and is shown as not confirmed. One that never left, or that the provider refused,
   costs nothing.
 
-The file holds providers, models, counts and amounts; no text of a request.
+- **Whose, and what for.** Each row names the conversation (its id), the agent and the purpose of
+  the request (H385), so that "what used this account?" has an answer. Deleting a conversation
+  empties its id here (:func:`forget_session`).
+
+The file holds providers, models, counts, amounts and those three names; no text of a request.
 """
 from __future__ import annotations
 
@@ -77,6 +81,9 @@ class _Request:
     day: str
     task: str = ""
     charges: bool = False                    # OpenRouter answers with what it charged
+    session: str = ""
+    agent: str = ""
+    purpose: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     left: bool = False                       # bytes of it were handed to the network
     held: bool = True                        # it has a row
@@ -130,6 +137,10 @@ def _connect(path: Path) -> sqlite3.Connection:
             with one_writer(conn):
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='requests'").fetchone():
                     _create(conn)
+                have = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}
+                for name in ("session", "agent", "purpose"):         # H385: rows from before stay unnamed
+                    if name not in have:
+                        conn.execute(f"ALTER TABLE requests ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             _ready.add(path)
     except BaseException:
         conn.close()
@@ -464,7 +475,8 @@ def _admit(request, backend: str, route: str) -> _Request | None:
         from agents.core import cost_tracker
 
         today = cost_tracker._today()
-        row = _Request(backend, model, kind, declared, bound, path, today, current_auxiliary_task() or "", charges)
+        row = _Request(backend, model, kind, declared, bound, path, today, current_auxiliary_task() or "", charges,
+                       *_made_for(backend))
         with closing(_open_file()) as conn, one_writer(conn):
             if cap:
                 now = _standing(conn, *meter)
@@ -492,6 +504,31 @@ def _admit(request, backend: str, route: str) -> _Request | None:
         return None
 
 
+def _made_for(backend: str) -> tuple[str, str, str]:
+    """``(conversation, agent, purpose)`` of the request the running code is about to send."""
+    from agents.core import session_runtime
+    from agents.core.turn_usage import who_asks
+
+    from .data_handling import current_auxiliary_task
+    from .request_context import current_session
+
+    turn = session_runtime.current()
+    session = current_session() or (turn.session if turn is not None else "")
+    agent, own = who_asks()
+    where = session_runtime.surface()
+    if purpose := current_auxiliary_task():
+        pass
+    elif backend == "nous":                      # the picture route of that account
+        purpose = "pictures"
+    elif not own:
+        purpose = "joining answers"
+    elif where not in ("", "web", "telegram", "voice"):       # a job, a sub-agent, a room, a workflow, …
+        purpose = where
+    else:
+        purpose = "hub-started turn" if session_runtime.turn_is_the_hubs_own() else "chat"
+    return str(session)[:256], agent, purpose[:64]
+
+
 def _oldest(today: str) -> str:
     return (date.fromisoformat(today) - timedelta(days=KEPT_DAYS)).isoformat()
 
@@ -503,9 +540,10 @@ def _remember_short(conn, today: str, needed: float) -> None:
 
 
 def _insert(conn, row: _Request) -> None:
-    conn.execute("INSERT OR REPLACE INTO requests (id, day, at, provider, model, kind, task, state, bound_usd)"
-                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 (row.id, row.day, time.time(), row.provider, row.model, row.kind, row.task, OPEN, row.bound_usd))
+    conn.execute("INSERT OR REPLACE INTO requests (id, day, at, provider, model, kind, task, state, bound_usd,"
+                 " session, agent, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (row.id, row.day, time.time(), row.provider, row.model, row.kind, row.task, OPEN, row.bound_usd,
+                  row.session, row.agent, row.purpose))
 
 
 def _begin(request, row: _Request | None, *, trace: bool) -> None:
@@ -729,6 +767,56 @@ def day_report(day: str) -> dict:
     return {"rows": rows, **{name: round(sum(row[name] for row in rows), 8) for name in _SUMS}}
 
 
+_COUNTS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+
+
+def account_report(providers: tuple[str, ...], *, since_day: str, limit: int) -> dict:
+    """H385: what used an account since *since_day*: sums by agent and purpose, and the last *limit*
+    requests with their conversation. ``cost_usd`` is None where nobody knows the price; a request
+    whose counts never came shows the most it can have cost as ``set_aside_usd``."""
+    conn = _open_file(make=False)
+    if conn is None:
+        return {"requests": [], "sums": [], "total": 0}
+    marks = ",".join("?" * len(providers))
+    where = f"FROM requests WHERE provider IN ({marks}) AND day >= ?"    # nosec B608 - only question marks
+    asked = (*providers, since_day)
+    try:
+        with closing(conn):
+            rows = conn.execute(
+                "SELECT at, provider, model, session, agent, purpose, state, input_tokens, output_tokens,"
+                f" cache_read_tokens, cache_write_tokens, cost_usd, bound_usd {where} ORDER BY at DESC, id LIMIT ?",  # nosec B608
+                (*asked, limit)).fetchall()
+            sums = conn.execute(
+                "SELECT purpose, agent, COUNT(*), SUM(state='refused'), SUM(input_tokens), SUM(output_tokens),"
+                " SUM(cache_read_tokens), SUM(cache_write_tokens), COALESCE(SUM(CASE WHEN state='settled' THEN cost_usd"
+                " END), 0.0), SUM(CASE state WHEN 'settled' THEN cost_usd IS NULL WHEN 'open' THEN 1 ELSE 0 END)"
+                f" {where} GROUP BY purpose, agent ORDER BY 3 DESC, 1, 2", asked).fetchall()    # nosec B608
+            total = conn.execute(f"SELECT COUNT(*) {where}", asked).fetchone()[0]    # nosec B608
+    except sqlite3.Error as exc:
+        raise LedgerUnavailable(type(exc).__name__) from exc
+    return {
+        "total": total,
+        "requests": [{"at": row[0], "provider": row[1], "model": row[2], "session": row[3], "agent": row[4],
+                      "purpose": row[5], "state": row[6], **dict(zip(_COUNTS, row[7:11], strict=True)),
+                      "cost_usd": row[11], "set_aside_usd": row[12] if row[6] == OPEN else None} for row in rows],
+        "sums": [{"purpose": row[0], "agent": row[1], "requests": row[2], "refused": row[3],
+                  **dict(zip(_COUNTS, row[4:8], strict=True)), "cost_usd": round(row[8], 8), "cost_unknown": row[9]}
+                 for row in sums],
+    }
+
+
+def forget_session(session: str) -> None:
+    """The conversation was deleted: its requests stay counted, without its id."""
+    conn = _open_file(make=False)
+    if conn is None or not session:
+        return
+    try:
+        with closing(conn), one_writer(conn):
+            conn.execute("UPDATE requests SET session='' WHERE session=?", (session,))
+    except sqlite3.Error as exc:
+        raise LedgerUnavailable(type(exc).__name__) from exc
+
+
 def days() -> list[str]:
     conn = _open_file(make=False)
     if conn is None:
@@ -740,6 +828,6 @@ def days() -> list[str]:
         raise LedgerUnavailable(type(exc).__name__) from exc
 
 
-__all__ = ["LedgerUnavailable", "OverLimit", "admit", "admit_sync", "answered", "day_report", "days",
-           "declare_price", "does_not_fit", "dollars", "follow", "in_flight", "never_sent", "note_route", "refused_midway",
+__all__ = ["LedgerUnavailable", "OverLimit", "account_report", "admit", "admit_sync", "answered", "day_report", "days",
+           "declare_price", "does_not_fit", "dollars", "follow", "forget_session", "in_flight", "never_sent", "note_route", "refused_midway",
            "set_path", "settle", "standing"]

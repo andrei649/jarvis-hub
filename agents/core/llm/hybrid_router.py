@@ -720,7 +720,9 @@ class HybridRouter(LLMRouter):
         """H583: OpenRouter is the owner's cloud route and its constraints are not usable, so
         a cloud turn is refused with that reason; Gemini does not answer it instead. A row
         damaged after the route was built refuses the turn here in the same words."""
-        if not route.startswith("cloud"):
+        from .nous_portal_backend import on_portal
+
+        if not route.startswith("cloud") or on_portal(backend) is not None:
             return
         refusal = getattr(self, "_routing_refusal", "")
         if refusal and getattr(self, "_compatible_backend", None) is None:
@@ -988,7 +990,7 @@ class HybridRouter(LLMRouter):
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
         self._check_routing_refusal(route, backend)
-        self._refuse_stand_in(route)
+        self._refuse_stand_in(route, backend)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         return backend, model, route
@@ -1024,7 +1026,7 @@ class HybridRouter(LLMRouter):
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
         self._check_routing_refusal(route, backend)
-        self._refuse_stand_in(route)
+        self._refuse_stand_in(route, backend)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         from agents.core.memory.second_brain import private_context_active, strict_loopback_backend
@@ -1061,9 +1063,14 @@ class HybridRouter(LLMRouter):
         session_runtime.check_hold(self, route)
         return backend, model, route
 
-    def _refuse_stand_in(self, route):
-        """A chosen provider that stands alone and cannot answer is not replaced by another."""
+    def _refuse_stand_in(self, route, backend=None):
+        """A chosen provider that stands alone and cannot answer is not replaced by another. The
+        portal account (H385) stands in for nothing: the owner named it for this turn."""
+        from .nous_portal_backend import on_portal
         from .providers import get_profile, stands_alone
+
+        if on_portal(backend) is not None:
+            return
 
         chosen = getattr(self, "_compatible_provider_id", "") or ""
         if (route.startswith("cloud") and getattr(self, "_compatible_backend", None) is None
@@ -1117,6 +1124,12 @@ class HybridRouter(LLMRouter):
     def _check_selected_cloud_route(self, backend, model, route):
         """A changed cross-process selection cannot fall through a stale router."""
         if not route.startswith('cloud'):
+            return
+        from .nous_portal_backend import on_portal, require_current
+
+        portal = on_portal(backend)
+        if portal is not None:                     # H385: bound to the owner's consent, not to the hub's choice
+            require_current(portal, model)
             return
         if getattr(self, "_compatible_provider_id", "") == "chatgpt-plan":
             from agents.core import chatgpt_connection

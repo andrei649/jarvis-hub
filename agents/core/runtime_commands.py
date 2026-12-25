@@ -172,7 +172,7 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
     from .llm import model_catalog
 
     try:                                                    # H359: "opus", "Claude Opus 5.5"
-        if (provider, name) != (compatible, getattr(router, "_compatible_model", "")):     # that one is an ID
+        if provider != runtime.PORTAL and (provider, name) != (compatible, getattr(router, "_compatible_model", "")):     # that one is an ID
             name = model_catalog.choice(provider, name)
     except model_catalog.AmbiguousModel as exc:
         raise runtime.RuntimeChoiceError(f"{exc}. Nothing changed.") from None
@@ -229,6 +229,10 @@ def _own_model_of(router: Any, provider: str) -> str:
             return str(router.ollama_default_model() or "")
         except (AttributeError, LocalBackendUnavailableError):
             return ""
+    if provider == runtime.PORTAL:
+        from .llm.nous_portal import chosen
+
+        return (chosen() or {}).get("id", "")
     slot = {"gemini": "_gemini_model", "anthropic": "_claude_model"}.get(provider, "_compatible_model")
     if provider in runtime.LOCAL_PROVIDERS:
         slot = "_local_model" if getattr(router, "_backend_name", "") == provider else ""
@@ -301,6 +305,12 @@ async def message_models(orch: Any) -> dict[str, Any]:
         problem = runtime.cloud_problem(router, provider, current, allowed=allowed)
         cloud.append({"provider": provider, "name": name, "problem": problem or "", "models": [
             {"model": model, "about": facts(provider, model)} for model in dict.fromkeys(filter(None, models))]})
+    from .llm import nous_portal
+
+    if (portal := await asyncio.to_thread(nous_portal.chosen)) is not None:             # H385
+        cloud.append({"provider": runtime.PORTAL, "name": runtime.PROVIDER_LABELS[runtime.PORTAL],
+                      "problem": runtime.cloud_problem(router, runtime.PORTAL, portal["id"], allowed=allowed) or "",
+                      "models": [{"model": portal["id"], "about": facts(runtime.PORTAL, portal["id"])}]})
     return {"local": local, "cloud": cloud, "committees": await _committees(router, allowed)}
 
 

@@ -1114,6 +1114,7 @@ NOT_MEMORY = {
     "agents/core/routers/jobs.py: sg",
     "agents/core/routers/mcp.py: audit",
     "agents/core/routers/mesh.py: sg",
+    "agents/core/routers/nous_portal.py: sg",
     "agents/core/routers/openai_compat.py: queue",
     "agents/core/routers/preferences.py: router",
     "agents/core/routers/skill_setup.py: audit",

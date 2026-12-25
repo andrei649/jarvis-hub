@@ -38,7 +38,7 @@ from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.howard_model import refresh_for
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
-from .llm.data_handling import DailyLimitRefused, DataHandlingRefused
+from .llm.data_handling import DailyLimitRefused, DataHandlingRefused, PortalRefused
 from .llm.reasoning_effort import ReasoningEffortRefused
 from .llm.gemini_cache import ContextCache
 from .llm.gemini_context import GeminiRequestBinding
@@ -176,7 +176,7 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
     from .llm.base import is_backend_failure_reply
 
     return bool(
-        (isinstance(response, str) and response.startswith(("[data handling error:", DailyLimitRefused.PREFIX)))
+        (isinstance(response, str) and response.startswith(("[data handling error:", DailyLimitRefused.PREFIX, PortalRefused.PREFIX)))
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
         or response in (EMPTY_TURN_REPLY, NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
@@ -3999,6 +3999,12 @@ class Orchestrator:
             session_runtime.default_store().forget(session_id)
         except Exception:
             logger.debug("model choice not forgotten for %s", session_id, exc_info=True)
+        try:  # H385 — its requests to cloud models stay counted, without its id
+            from .llm import cloud_ledger
+
+            cloud_ledger.forget_session(session_id)
+        except Exception:
+            logger.warning("the cloud requests of a deleted conversation still name it", exc_info=True)
 
     def live_session_ids(self) -> set[str]:
         """H262 — every session a chat is on right now: the session in use and each
@@ -8789,7 +8795,7 @@ class Orchestrator:
                 record_runtime_stop("context_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, CONTEXT_REFUSED_REPLY, 0.0, current_action_origin()
-            except (ReasoningEffortRefused, DailyLimitRefused) as e:     # H364, H370: the owner's choice, not a failure
+            except (ReasoningEffortRefused, DailyLimitRefused, PortalRefused) as e:     # H364, H370, H385: the owner's choice, not a failure
                 record_runtime_stop("generation_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, e.reply(), 0.0, current_action_origin()

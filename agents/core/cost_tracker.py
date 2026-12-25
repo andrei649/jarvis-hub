@@ -676,7 +676,8 @@ def _price_for(model: str, route: str = "", provider: str = "", prompt_tokens: i
         except Exception:  # noqa: BLE001 — a call nobody can price is counted as one
             logger.warning("the model list could not price a call", exc_info=True)
             return None
-        if known is not None or prompt_tokens > TABLE_UP_TO:
+        # H385: at the portal only the account's own list knows a price; a family's would be a guess.
+        if known is not None or prompt_tokens > TABLE_UP_TO or provider == "nous-portal":
             return exact
     return _table_price(model, route)
 

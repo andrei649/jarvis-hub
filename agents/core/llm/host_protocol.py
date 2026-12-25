@@ -52,6 +52,7 @@ BACKEND_PROTOCOLS: dict[str, str] = {
     "openai-compatible": OPENAI,
     "openai-responses": OPENAI,
     "chatgpt-plan": OPENAI,
+    "nous-portal": OPENAI,
     "xai": OPENAI,
     "lm-studio": OPENAI,
     "vlm": OPENAI,

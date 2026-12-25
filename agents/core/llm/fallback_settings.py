@@ -73,7 +73,15 @@ def endpoint_host(url: object) -> str:
 
 def provider_host(provider: str) -> str:
     """Where a built-in cloud provider's requests go under the current configuration."""
+    from . import nous_portal
     from .providers import get_profile
+
+    if provider == nous_portal.PROVIDER:            # H385: the account's own address, while it may be used
+        row = nous_portal.chosen()
+        try:
+            return endpoint_host(nous_portal.binding(row["id"])[1]) if row else ""
+        except nous_portal.PortalError:
+            return ""
 
     if provider not in cloud_fallback_providers():
         return ""
@@ -89,7 +97,8 @@ def _cloud_row_ok(row: dict) -> bool:
     provider, model, host = row["provider"], row["model"], row["host"]
     if any(not isinstance(value, str) for value in (provider, model, host)):
         return False
-    return (provider in cloud_fallback_providers() and _HOST.fullmatch(host) is not None
+    # The Nous Portal account (H385) is in no list of providers to choose; its own page adds its row.
+    return (provider in (*cloud_fallback_providers(), "nous-portal") and _HOST.fullmatch(host) is not None
             and bool(model) and not model.lower().startswith(("moa:", "custom:"))
             # The Gemini adapter sends its default model for an ID with a slash.
             and not (provider == "gemini" and "/" in model))
