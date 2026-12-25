@@ -1,6 +1,6 @@
 """H246 — an approved plan in a browser the owner attached, with the real program and a real Chromium.
 
-Skipped without Playwright and Chrome, as ``test_browser_chromium_runtime.py`` is. Every refusal is
+Skipped without Playwright and Chrome, as ``test_browser_chromium_runtime.py`` is; ``h246-chromium-native.yml`` has both. Every refusal is
 proven without them in ``test_h246_attached_browser.py``.
 """
 from __future__ import annotations
