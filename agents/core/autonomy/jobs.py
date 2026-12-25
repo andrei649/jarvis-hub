@@ -2931,7 +2931,8 @@ class JobRunner:
 
         # H457: a turn that reads another job's output, a tainted one of its own, or the task lists, is
         # authorized as tainted; what this turn reads decides how its own reply is kept.
-        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names, still=still_permitted), selection_scope(job.options) as selection,
+        with (reply_attachments.offered(job._delivery_run is not None), toolset_scope(policy.allowed_names, still=still_permitted,
+              job={'enabled_toolsets': job.options.get('enabled_toolsets')}), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
               loaded_source_taint(foreign), turn_reads_scope() as reads, through_door("job-turn"),
               owner_search_scope(str(job.action.get("prompt") or ""),

@@ -111,7 +111,9 @@ stored at that moment, before each call:
   accept, the tool is judged for them, not for you, and if they may not use it now nothing runs: the
   card ends as failed, with the rule that stopped it and what to change. A card you asked for
   yourself with `!command`, or one that was already waiting when this version was installed, has no
-  such record and is held only to the tool still being installed.
+  such record and is held only to the tool still being installed. A paid image or video is a request
+  like any other here, and what a scheduled job asked for is also held to the job's tool sets. A file that
+  a board task asked to attach from an address is held to the board's own switches instead.
 
 A call that has already begun is not cut off: the hub cannot know how much of it is done. `/stop`
 ends the turn, and the emergency stop holds everything.

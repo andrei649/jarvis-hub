@@ -1223,9 +1223,10 @@ class ToolRPCServer:
                     intake_args = args
                 try:
                     from .approval_outcomes import tool_approval_scope
+                    from .live_changes import card_of
                     # H300: tie the queued card to this turn, so a stopped chat can say on
                     # reopen whether it ran. An intake that opens its own scope replaces this.
-                    with tool_approval_scope(name):
+                    with tool_approval_scope(name), card_of(name):
                         if attempt:
                             attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)
@@ -1416,21 +1417,35 @@ class ToolRPCServer:
         each response. No LLM round-trip happens between steps."""
         return [await self.handle(r) for r in (requests or [])]
 
-    def _taken_away(self, task, name: str, spec: Mapping | None) -> str | None:
-        """H672 — the rule that now keeps this approved call from whoever asked for it, or None.
-        Nobody recorded (the owner's own command, a card older than the record) asks nothing."""
+    def taken_away(self, task, name: str = "") -> dict | None:
+        """H672 — the answer of an approved call that whoever asked for it may not make now, or None.
+        Nobody recorded (the owner's own command, a card older than the record) asks nothing.
+        *name* is the tool the card names; a paid image's or video's card names none."""
+        from .live_changes import PERMISSION_REVOKED
+        from .tool_profiles import withheld_feedback
+        from .turn_outcome import record_tool_refused
+
         if self.refusal_for is None or self.asked_under is None:
             return None
         try:
             authority = self.asked_under(task)
-            if authority is None or authority.get("tool") != name:
+            if authority is None or (name and authority.get("tool") != name):
                 return None
-            if spec is None:                     # it was here when it was asked for
-                return "not_registered"
-            return self.refusal_for(authority, {"name": name, "gated": spec["gated"]})
+            name = str(authority["tool"])
+            spec = self._tools.get(name)         # it was here when it was asked for
+            rule = ("not_registered" if spec is None
+                    else self.refusal_for(authority, {"name": name, "gated": spec["gated"]}))
         except Exception:
             logger.warning("who asked for an approved call could not be read; it does not run", exc_info=True)
-            return "unavailable"
+            rule = "unavailable"
+        if rule is None:
+            return None
+        name = name or "this"
+        record_tool_refused()
+        self._record("toolrpc.permission_revoked", f"{name}: {rule}", agent=getattr(task, "agent", None) or self.agent)
+        return {"status": "failed", "reason": PERMISSION_REVOKED, "tool": name,
+                "detail": f"Nothing ran. The agent or chat that asked for {name} may not use it now: "
+                          f"{withheld_feedback(rule)}. Allow it there again, then ask again."}
 
     async def execute(self, task, *, execution_context=None) -> dict:
         """Executor handler: run a gated tool AFTER its approval task is approved."""
@@ -1451,15 +1466,8 @@ class ToolRPCServer:
             return {"status": "failed", "reason": "bad_args", "tool": name}
         args = dict(raw_args)
         spec = self._tools.get(name)
-        if (rule := self._taken_away(task, name, spec)) is not None:
-            from .live_changes import PERMISSION_REVOKED
-            from .tool_profiles import withheld_feedback
-
-            record_tool_refused()
-            self._record("toolrpc.permission_revoked", f"{name}: {rule}", agent=effective_actor)
-            return {"status": "failed", "reason": PERMISSION_REVOKED, "tool": name,
-                    "detail": f"Nothing ran. The agent or chat that asked for {name} may not use it now: "
-                              f"{withheld_feedback(rule)}. Allow it there again, then ask again."}
+        if name and (gone := self.taken_away(task, name)) is not None:
+            return gone
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}

@@ -2593,6 +2593,18 @@ class AutonomyCoordinator:
         executor.execution_guard = guard
         executor.register("plugin.egress", execute)
 
+    def _hold_egress_cards_to_who_asked(self, executor):
+        """H672 — a paid image or video that a model asked for runs outside ``ToolRPCServer.execute``,
+        so what that caller may use now is asked here, before anything is sent."""
+        run = executor.resolve("plugin.egress")
+
+        async def execute(task):
+            taken_away = getattr(getattr(self._orch, "tool_rpc", None), "taken_away", None)
+            gone = taken_away(task) if callable(taken_away) else None
+            return gone if gone is not None else await run(task)
+
+        executor.register("plugin.egress", execute)
+
     def build_executor(self) -> TaskExecutor:
         """Wire task kinds to real capabilities, degrading gracefully."""
 
@@ -2685,6 +2697,7 @@ class AutonomyCoordinator:
         self._wire_kanban_network(executor)
         from .creative.video_generation import wire_cloud_video  # G19 (H516): outermost plugin.egress
         wire_cloud_video(self._orch, executor)
+        self._hold_egress_cards_to_who_asked(executor)
         for kw in ("research", "search", "monitor", "scan", "lookup", "check"):
             executor.register(kw, _research)
         for kw in ("summarize", "analyze", "review", "draft", "plan", "prepare"):

@@ -37,6 +37,7 @@ PERMISSION_REVOKED = "permission_revoked"
 
 _ASKING: ContextVar[dict[str, Any] | None] = ContextVar("jarvis_tool_call_authority", default=None)
 _UNDER: ContextVar[dict[str, Any] | None] = ContextVar("jarvis_sub_agent_of", default=None)
+_CARD_OF: ContextVar[str | None] = ContextVar("jarvis_tool_queues_its_card", default=None)
 
 
 @contextmanager
@@ -47,6 +48,17 @@ def asking(authority: Mapping[str, Any] | None) -> Iterator[None]:
         yield
     finally:
         _ASKING.reset(token)
+
+
+@contextmanager
+def card_of(tool: str) -> Iterator[None]:
+    """The card queued inside is the approval of the call to *tool*, whatever its kind: a paid
+    image or video is asked for as ``plugin.egress``, with nothing in it that names the tool."""
+    token = _CARD_OF.set(str(tool))
+    try:
+        yield
+    finally:
+        _CARD_OF.reset(token)
 
 
 def asked_now() -> dict[str, Any] | None:
@@ -67,12 +79,14 @@ def sub_agent_of(authority: Mapping[str, Any] | None) -> Iterator[None]:
 
 def authority_of(tool: str, agent: str, posture: Any, *, shared_session: bool, loop: bool) -> dict[str, Any]:
     """Who asks for *tool*, in the terms the tool profile decides by. *loop*: a model asked, so the
-    tool loop's own switch counts too."""
+    tool loop's own switch counts too. A scheduled job's own tool sets are kept as well."""
+    from .job_toolsets import job_terms
+
     out = {"tool": str(tool), "agent": str(agent), "surface": str(posture.surface),
            "principal": str(posture.principal), "channel": str(posture.channel),
            "shared_session": bool(shared_session), "loop": bool(loop)}
-    under = _UNDER.get()
-    return {**out, "under": under} if under is not None else out
+    under, job = _UNDER.get(), job_terms()
+    return {**out, **({"under": under} if under is not None else {}), **({"job": job} if job is not None else {})}
 
 
 def asked_under(kind: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -80,9 +94,12 @@ def asked_under(kind: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
     (the owner's own ``!command``, a job, a proposal). Only the card of the very tool that was asked
     for: a card another part of the hub queues meanwhile was not judged by this profile."""
     authority = _ASKING.get()
-    if authority is None or not (kind.startswith("toolrpc.") or kind == "tool.rpc"):
+    if authority is None:
         return None
-    return authority if payload.get("tool") == authority["tool"] else None
+    tool = _CARD_OF.get()
+    if tool is None and (kind.startswith("toolrpc.") or kind == "tool.rpc"):
+        tool = payload.get("tool")
+    return authority if tool == authority["tool"] else None
 
 
 # ── personas ─────────────────────────────────────────────────────────────────────
@@ -239,7 +256,7 @@ def plugin_is_off(orch: Any, name: str) -> bool:
     return isinstance(manifests, dict) and name in manifests and manifests[name].enabled is False
 
 
-__all__ = ["NOTICE_CODE", "PERMISSION_REVOKED", "asked_now", "asked_under", "asking", "authority_of", "note_restarts", "personas_at_turn_start",
+__all__ = ["NOTICE_CODE", "PERMISSION_REVOKED", "asked_now", "asked_under", "asking", "authority_of", "card_of", "note_restarts", "personas_at_turn_start",
            "personas_waiting", "plugin_is_off", "settings_digest", "settings_state",
            "status_lines", "sub_agent_of", "switch_plugins_off",
            "tell_owner"]

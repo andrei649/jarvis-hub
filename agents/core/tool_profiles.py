@@ -847,6 +847,11 @@ class ToolProfileResolver:
                     or self.refusal_for({**under, "tool": row["name"]}, row))
             if rule is not None:
                 return rule
+        if authority.get("job") is not None:    # a scheduled job: the tool sets it may use now
+            from .job_toolsets import job_withholds
+
+            if job_withholds(authority["job"], str(row["name"])):
+                return "job_toolset"
         try:
             patterns = self._agent_patterns(str(authority["agent"]))
         except Exception:

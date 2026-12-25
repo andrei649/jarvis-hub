@@ -1308,7 +1308,8 @@ switches off. `Orchestrator.settings_as_stored` compares the settings store's fi
 without the 30 s watcher. `ToolProfileResolver.refusal_for(authority, row)` judges a recorded caller
 by the settings of the moment; it is asked for a script's calls (`SandboxInvocation.still_allowed`),
 a sub-agent's or a job's (`job_toolsets.still_allows`) and an approved card's
-(`ToolRPCServer.execute`, with the caller from `task_tool_authority` in the approval queue). It only
+(`ToolRPCServer.taken_away`, with the caller from `task_tool_authority` in the approval queue; a paid image or video
+runs outside `ToolRPCServer.execute`, so the executor asks it for those cards). A job's card also keeps the job's tool sets. It only
 refuses: the offer the turn began with stays the ceiling. A record that cannot be read refuses.
 
 ### Switch personality per conversation (`/personality`, H592)

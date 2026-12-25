@@ -106,6 +106,16 @@ def resolve_job_policy(options, server, settings=None):
     return JobToolPolicy(source, frozenset(offered - removed), frozenset(offered & removed))
 
 
+def job_withholds(job, name):
+    """H672 — whether the scheduled job whose terms (:func:`job_terms`) are *job* may not use *name*
+    by the settings of now. Raises when they cannot be read. Whether a tool is installed is not asked."""
+    from types import SimpleNamespace
+
+    known = {tool for group in CATALOG.values() for tool in group} | {name}
+    every = SimpleNamespace(tools=lambda: [{'name': tool} for tool in known])
+    return name not in resolve_job_policy(job, every).allowed_names
+
+
 @dataclass
 class _Lifetime:
     active: bool = True
@@ -121,6 +131,7 @@ class _Frame:
     lifetime: _Lifetime
     still: Callable[[str], bool] | None = None
     outer: '_Frame | None' = None
+    job: dict | None = None
 
 
 _current: ContextVar[_Frame | None] = ContextVar('job_toolset_scope', default=None)
@@ -147,8 +158,17 @@ def still_allows(name: str) -> bool:
     return True
 
 
+def job_terms() -> dict | None:
+    """H672 — what the scheduled job this runs in (or was started from) chose, or None outside one."""
+    frame = _current.get()
+    while frame is not None and frame.job is None:
+        frame = frame.outer
+    return frame.job if frame is not None else None
+
+
 @contextmanager
-def toolset_scope(names: frozenset[str] | None, *, still: Callable[[str], bool] | None = None):
+def toolset_scope(names: frozenset[str] | None, *, still: Callable[[str], bool] | None = None,
+                  job: dict | None = None):
     parent = _current.get()
     if parent is not None and not parent.lifetime.live():
         raise ValueError('job toolset scope expired')
@@ -158,7 +178,7 @@ def toolset_scope(names: frozenset[str] | None, *, still: Callable[[str], bool] 
     allowed = frozenset(names) if parent is None else (
         parent.names if names is None else parent.names.intersection(names))
     life = _Lifetime(parent=parent.lifetime if parent else None)
-    token = _current.set(_Frame(allowed, life, still, parent))
+    token = _current.set(_Frame(allowed, life, still, parent, job))
     try:
         yield
     finally:

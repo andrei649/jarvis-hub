@@ -180,7 +180,8 @@ class JarvisConfig:
             except Exception:
                 logger.warning("the agents' tools lists could not be read again; the last ones hold", exc_info=True)
             else:
-                self._tools_now = {ident: agent.tools for ident, agent in fresh.agents.items()}
+                # An agent that is not in the files any more runs until a restart, with its last list.
+                self._tools_now.update({ident: agent.tools for ident, agent in fresh.agents.items()})
         if agent_id in self._tools_now:
             return self._tools_now[agent_id]
         return getattr(self.agents.get(agent_id), "tools", None)

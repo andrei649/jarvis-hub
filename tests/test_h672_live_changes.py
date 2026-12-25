@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agents.core import managed_scope, owner_config, settings_db
+from agents.core import job_toolsets, managed_scope, owner_config, settings_db
 from agents.core.autonomy.queue import TaskQueue
 from agents.core.commands import Principal
 from agents.core.kernel import Verdict
@@ -268,6 +268,52 @@ async def test_the_approval_is_judged_for_who_asked_not_for_who_approves(chat, s
     assert "llm.inbound_actuation" in json.dumps(row["result"])
 
 
+@pytest.mark.parametrize("withdrawn", [False, True])
+async def test_a_paid_image_that_waits_is_not_made_once_its_tool_is_taken_away(chat, monkeypatch, withdrawn):
+    """Its card is a ``plugin.egress`` one, run by the image runtime and not by the tool server."""
+    images, paid = chat.orch.cloud_images, []
+
+    async def execute(task):
+        paid.append(task.id)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(images, "submit", lambda prompt, options, origin, *, actor: images.worker.govern_enqueue(
+        agent=actor, kind="plugin.egress", title="Paid image", payload={"plugin": "cloud-image", "image": {}},
+        risk_tier=3, autonomy_level="ask", origin=origin))
+    monkeypatch.setattr(images, "guard", lambda task: True)
+    monkeypatch.setattr(images, "execute", execute)
+    await put(chat, "llm", tool_loop_enabled=True)
+    chat.answers = {"lm-studio": calls("image_generate", args=json.dumps({"cloud": True, "prompt": "A blue square."}))}
+    await say(chat, "Draw it.")
+    task = max(chat.orch.autonomy_queue.list(), key=lambda row: row.id)
+    assert (task.kind, task.status) == ("plugin.egress", "blocked")
+    if withdrawn:
+        await put(chat, "llm", channel_tools={"web": ["time"]})
+    row = await _accept(chat, task.id)
+    assert (row["status"], paid) == (("failed", []) if withdrawn else ("done", [task.id]))
+    assert ("permission_revoked" in json.dumps(row["result"])) is withdrawn
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+async def test_what_a_job_asked_for_does_not_run_once_the_jobs_tool_set_is_off(chat, stamps, monkeypatch, withdrawn):
+    monkeypatch.setattr(job_toolsets, "CATALOG", {**job_toolsets.CATALOG, "stamping": ("stamp",)})
+    await put(chat, "llm", tool_loop_enabled=True, internal_actuation=True)
+    before = {task.id for task in chat.orch.autonomy_queue.list()}
+    job = chat.orch.jobs.create(name="h672", schedule_text="0 9 * * *", options={"enabled_toolsets": ["stamping"]},
+                                action={"type": "ask", "prompt": "Stamp it.", "deliver": False, "agent": "steve"})
+    chat.answers = {"lm-studio": calls("stamp")}
+    try:
+        await chat.orch.jobs.fire(job.id, force=True)
+    finally:
+        chat.orch.jobs.delete(job.id)
+    [task] = [task for task in chat.orch.autonomy_queue.list() if task.id not in before and task.kind == "toolrpc.stamp"]
+    if withdrawn:
+        await put(chat, "agents", disabled_toolsets=["stamping"])
+    row = await _accept(chat, task.id)
+    assert (row["status"], stamps) == (("failed", []) if withdrawn else ("done", [{}]))
+    assert ("job toolset" in json.dumps(row["result"])) is withdrawn
+
+
 async def test_what_a_waiting_call_was_allowed_by_survives_a_restart_and_unreadable_means_no(chat, stamps, tmp_path):
     task_id = await _ask_for_a_stamp(chat)
     queue = chat.orch.autonomy_queue
@@ -405,6 +451,8 @@ async def test_an_agents_tools_list_edited_on_disk_holds_the_next_call(chat, mon
     chat.answers = {"lm-studio": lambda row: chain.local_reply("Noted.", stream=row.stream)}
     assert offered((await say(chat))[2][0]) == {"echo"}
     path.write_text("agents: [broken", encoding="utf-8")           # no way to widen: the last list stands
+    assert offered((await say(chat))[2][0]) == {"echo"}
+    path.write_text(source.replace("\n  steve:\n", "\n  someone:\n"), encoding="utf-8")       # nor is leaving the file one
     assert offered((await say(chat))[2][0]) == {"echo"}
 
 
