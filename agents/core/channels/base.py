@@ -375,11 +375,14 @@ class ChannelAdapter(ABC):
 
     async def _answer(self, text: str, options: dict):
         from . import turn_sign
+        from .pairing import HeldReply
 
         target = self.turn_sign_target(options) if self.descriptor.supports_reactions else None
         async with turn_sign.shown(self, target, after=TYPING_AFTER_S) as sign:
             async with self.typing(self.typing_target(options)):
                 answer = await self.handler(text, channel=self.channel_id, **options)
-            if sign is not None and sign.state is None and answer is not None:
+            # A notice (H059, H111) tells the person that the message was not passed on.
+            if (sign is not None and sign.state is None and answer is not None
+                    and not isinstance(answer, HeldReply)):
                 sign.state = turn_sign.DONE
             return answer

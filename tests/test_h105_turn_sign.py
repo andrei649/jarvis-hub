@@ -12,6 +12,7 @@ import contextlib
 import itertools
 import json
 import time
+from datetime import UTC
 from types import SimpleNamespace
 
 import httpx
@@ -29,6 +30,7 @@ from agents.core.channels import (
     turn_sign,
 )
 from agents.core.channels.delivery_ledger import ReliabilityStore
+from agents.core.channels.inbound_policy import InboundPolicy
 from agents.core.channels.voice import VoiceChannel
 from agents.core.voice import listening
 from agents.core.voice.pipeline import VoicePipeline
@@ -257,6 +259,26 @@ async def test_nobody_nerva_does_not_answer_gets_a_sign(chat, reactions):
     held = await chat.arrives(_breaks, chat=STRANGER, sender=STRANGER)
     unaddressed = await chat.arrives(_breaks, chat=GROUP, text="between others")
     assert chat.signs(held) == chat.signs(unaddressed) == []
+
+
+@pytest.mark.parametrize("closes, signs", [("before", []), ("meanwhile", [SEEN, ""])])
+async def test_a_message_outside_the_owners_hours_is_never_marked_as_answered(chat, closes, signs):
+    """H111: the person is told the hours. The rule may be saved while the message is being looked at."""
+    opens = (time.gmtime().tm_hour + 6) % 24
+    closed = {"telegram": {"hours": [f"daily {opens:02}:00-{(opens + 1) % 24:02}:00"]}}
+    table = dict(closed) if closes == "before" else {}
+    policy = InboundPolicy(rules=lambda: table, zone=lambda: UTC)
+    chat.telegram.inbound = chat.hub.gateway.inbound = policy
+
+    async def looks_for_a_question(_text, **_about):
+        await asyncio.sleep(0.06)                                     # longer than the first sign waits
+        table.update(closed)
+        return False
+
+    chat.hub.gateway.pending_handler = looks_for_a_question
+    message = await chat.arrives(_breaks, chat=GUEST, sender=GUEST)
+    assert "This message was not passed on" in chat.wire.of("sendMessage")[-1][1]
+    assert chat.signs(message) == chat.signs() == signs
 
 
 async def test_a_burst_that_is_one_turn_is_marked_on_its_last_message_and_nowhere_in_the_send(
