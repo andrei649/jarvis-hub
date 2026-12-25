@@ -337,12 +337,31 @@ def hub(**more):
 @pytest.mark.parametrize("more, doing", [
     ({}, ""), ({"waiting": [1]}, "a job is waiting to run"),
     ({"due": datetime.now(UTC) + timedelta(minutes=5)}, "a job is due soon"), ({"due": datetime.now(UTC) + timedelta(hours=5)}, ""),
-    ({"autonomy_queue": SimpleNamespace(stats=lambda: {"approved": 1})}, "an approved task is waiting to run"),
-    ({"autonomy_queue": SimpleNamespace(stats=lambda: {"blocked": 3, "done": 2})}, ""),
+    ({"autonomy_queue": SimpleNamespace(stats=lambda **_: {"approved": 1})}, "an approved task is waiting to run"),
+    ({"autonomy_queue": SimpleNamespace(stats=lambda **_: {"blocked": 3, "done": 2})}, ""),
     ({"processes": SimpleNamespace(list=lambda: [{"status": "running"}])}, "a background program is running"),
 ])
 def test_what_a_woken_hub_waits_for(more, doing):
     assert hub_idle.busy(hub(**more)) == doing
+
+
+def test_the_hubs_own_notices_do_not_keep_a_woken_hub_up(tmp_path):
+    """Its health monitor files one at every look while the processor is busy, so there is always another."""
+    from agents.core.autonomy.queue import TaskQueue, TaskStatus
+
+    queue = TaskQueue(tmp_path / "tasks.db").initialize()
+
+    def approved(kind):
+        queue.transition(queue.enqueue("steve", kind, "CPU at 100.0%", risk_tier=0), TaskStatus.APPROVED, decided_by="policy")
+
+    try:
+        for kind in ("monitor.alert", "monitor.recovery", "tech_scout.finding"):
+            approved(kind)
+        assert queue.stats() == {"approved": 3} and hub_idle.busy(hub(autonomy_queue=queue)) == ""
+        approved("research")
+        assert hub_idle.busy(hub(autonomy_queue=queue)) == "an approved task is waiting to run"
+    finally:
+        queue.close()
 
 
 @pytest.mark.parametrize("status, barrier, doing", [

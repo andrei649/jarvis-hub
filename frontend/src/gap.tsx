@@ -3747,7 +3747,12 @@ function settingsField(it, val, on, suggest?: string[]) {
   }
   switch (it.kind) {
     case 'toggle': return <input type="checkbox" checked={!!val} onChange={(e) => on(e.target.checked)} />;
-    case 'select': return <select value={val} onChange={(e) => on(e.target.value)} style={ip}>{(it.opts || []).map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+    case 'select': {
+      // A saved value that is not on offer now (H459: the trigger of a missing plugin) is shown, not the first choice.
+      const opts = it.opts || [];
+      const shown = val == null || val === '' || opts.some((o) => String(o) === String(val)) ? opts : [val, ...opts];
+      return <select value={val} onChange={(e) => on(e.target.value)} style={ip}>{shown.map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+    }
     case 'number': case 'slider': return <input type="number" value={val} onChange={(e) => on(e.target.value === '' ? '' : Number(e.target.value))} style={{ ...ip, width: 84 }} />;
     case 'tags': return <TagsField name={it.key} val={val} on={on} style={{ ...ip, width: 150 }} />;
     // A JSON setting is edited as JSON and saved parsed (H340 review: skills.template_vars

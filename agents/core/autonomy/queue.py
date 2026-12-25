@@ -27,7 +27,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -6327,10 +6327,12 @@ class TaskQueue:
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
-    def stats(self) -> dict:
+    def stats(self, *, without: Sequence[str] = ()) -> dict:
+        """How many tasks have each status; *without* names kinds that are not counted."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
+                "SELECT status, COUNT(*) AS n FROM tasks "  # nosec B608 - only question marks are put in
+                f"WHERE kind NOT IN ({','.join('?' * len(without))}) GROUP BY status", tuple(without)
             ).fetchall()
         return {r["status"]: r["n"] for r in rows}
 

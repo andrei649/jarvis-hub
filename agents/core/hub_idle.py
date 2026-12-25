@@ -52,6 +52,7 @@ def in_use() -> bool:
 def busy(orch: Any) -> str:
     """What this hub still has to do, in words, or ""."""
     from agents.core.autonomy.work_runs import SUBGOAL_OPEN_STATUSES
+    from agents.core.autonomy_coordinator import NOTICE_KINDS
     from agents.core.restart_runtime import runtime_for
 
     if any(count for kind, count in runtime_for(orch).snapshot()["by_kind"].items() if kind not in _ROUTINE):
@@ -64,8 +65,12 @@ def busy(orch: Any) -> str:
         if due is not None and due - datetime.now(UTC) < SOON:
             return "a job is due soon"
     queue = getattr(orch, "autonomy_queue", None)
-    if queue is not None and any(queue.stats().get(status) for status in ("approved", "running")):
-        return "an approved task is waiting to run"
+    if queue is not None:
+        # The hub's own notices are no work: on a busy computer its health monitor files the next one before the
+        # last is ticked off, and the hub would never end. One that is left is ticked off by the next hub.
+        waiting = queue.stats(without=NOTICE_KINDS)
+        if waiting.get("approved") or waiting.get("running"):
+            return "an approved task is waiting to run"
     processes = getattr(orch, "processes", None)
     if processes is not None and any(row["status"] == "running" for row in processes.list()):
         return "a background program is running"
