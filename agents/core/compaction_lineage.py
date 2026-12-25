@@ -245,7 +245,8 @@ def last(audit: Any, session_id: str) -> dict | None:
     except ValueError:
         return None
     keys = ("kind", "method", "fallback", "written_by", "evicted_turns", "images_dropped", "summary_sha256")
-    shown = {"at": at, "verified": verified, **{key: row.get(key) for key in keys}}
+    shown = {"at": at, "verified": verified, **{key: row.get(key) for key in keys},
+             **{key: row[key] for key in ("details", "details_kept") if type(row.get(key)) is int}}      # H646
     return {**shown, "words": describe(shown)}
 
 
@@ -263,6 +264,9 @@ def describe(last_one: dict) -> str:
     cause = FALLBACKS.get(str(last_one.get("fallback") or ""))
     if cause:
         parts.append(cause[0].lower() + cause[1:])
+    if last_one.get("details"):
+        parts.append(f"{last_one.get('details_kept', 0)} of the {last_one['details']} names, numbers, dates, files and "
+                     "links in them stayed in the request")
     check = (f"recorded in the audit log ({str(last_one.get('summary_sha256'))[:12]})" if last_one.get("verified")
              else "its record in the audit log does not match its hash")
     return "; ".join([*parts, check]) + "."

@@ -55,6 +55,7 @@ chosen against a way of losing something that mattered:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -154,6 +155,10 @@ MODEL_WINDOWS: Mapping[str, int] = {**LOCAL_WINDOWS, **CLOUD_WINDOWS}
 # How much of one older turn a digest keeps, and how short an older user message is cut
 # when the rolling view has no room left for it word for word.
 DIGEST_LINE_CHARS = 160
+
+#: H646: what the fixed digest may spend on the sentences that hold a name, a number, a date, a file
+#: or a link its first lines do not have.
+DIGEST_FACT_BYTES = 4_000
 
 # What an image costs, in the same units the rest of this module counts in. The
 # figure is deliberately a floor: undercounting an image is how the accounting
@@ -299,6 +304,7 @@ def lineage_row(
     fallback: str = "",
     written_by: str = "",
     prior_summary: str = "",
+    kept_details: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """What a compaction leaves behind so it can be explained later.
 
@@ -310,7 +316,9 @@ def lineage_row(
     ``reused``: the summary there was already, ``left_out``: a count of messages, "" when no
     turn left), *fallback* why the fixed digest stands in for a model
     (``compaction_lineage.FALLBACKS``, or ``late``), *written_by* on which tier the model ran,
-    and *prior_summary* is the summary this one was built on.
+    and *prior_summary* is the summary this one was built on. H646: *kept_details* is the count
+    of the names, numbers, dates, files and links of the messages that left, and of those that
+    are still in the request (``context_quality.retention``).
     """
     digest = hashlib.sha256((summary or "").encode("utf-8")).hexdigest()
     return {
@@ -326,6 +334,8 @@ def lineage_row(
         "fallback": fallback,
         "written_by": written_by,
         "prior_summary_sha256": hashlib.sha256(prior_summary.encode("utf-8")).hexdigest() if prior_summary else "",
+        **({"details": int(kept_details["details"]), "details_kept": int(kept_details["kept"])}
+           if kept_details else {}),
     }
 
 
@@ -375,8 +385,10 @@ class ContextCompressor:
         raw = str(text or "")
         return sanitize_compression_context(raw, max_chars=min(limit, self.max_context_chars))
 
-    def _fallback_digest(self, older: "list[dict]") -> str:
-        """Deterministic digest: the most important older turns, first sentence each."""
+    def _fallback_digest(self, older: "list[dict]", *, facts: int = 0) -> str:
+        """Deterministic digest: the most important older turns, first sentence each. *facts* is
+        the room, in bytes, for the sentences that hold a detail those lines do not have (H646);
+        a digest never takes more than a third of what it replaces for them."""
         ranked = sorted(older, key=self._importance, reverse=True)[:5]
         lines = []
         for t in ranked:
@@ -384,6 +396,14 @@ class ContextCompressor:
             first = re.split(r"(?<=[.!?])\s", cleaned.strip())[0]
             lines.append(f"- {t.get('role', '')}: {first[:DIGEST_LINE_CHARS]}")
         digest = "[summary of earlier conversation]\n" + "\n".join(lines)
+        room = min(facts, DIGEST_FACT_BYTES, self.max_context_chars - len(digest),
+                   sum(len(str(t.get("content") or "")) for t in older) // 3)
+        if room > 0:
+            from .context_quality import fact_lines
+
+            kept = fact_lines([{**t, "content": self._sanitize_turn_text(t.get("content", ""))} for t in older],
+                              digest, room, DIGEST_LINE_CHARS)
+            digest = "\n".join([digest, *kept])
         return sanitize_compression_context(digest, max_chars=self.max_context_chars)
 
     def micro_summary(self, covered: "list[dict]", *, prior: str,
@@ -401,7 +421,7 @@ class ContextCompressor:
         threshold = (defrag_threshold_tokens if type(defrag_threshold_tokens) is int
                      and defrag_threshold_tokens >= 1 else 2000)
         if not prior:
-            return self._fallback_digest(new_turns)
+            return self._fallback_digest(new_turns, facts=threshold)
         clean_prior = sanitize_compression_context(prior, max_chars=self.max_context_chars)
         lines = [
             f"- {row.get('role', '')}: {self._sanitize_turn_text(row.get('content', ''))[:DIGEST_LINE_CHARS]}"
@@ -409,7 +429,10 @@ class ContextCompressor:
         ]
         candidate = clean_prior.rstrip() + "\n" + "\n".join(lines)
         if self.estimate_tokens(candidate) >= threshold or len(candidate.encode("utf-8")) > 8192:
-            rebuilt = self._fallback_digest(covered)
+            # Together at most half of what makes it grow again, so that it is not rebuilt at every
+            # turn, and with *prior* in front never more than a stored view may hold (8,192 bytes).
+            room = min(2 * threshold - 5 * DIGEST_LINE_CHARS, 500 if keep_prior else 3000)
+            rebuilt = self._fallback_digest(covered, facts=room)
             if not keep_prior:
                 return rebuilt
             start = clean_prior.encode("utf-8")[:min(threshold * 2, 4000)].decode("utf-8", "ignore")
@@ -678,9 +701,26 @@ class ContextCompressor:
             written_by=(str(getattr(self._summarize, "tier", "") or "")
                         if result.get("summary_method") == "model" else ""),
             prior_summary=str(result.get("summary_prior") or ""),
+            kept_details=(await self._kept_details(working[head:len(working) - max(1, tail)], result)
+                          if result.get("compressed") else None),
         ) if (dropped or result.get("compressed")) else None
         self._emit(sink, row)
         return {**result, "tier": "summarize", "images_dropped": dropped, "lineage": row}
+
+    async def _kept_details(self, left: "list[dict]", result: Mapping[str, Any]) -> dict | None:
+        """H646: how many details of the messages that left are still in the text of the request."""
+        from .context_quality import View, retention
+
+        def count() -> dict:
+            shown = [result.get("summary"), *(row.get("content") for part in ("kept_first", "kept")
+                                              for row in result.get(part) or ())]
+            return retention(left, View("\n".join(str(text or "") for text in shown)))
+
+        try:
+            return await asyncio.to_thread(count)
+        except Exception:  # noqa: BLE001 — a count never costs a turn
+            logger.debug("what a compaction kept was not counted", exc_info=True)
+            return None
 
     @staticmethod
     def _emit(sink: Callable[[dict], Any] | None, row: dict | None) -> None:
@@ -781,7 +821,11 @@ class ContextCompressor:
             method = "digest"
             # The digest stands beside the last good summary, never in place of it: together
             # they cover ALL older turns, and turns that already left the window as well.
-            summary = self._fallback_digest(new_older)
+            # The details get what the kept turns, an earlier summary and the first lines leave of the
+            # budget (chars/4 per token), or the most there is where nothing sets one.
+            taken = sum(self._turn_tokens(t) for t in (*first, *recent)) + len(prior_summary) // 4
+            room = 4 * (self.max_tokens - taken) - 5 * DIGEST_LINE_CHARS if self.max_tokens else DIGEST_FACT_BYTES
+            summary = await asyncio.to_thread(self._fallback_digest, new_older, facts=room)
             if prior_summary:
                 title, _, lines = summary.partition("\n")
                 summary = sanitize_compression_context(

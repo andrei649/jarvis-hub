@@ -100,6 +100,21 @@ describe('ContextMeterPanel', () => {
     expect(await show(null)).toBeNull();
   });
 
+  it('says what the last request still had of the conversation and why it was read anew, in the hub\'s words', async () => {
+    const lines = ['Earlier details: 9 of 14 names, numbers, dates, files and links said here were in the last request.',
+      'Prompt reuse: about 40 of 2,000 tokens began like the request before. The list of tools changed.'];
+    const show = async (quality) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, quality } });
+      const view = render(<ContextMeterPanel />);
+      await screen.findByTestId('tier');
+      const rows = Array.from(screen.queryByTestId('quality')?.children ?? []).map((row) => row.textContent);
+      view.unmount();
+      return rows;
+    };
+    expect(await show({ lines })).toEqual(lines);
+    expect(await show(null)).toEqual([]);
+  });
+
   it('labels the figures as estimates and sends nothing more while the conversation is idle', async () => {
     vi.useFakeTimers();
     const hub = { ...METER, note: "Estimates from the runtime's own token estimator." };

@@ -628,22 +628,36 @@ def btw_fork_budget_chars(router, *, window: int | None = None) -> int:
     return budget if window is not None else max(BTW_SNAPSHOT_CHARS, budget)
 
 
+def side_transcript(conversation: str, question: str) -> str:
+    """The request of a side question that replays the conversation as a transcript."""
+    return f"Conversation:\n{conversation}\n\nQuestion about this conversation: {question}"
+
+
 async def run_side_fork(router, conversation: str, question: str, *, system: str,
-                        max_tokens: int = BTW_MAX_TOKENS, temperature: float = 0.2) -> str:
+                        max_tokens: int = BTW_MAX_TOKENS, temperature: float = 0.2,
+                        continued: str | None = None, on_model: Callable[[str], None] | None = None) -> str:
     """H669 — the ``/btw`` fork: the whole conversation replayed once, beside it, on the
     same strict-local auxiliary rail as ``run_oneshot`` (``prepare_local_auxiliary``: the
     fail-closed local backend, no job pin, the auxiliary data-handling and usage scopes).
     Like every auxiliary call it offers the model no tools, so the fork cannot act; it
     reads and writes no session turn. Its bound is the model's window
     (``btw_fork_budget_chars``), not the one-shot's 48,000 characters. Counted in the
-    one-shot ledger under ``btw``; the caller charges its usage to the parent session."""
+    one-shot ledger under ``btw``; the caller charges its usage to the parent session.
+    *continued* is the whole request instead, with *system* the one it continues
+    (``side_fork.continued``, which keeps both within the model's window). *on_model* is told
+    which model answered."""
     if not isinstance(conversation, str) or not conversation.strip():
         raise AuxiliaryConfigError("a side fork needs a conversation")
     if len(conversation) > BTW_FORK_MAX_CHARS:
         raise AuxiliaryConfigError(f"a side fork reads at most {BTW_FORK_MAX_CHARS} characters")
     question = _bounded_text(question, name="question", required=True)
-    system = _bounded_text(system, name="system", required=False)
-    prompt = f"Conversation:\n{conversation}\n\nQuestion about this conversation: {question}"
+    if continued is None:
+        system = _bounded_text(system, name="system", required=False)
+        prompt = side_transcript(conversation, question)
+    elif len(system) + len(continued) > BTW_FORK_MAX_CHARS:
+        raise AuxiliaryConfigError(f"a side fork reads at most {BTW_FORK_MAX_CHARS} characters")
+    else:
+        prompt = continued
     model = None
 
     def served(name):
@@ -667,4 +681,6 @@ async def run_side_fork(router, conversation: str, question: str, *, system: str
         raise
     _record_oneshot("btw", prompt_chars=len(prompt) + len(system), max_tokens=max_tokens,
                     model=model, answered=True)
+    if on_model is not None and model is not None:
+        on_model(model)
     return answer

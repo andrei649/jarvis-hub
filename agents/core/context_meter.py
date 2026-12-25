@@ -23,7 +23,9 @@ The next request is split by category, in tokens:
 The categories add up to ``used``; ``free`` is what is left of the window. Every figure
 is an estimate from the runtime's own estimator, and the payload says so; the exact size
 of a request is the one the provider reports back (H673), shown as ``measured`` when
-there is one. Read-only: nothing here compacts, writes or calls a model.
+there is one. ``quality`` (H646) is the answer to "it got forgetful": how many of the details said here
+the last request still had, and how much of it began like the request before
+(``context_quality``, ``prompt_prefix``). Read-only: nothing here compacts, writes or calls a model.
 """
 
 from __future__ import annotations
@@ -194,6 +196,7 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
                        "hard_ratio": min(0.85, policy.hard)},
         "compaction_tier": tier,
         "last_compaction": await asyncio.to_thread(compaction_lineage.last, getattr(orch, "audit", None), session_id),
+        "quality": await _quality(orch, session_id, turns),
         "engine": _engine(orch),
         "grid": grid(tokens, window),
         "measured": measured if isinstance(measured, int) and measured > 0 else None,
@@ -235,6 +238,23 @@ def _engine(orch: Any) -> dict:
     name = context_engines.chosen(orch) if callable(read) else context_engines.DEFAULT
     return {"name": name, "does": context_engines.does(name),
             "on": bool(read("memory.context_compression", False)) if callable(read) else False}
+
+
+async def _quality(orch: Any, session_id: str, turns: list[dict]) -> dict | None:
+    """H646: what the last request still had of this conversation (``context_quality``). None when
+    it could not be worked out; the meter stands without it."""
+    from . import context_quality
+
+    engine = _engine(orch)
+    read = getattr(orch, "get_setting", None)
+    window = read("memory.context_window", 6) if callable(read) else 6
+    try:
+        return await asyncio.to_thread(
+            context_quality.report, str(session_id), turns, window=int(window),
+            compressing=engine["on"], engine=engine["name"] if engine["on"] else "", older=engine["does"])
+    except Exception:  # noqa: BLE001
+        logger.debug("what the last request kept could not be worked out", exc_info=True)
+        return None
 
 
 def _older(meter: dict) -> str | None:
@@ -309,6 +329,8 @@ def render(meter: dict, *, expand: bool = False) -> str:
                  f"({t['hard_ratio']:.0%}); this conversation is at tier '{meter['compaction_tier']}'.")
     if meter.get("last_compaction"):
         lines.append(f"Last compaction: {meter['last_compaction']['words']}")
+    if meter.get("quality"):
+        lines.extend(meter["quality"]["lines"])
     if meter.get("measured"):
         lines.append(f"The provider measured the last request at {meter['measured']:,} tokens.")
     if not expand:

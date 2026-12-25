@@ -876,6 +876,7 @@ class ConversationMemory:
         return "\n".join(lines)
 
     async def clear(self, session_id: str = None):
+        from .. import prompt_prefix, side_fork
         from ..chat_reconnect import forget
 
         # H426: what was said is on disk before the open copy goes, as it was before the lane:
@@ -883,6 +884,8 @@ class ConversationMemory:
         await self.settled(session_id)
         async with self._lock:
             forget(session_id)
+            prompt_prefix.forget(session_id)
+            side_fork.forget(session_id)
             if session_id:
                 self.invalidate_active_images(session_id)
                 self.sessions.pop(session_id, None)

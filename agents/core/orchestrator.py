@@ -6621,6 +6621,7 @@ class Orchestrator:
             if block:
                 parts.append(block)
         from .llm.hybrid_router import LOCAL_ONLY_AGENTS
+        second_brain_block = ""
         if (agent_id in LOCAL_ONLY_AGENTS and current_principal().admin is True
                 and current_principal().channel == "web" and turn_tools.active()):
             from .memory.second_brain import recall_context
@@ -6643,6 +6644,16 @@ class Orchestrator:
         added = [attachments, *(part for part in parts if part not in fixed)]
         parts.append(base)
         built = "\n\n".join(parts)
+        from . import prompt_prefix      # H646: which of these a later request no longer starts with
+
+        prompt_prefix.note_built(agent_id, (
+            ("mood", persona_block), ("overlay", overlay), ("overlay", channel_block),
+            ("agent_notes", f"Agent context: {agent_context}" if agent_context else ""),
+            ("core_memory", core_memory_block),
+            ("project", turn_project.block if turn_project is not None else ""),
+            ("live_data", (plugin_block or "").strip()), ("recall", (recall_block or "").strip()),
+            ("runtime", (runtime_block or "").strip()), ("second_brain", second_brain_block),
+            ("approvals", outcome_block)), history, text)
         remembered = agent_context or core_memory_block or (recall_block or "").strip()
         turn_text_built(built, message, added, approvals=outcome_block, why="memory" if remembered else "")
         return built

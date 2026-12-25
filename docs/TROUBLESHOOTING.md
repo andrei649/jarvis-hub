@@ -213,7 +213,13 @@ this order — the first ones are the most common and the cheapest to rule out:
    variable. On LM Studio
    `JARVIS_ROLE_APPROVAL_JUDGE_MODEL=active` reuses the loaded model instead of loading a
    second, smaller one next to it.
-10. **Is the session simply long?** A long conversation is compacted; start fresh with
+10. **Is the session simply long?** Ask `/context` right after a reply. *Earlier details* counts
+    the names, numbers, dates, files and links said in the conversation that the model still had
+    in front of it, and names the setting that sends more: only the latest `memory.context_window`
+    messages go with a request (6 by default), and with `memory.context_compression` on, older ones
+    become a summary once they are over `memory.compression_max_tokens`. *Prompt reuse* says why a
+    reply took long to start: what changed near the top, so that the model had to read
+    everything after it again. Name the missing detail in your message, or start fresh with
     `/new` (the `sessions.reset_triggers` setting), or
     `nerva sessions continue SESSION_ID --request-id REQUEST_ID` to carry the retained
     context into a new session.

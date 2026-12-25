@@ -669,6 +669,10 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
             if isinstance(live, dict):
                 live.pop(session_id, None)
         getattr(conversation, "_unsaved", set()).discard(session_id)
+        from agents.core import prompt_prefix, side_fork
+
+        prompt_prefix.forget(session_id)
+        side_fork.forget(session_id)
         removed["todo"] = bool(todos.forget(session_id)) if todos is not None else False
         removed["note"] = bool(notes.clear(session_id)) if notes is not None else False
     if outcome_cleanup_error is not None:

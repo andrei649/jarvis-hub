@@ -1128,7 +1128,11 @@ async def _btw(ctx: CommandContext) -> str:
     """H414/H669 — Hermes' ``/btw <question>``: a side question ABOUT this conversation,
     answered beside it by a **fork** that reads the whole conversation.
 
-    The fork replays every turn of the session (oldest first, each turn whole — no
+    Asked as the continuation of the conversation's last request where that is possible
+    (``side_fork``: the same model reads what it read already and only the rest is new); as a
+    transcript otherwise. ``/context`` says which it was and how much the two had in common.
+
+    The transcript replays every turn of the session (oldest first, each turn whole — no
     per-turn cut), as much as the local model's window holds (``btw_fork_budget_chars``),
     redacted turn by turn first (secrets and personal data scrubbed, as before), with
     commands and their replies left out. It answers once through ``run_side_fork`` on the
@@ -1142,6 +1146,7 @@ async def _btw(ctx: CommandContext) -> str:
         BTW_QUESTION_CHARS,
         resolve_btw_fork_budget,
         run_side_fork,
+        side_transcript,
     )
 
     question = " ".join((ctx.args or "").split())[:BTW_QUESTION_CHARS]
@@ -1175,34 +1180,54 @@ async def _btw(ctx: CommandContext) -> str:
     # scanned whole on the event loop); the redactor also folds whitespace, so a turn
     # cannot forge a role line.
     redact = default_redactor()
-    window, used = [], 0
-    for turn in reversed(list(turns or [])):
-        if not isinstance(turn, dict) or turn.get("content") is None or not str(turn["content"]).strip():
-            continue
-        content = str(turn["content"])
-        if turn.get("agent_id") == "commands" or (
-                turn.get("role") == "user" and CommandRegistry.parse(content.strip()) is not None):
-            continue
-        clean = redact(content, limit=max(1, len(content)))
-        window.append(dict(turn, content=clean))
-        used += len(clean) + 16
-        if used > budget:
-            break
-    transcript = conversation_snapshot(window[::-1], limit=budget, per_turn=budget)
+
+    def transcript_of(rows) -> str:
+        window, used = [], 0
+        for turn in reversed(list(rows or [])):
+            if not isinstance(turn, dict) or turn.get("content") is None or not str(turn["content"]).strip():
+                continue
+            content = str(turn["content"])
+            if turn.get("agent_id") == "commands" or (
+                    turn.get("role") == "user" and CommandRegistry.parse(content.strip()) is not None):
+                continue
+            clean = redact(content, limit=max(1, len(content)))
+            window.append(dict(turn, content=clean))
+            used += len(clean) + 16
+            if used > budget:
+                break
+        return conversation_snapshot(window[::-1], limit=budget, per_turn=budget)
+
+    transcript = transcript_of(turns)
     if not transcript:
         return "There is no conversation here to ask about yet."
+    from agents.core import side_fork
     from agents.core.turn_usage import detached_turn_usage, turn_usage_scope
 
+    backend, model = _btw_route(router)
+    core = getattr(orch, "_living_core_memory_block", None)
+    core_memory = await asyncio.to_thread(core, freeze=False) if callable(core) else ""
+    fork, why = await asyncio.to_thread(        # it scans the whole request for credentials
+        side_fork.continued, str(session), list(turns or []), owner=ctx.principal.admin is True,
+        channel=ctx.principal.channel, backend=backend, model=model, question=question, core_memory=core_memory,
+        budget=budget, redact=redact, transcript=transcript_of)
+    asked = [_BTW_SYSTEM, side_transcript(transcript, question)] if fork is None else [fork.system, fork.prompt]
+    used_model = []
     started = time.time()
     try:
         # The fork's own collector, detached from any turn receipt: its usage is the
         # parent session's, charged below under ``btw``.
         with detached_turn_usage(), turn_usage_scope() as collector:
             try:
-                answer = await run_side_fork(router, transcript, question, system=_BTW_SYSTEM,
-                                             max_tokens=BTW_MAX_TOKENS, temperature=0.2)
+                answer = await run_side_fork(router, transcript, question, system=asked[0],
+                                             max_tokens=BTW_MAX_TOKENS, temperature=0.2,
+                                             continued=fork.prompt if fork is not None else None,
+                                             on_model=used_model.append)
             finally:
                 _charge_btw(str(session), collector.snapshot())
+        side_fork.note(str(session), "transcript" if fork is None else "continued", why,
+                       model=used_model[0] if used_model else model, system=asked[0], prompt=asked[1],
+                       transcript_system=_BTW_SYSTEM, transcript_prompt=side_transcript(transcript, question),
+                       usage=collector.snapshot())
     except SelectionError:
         return "A job model pin is in force for this turn, and side questions do not run under one."
     except DataHandlingRefused as exc:
@@ -1210,8 +1235,20 @@ async def _btw(ctx: CommandContext) -> str:
     except Exception:
         logger.warning("/btw: the local model did not answer", exc_info=True)
         return _BTW_NO_MODEL + _btw_asked(ctx.principal, started)
-    answer = str(answer or "").strip()
+    from agents.core.security.rag_guard import strip_egress_memory_fences
+
+    answer = strip_egress_memory_fences(str(answer or "")).strip()
     return answer or "The local model gave no answer to that."
+
+
+def _btw_route(router) -> tuple[object, str]:
+    """The connection and the model a side question would use now, or ``(None, "")``."""
+    from agents.core.llm.auxiliary_text import resolve_auxiliary_model, task_backend
+
+    try:
+        return task_backend(router, "oneshot"), resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
+    except Exception:  # noqa: BLE001 — the question itself says why it has no model
+        return None, ""
 
 
 def _btw_asked(principal: Principal, since: float) -> str:

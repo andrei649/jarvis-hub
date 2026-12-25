@@ -1149,12 +1149,13 @@ class Agent:
                     upstream_sink(usage)
 
             sink = capture_h391_usage
-        from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
+        # trajectory (H652): the whole turn, kept for training export (opt-in)
+        from . import prompt_prefix, side_fork, trajectory
         from .llm.local_fallback import fallback_models, record_answer
         from .llm.moa import CommitteeUnanswered
         from .llm.turn_retry import answer_retries, noted_failures, report_failure
         from .session_runtime import answering, note_answer
-        with (fallback_models() as alternatives,
+        with (fallback_models() as alternatives, side_fork.capture(),
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
@@ -1184,6 +1185,7 @@ class Agent:
                             await emitted
             report_failure(failures, response)
             if getattr(self, "id", None) in alternatives:
+                prompt_prefix.answered_by(sid, self.id, alternatives[self.id].model)
                 # H374: the audit log names the provider and model that really answered.
                 await asyncio.to_thread(record_answer, self.id, alternatives[self.id], response)
             if egress_scrubber is not None and raw_on_token is not None:
@@ -1228,6 +1230,7 @@ class Agent:
                     recorded.note_exit("degraded")
                 recorded.finish(response)
             note_answer(response, sid, call)   # H076: the choice made for this message is used
+            side_fork.answered(sid, response, by_another=self.id in alternatives)      # H669
             return response
 
     def _check_prepared_budget(self, prepared_route, prompt, rendered_system,
@@ -1330,8 +1333,12 @@ class Agent:
                 )
 
         runtime = self.tool_runtime
+        # H646, H669: how much of this request began like the last one; and it, for a side question
+        from . import prompt_prefix, side_fork
+
         if runtime is not None and runtime.can_run(backend, agent_id=self.id):
             check_final_request(prompt)
+            side_fork.with_tools()
             # Forwarded only when a ceiling was given, so a caller without one keeps
             # the loop's constructor default and the pre-5c call shape byte-identical.
             budget = {} if wall_seconds is None else {"wall_seconds": wall_seconds}
@@ -1407,6 +1414,8 @@ class Agent:
 
         final_prompt = stage_prompt()
         check_final_request(final_prompt)
+        seen = await prompt_prefix.observe(current_session(), agent_id, model=model, backend=backend, system=system,
+                                           prompt=stage_prompt(full_prompt) if projection is None else final_prompt)
 
         def stage_nudge() -> bool:
             nonlocal nudged, final_prompt
@@ -1436,6 +1445,7 @@ class Agent:
                         guard()
                     if steering.rows or nudged:
                         trajectory.note_prompt(final_prompt)
+                    side_fork.sent(agent_id, backend, model, system, final_prompt)       # H669
 
                     async def call(emit_piece):
                         return await generate(
@@ -1462,6 +1472,7 @@ class Agent:
 
             def counted(usage):
                 answer.usage = usage
+                prompt_prefix.note_usage(seen, usage)
                 if meter is not None:
                     meter(usage)
 

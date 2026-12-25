@@ -200,6 +200,24 @@ Neither the question nor the answer becomes part of the conversation, and the si
 answer cannot use any tool. What it used is counted against this conversation
 (`GET /api/analytics/session-usage?session_id=…`, purpose `btw`).
 
+A local model keeps what it read for the last message and need not read it again when the next
+request starts with the same text. So where it can, Nerva asks the side question as a continuation
+of the last message here: the same text, then what that request did not show (earlier messages, the
+reply) and your question. It asks a redacted transcript of the conversation instead when
+
+- the last message went to another model than side questions use, was longer ago than 30 minutes or
+  before a restart, or offered the model tools (`llm.tool_loop_enabled`);
+- the last request held a credential or personal data, recalled memories or private notes, or
+  a summary in place of older messages, or the curated memory changed since;
+- a message it showed is not in the conversation any more;
+- it does not fit the model together with the rest, or you are not the owner, or you ask on another
+  channel.
+
+For this the text of the last request of up to 16 conversations stays in the hub's memory for at most
+30 minutes. It is not written to a file or a log. `/context` says how the last side question was
+asked and how many of its tokens it had in common with the last message, beside what a transcript
+would have had.
+
 ## /context — what fills the model's window
 
 ```
@@ -212,6 +230,20 @@ your memory, the conversation history and attachments (images and `@file` blocks
 against the model's window, and where compaction starts. The same numbers are in the HUD
 (Console → **Context Meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
+
+Below the table it answers two questions about a long conversation:
+
+- **Earlier details**: how many of the names, numbers, dates, files and links said here were in the last
+  request, also those from replies that used a tool, and which setting brings the others back. This
+  is a check of words, not of meaning: a summary that says "two" for "2" lost the "2". It covers the
+  messages a conversation holds open (`memory.max_turns`), and it starts anew with the hub.
+- **Prompt reuse**: how much of the last request began like the one before it, and what was the first
+  thing to differ: the model, the tools, the persona, the date line, a recalled memory, a summary, or
+  messages that left the context window. A model server reads everything after that point again. When
+  the server says how much it had in its cache, that is shown as well.
+
+Neither keeps or logs the text: the hub remembers sizes and keyed marks of the last request, in memory
+only, and the key changes at every start.
 
 ## @file, @diff and @url — put something into your message
 
@@ -326,6 +358,18 @@ summary it was built on, and the revision and hash of the session store that acc
 rolling summary (`memory.compression_micro_compact`) and `/compress` write the same row, with
 `kind` `rolling` and `command`. A row holds no text of the conversation. The folding of tool
 results inside one long tool run is not in this log; it is an event of that run.
+
+The row also has two counts: how many names, numbers, dates, files and links the messages that left
+held (`details`), and how many of them are still in the request (`details_kept`). `/context` shows both.
+
+The fixed digest is the first sentence of five older messages and then, within the budget, the
+sentences that hold such a detail, with the tools a reply used. A detail for which there is no room
+is missing from it.
+
+When older tool results are shortened inside one long tool run, the whole result goes to
+`data/workspace/tool_results/` first, as a result that is too large does at once
+([how long it stays](FLAGS.md)), and what the model reads names the `file_read` call that opens it.
+Private notes are never written there.
 
 A summary by a model is off by default: without `memory.compression_summarizer` the fixed digest is
 the rule, and the chat does not mention it. With it on, a line beside the reply says when the

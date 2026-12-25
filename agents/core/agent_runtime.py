@@ -84,8 +84,10 @@ from .tool_output_advisory import (
     is_local_refusal,
 )
 from .tool_result_store import (
+    READ_TOOL,
     Budget,
     budget_for_context_window,
+    page_recipe,
     preview_envelope,
     threshold_for,
 )
@@ -1158,6 +1160,9 @@ class AgentToolRuntime:
         empties = empty_replies()         # H392: shared with the rest of this answer
         nudged = False                    # the next request carries the nudge, the transcript never does
         unread: list[dict] = []           # steering already in the transcript that no answer took up yet
+        from . import prompt_prefix
+        from .llm.request_context import current_session
+        first_request = None              # H646: how much of it began like the last turn's
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
@@ -1371,6 +1376,10 @@ class AgentToolRuntime:
                         compaction.note_sent(model, _transcript_tokens(messages, images=images_supported)
                                              + _specs_tokens(tools), window if switched else effective_window)
 
+                    if first_request is None and not switched:
+                        first_request = await prompt_prefix.observe(
+                            current_session(), agent_id, model=model, backend=backend,
+                            system=messages[0]["content"], prompt=prompt, tools=tools)
                     # H394: a round whose failure passes by itself is sent again, unless some of
                     # its words were already shown (H362). With a fallback list (H374) the next
                     # model is asked at once instead.
@@ -1429,6 +1438,8 @@ class AgentToolRuntime:
             if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
+            if not switched:
+                prompt_prefix.note_usage(first_request, turn.usage)
             if model_succeeded:
                 empties.answered(backend, model)
                 nudged, unread = False, []
@@ -1884,6 +1895,7 @@ class AgentToolRuntime:
         # Stage edits locally. Neither a rejected budget nor a failed clock commit
         # can expose a transcript that was never accepted.
         original_messages, original_compacted = messages, compacted
+        already = frozenset(compacted)
         messages, compacted = list(messages), set(compacted)
         budget = self._context_budget(model, max_tokens, effective_window, planned_window) - schema_tokens
         if effective_window is not None:
@@ -2038,6 +2050,11 @@ class AgentToolRuntime:
                     del seen_results[fingerprint]
             original_messages[:] = messages
             original_compacted.update(compacted)
+            from . import prompt_prefix
+            from .llm.request_context import current_session
+            prompt_prefix.note_folds(current_session(), folded, sum(       # H646
+                '"read_with"' in str(message.get("content")) for index, message in enumerate(messages)
+                if index in compacted and index not in already))
             from .skills.tools import note_compacted
             note_compacted()            # H326: a folded skill load is no longer provably there
             if output_risks is not None:
@@ -2081,14 +2098,50 @@ class AgentToolRuntime:
             parsed = None
         result = parsed if isinstance(parsed, dict) else {}
         tool = result.get("tool")
-        return _bounded_result_envelope(
-            encoded,
-            tool_name=tool if isinstance(tool, str) else "",
-            ok=not _is_failed_result(result) if result else False,
-            reason=_failure_reason(result) if result and _is_failed_result(result) else None,
-            max_bytes=self._compacted_result_bytes,
-            notice=_COMPACTED_NOTICE,
-        )
+
+        def envelope(extra=None):
+            return _bounded_result_envelope(
+                encoded,
+                tool_name=tool if isinstance(tool, str) else "",
+                ok=not _is_failed_result(result) if result else False,
+                reason=_failure_reason(result) if result and _is_failed_result(result) else None,
+                max_bytes=self._compacted_result_bytes,
+                notice=_COMPACTED_NOTICE,
+                extra=extra,
+            )
+
+        read_with = (result.get("read_with") if result.get("spilled") is True
+                     else self._whole_on_disk(encoded, result, tool))
+        if isinstance(read_with, dict):
+            # H646: how to read the whole result outlives the fold, or the model could only run
+            # the tool again. Left out where even the bare envelope has no room for it.
+            kept = envelope({"read_with": read_with})
+            if '"read_with"' in kept:
+                return kept
+        return envelope()
+
+    def _whole_on_disk(self, encoded: str, result: Mapping[str, Any], tool: Any) -> dict[str, Any] | None:
+        """H646: put a result that is about to be shortened where a large one goes at once
+        (``ToolResultStore.spill``), and the call that reads it. None where the store may not hold
+        it: a tool that is never spilled, a private page, a turn that read private notes; or where
+        this turn could not read it back."""
+        from .memory import turn_tools
+
+        inner = result.get("result")
+        if (self._result_store is None or not isinstance(tool, str) or result.get("truncated") is True
+                or self._result_threshold(tool, None) == math.inf or turn_tools.private()
+                or isinstance(inner, Mapping) and inner.get("private") is True
+                or not any(row.get("name") == READ_TOOL for row in self._server.tools())):
+            return None
+        try:
+            spill = self._result_store.spill(encoded, tool=tool)
+        except Exception:  # noqa: BLE001 — the fold itself needs no copy
+            logger.warning("a shortened tool result was not kept on disk", exc_info=True)
+            return None
+        if spill is None or not spill.readable:
+            return None
+        recipe = page_recipe(spill.path)
+        return {"tool": recipe["tool"], "arguments": recipe["arguments"]}
 
     def _per_tool_cap(self) -> int:
         limit = self._per_tool_limit

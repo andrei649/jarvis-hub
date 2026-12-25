@@ -117,6 +117,11 @@ export function ContextMeterPanel() {
               {meter.last_compaction.verified ? null : <Tag c="var(--red)">not verified</Tag>}
             </div>
           ) : null}
+          {arr(meter.quality, 'lines').length ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="quality">
+              {arr(meter.quality, 'lines').map((line: string) => <div key={line}>{line}</div>)}
+            </div>
+          ) : null}
           {meter.measured ? (
             <div style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>The provider measured the last request at {Number(meter.measured).toLocaleString()} tokens.</div>
           ) : null}
