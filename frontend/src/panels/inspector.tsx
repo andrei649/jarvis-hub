@@ -2,7 +2,7 @@
 
    One read of the admin-only GET /api/admin/inspector — the payload `nerva inspect`
    renders — for an agent as a chosen principal sees it: the owner or a guest on the HUD,
-   the owner or a stranger on an external channel, or no human (a job). The status line
+   the owner or a stranger on an external channel, the owner in a group, or no human (a job). The status line
    says what serves the agent; the sections below it fold open: the tools its profile
    offers (gated and untrusted-output marked, the withheld ones counted), the skills its
    prompt names, the MCP servers with their liveness, and a fixed empty-turn prompt
@@ -11,11 +11,12 @@ import React, { useMemo, useState } from 'react';
 import { Card, Row, State, Tag, inpS, mono, note, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
-export const INSPECTOR_VIEWS = ['owner', 'guest', 'inbound-owner', 'inbound', 'internal'];
+export const INSPECTOR_VIEWS = ['owner', 'guest', 'inbound-owner', 'group-owner', 'inbound', 'internal'];
 export const VIEW_LABELS: Record<string, string> = {
   owner: 'owner · HUD',
   guest: 'guest · HUD',
   'inbound-owner': 'owner · channel',
+  'group-owner': 'owner · group',
   inbound: 'stranger · channel',
   internal: 'no human',
 };

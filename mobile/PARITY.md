@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**Your private things stay out of groups (`H278`, mobile: frozen, 2026-11-25).**
+Telegram groups, `nerva inspect --as group-owner` and the Desktop Inspector (`frontend/src/panels/inspector.tsx`). Mobile: frozen, 2026-11-25.
 **A model provider that arrives as a package is reviewed, keyed and chosen by the owner (`H361`, mobile: frozen, 2026-11-25).**
 Desktop Provider packages (`frontend/src/panels/provider-packages.tsx`, `GET /api/llm/provider-packages`) and `nerva provider package`. Mobile: frozen, 2026-11-25.
 **Telegram shows that an answer is being worked on, and a message that surely did not arrive is sent again (`H090`, mobile: frozen, 2026-11-25).**

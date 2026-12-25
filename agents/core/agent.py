@@ -911,7 +911,7 @@ class Agent:
         return PromptBuilder.agent_default_model(self, self.id, self)
 
     def build_prompt(self, text: str, context: dict) -> str:
-        from agents.core.orchestrator import _turn_is_guest
+        from agents.core.orchestrator import turn_withholds_private
 
         from .chat_cloud_history import remember_instructions
         remember_instructions(self.id, context)
@@ -946,10 +946,10 @@ class Agent:
         if self.id == "howard" and safe_mode.enabled():
             # H490: the imported archive is memory too; safe mode recalls none into a turn.
             safe_mode.note("memory_injection")
-        elif self.id == "howard" and not _turn_is_guest():
+        elif self.id == "howard" and not turn_withholds_private():
             # H648 review: the archive is the owner's own private messages. A guest's turn,
             # or one a stranger's text started (a webhook), never reads it: the text would
-            # pick which messages are fetched.
+            # pick which messages are fetched. Nor (H278) one whose answer a group reads.
             pipeline = None
             try:
                 from .ingestion.pipeline import get_shared_pipeline

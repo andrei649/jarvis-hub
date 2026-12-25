@@ -146,7 +146,8 @@ from .errors import (
 )
 from .channels.base import ChannelAdapter
 from .channels.manager import ChannelManager
-from .channels.session import DeliveryRouter, SessionSource
+from .channels.session import DeliveryRouter, SessionSource, shares_conversation
+from .principal import ROOM, private_context_allowed
 from .settings_db import get_all as _get_settings
 from datetime import UTC
 # Live-plugin classes + oauth helpers moved with the registry to PluginManager (CLN-2).
@@ -418,11 +419,24 @@ def _turn_is_guest() -> bool:
     given none of the owner's private context: no live plugin data (calendar, mail, money,
     social), no core memory, no long-term recall, no agent notes and none of Howard's message
     archive (``Agent.build_prompt``). Internal turns (a heartbeat, a job, a workflow) and the
-    owner on any channel are not guests. Undecidable reads as a guest."""
+    owner on any channel are not guests. Undecidable reads as a guest.
+
+    This is about whose word the turn is. What of the owner's it may be *given* also depends on
+    who reads the answer: :func:`turn_withholds_private`."""
     try:
         from .tool_profiles import PRINCIPAL_GUEST, classify_turn
 
         return classify_turn(bound_principal(), current_action_origin()).principal == PRINCIPAL_GUEST
+    except Exception:
+        return True
+
+
+def turn_withholds_private() -> bool:
+    """H278 — whether this turn is given nothing of the owner's private context: its speaker is
+    a guest, or others than the speaker read the answer (the owner mentioned the bot in a
+    group). Undecidable withholds."""
+    try:
+        return not private_context_allowed(bound_principal(), current_action_origin())
     except Exception:
         return True
 
@@ -663,15 +677,13 @@ async def _begin_project_context(orch) -> None:
     """H594 — read the project's convention files for this turn (the file root's git root
     down to it, and every directory the tools touched this session), off the event loop.
     A turn given any is tainted like one that recalled untrusted memory: an action planned
-    from it asks. A guest's turn is given none of the owner's files."""
-    from .tool_profiles import PRINCIPAL_GUEST, classify_turn
-
+    from it asks. A guest's turn, or one a group reads, is given none of the owner's files."""
     from . import worktrees
 
     # H343: an installed skill whose files changed since it was loaded is checked and loaded
     # again before this turn, anyone's, can use it.
     await asyncio.to_thread(load_check.refresh, getattr(orch, "skills", None))
-    if classify_turn(current_principal(), current_action_origin()).principal == PRINCIPAL_GUEST:
+    if turn_withholds_private():
         worktrees.apply_session_tree(None)   # G18: a guest's turn is never in the owner's tree
         project_context.set_turn(None)
         project_skills.set_turn(None)        # H343: nor given its skills
@@ -2917,6 +2929,7 @@ class Orchestrator:
             thread_id=thread_id,
             client_id=kwargs.get("client_id"),
             chat_type=chat_type,
+            room=principal.audience == ROOM,
         )
         try:
             # H379: only a message the adapter marks as directly written (not a forward, an edit,
@@ -2982,7 +2995,7 @@ class Orchestrator:
             # written in place as it is produced. The draft exists only when the router
             # would deliver to this source at all, and it sends nothing until the first
             # token, so a silent turn leaves no placeholder behind.
-            cross_channel = self._cross_channel(channel)
+            cross_channel = shares_conversation(self.get_setting, source)
             from . import code_interruptions
             # H414: a /btw side question asks beside the running work; it must not interrupt it.
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
@@ -3121,10 +3134,6 @@ class Orchestrator:
         base = getattr(self, "_session_id_default", None) if shared else build_session_key(source)
         return self.__dict__.get("_channel_sessions", {}).get(base) or base
 
-    def _cross_channel(self, channel: str) -> bool:
-        """H3.3's opt-in, which H435 never extends to a door the public knocks on."""
-        return bool(self.get_setting("memory.cross_channel_sessions", False)) and not session_access.public_door(channel)
-
     def _route_busy(self, source: SessionSource) -> bool:
         """H058 — whether a turn holds this channel route's session lease right now: the
         route's base key (what ``ChannelSessionLifecycle.run`` takes first) or the session
@@ -3133,7 +3142,7 @@ class Orchestrator:
 
         try:
             default = getattr(self, "_session_id_default", None)
-            shared = (self._cross_channel(source.channel)
+            shared = (shares_conversation(self.get_setting, source)
                       or not (source.thread_id or source.sender or source.client_id))
             base = default if shared else build_session_key(source)
             selected = self.__dict__.get("_channel_sessions", {}).get(base)
@@ -3187,10 +3196,12 @@ class Orchestrator:
         thread_id = str(chat_id) if chat_id is not None else None
         if channel == "telegram" and message_thread_id:
             thread_id = f"{thread_id}:topic:{message_thread_id}"
-        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id, client_id=client_id)
+        principal = self._channel_principal(channel, sender, chat_id,
+                                            self._principal_chat_type(channel, {"chat_type": chat_type}))
+        source = SessionSource(channel=channel, sender=sender, thread_id=thread_id, client_id=client_id,
+                               room=principal.audience == ROOM)
         return self._interrupt_for_channel_source(
-            source, cross_channel=self.get_setting("memory.cross_channel_sessions", False),
-            principal=self._channel_principal(channel, sender, chat_id))
+            source, cross_channel=shares_conversation(self.get_setting, source), principal=principal)
 
     def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool, principal=None) -> bool:
         from . import code_interruptions
@@ -3217,14 +3228,13 @@ class Orchestrator:
         if channel == "telegram" and kwargs.get("message_thread_id"):
             thread_id = f"{thread_id}:topic:{kwargs['message_thread_id']}"
             chat_type = "thread"
+        principal = self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
+                                            self._principal_chat_type(channel, kwargs))
         source = SessionSource(channel=channel, sender=kwargs.get("sender"),
                                thread_id=thread_id, chat_type=chat_type,
-                               client_id=kwargs.get("client_id"))
+                               client_id=kwargs.get("client_id"), room=principal.audience == ROOM)
         origin_token = bind_action_origin(origin_for_channel(channel))
-        principal_token = bind_turn_principal(
-            self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
-                                    self._principal_chat_type(channel, kwargs))
-        )
+        principal_token = bind_turn_principal(principal)
         try:
             intercepted = pending.intercept(source, text, pending_only=True)
             if intercepted is None:
@@ -3260,7 +3270,7 @@ class Orchestrator:
             return None
         origin_token = bind_action_origin(origin_for_channel("telegram"))
         principal_token = bind_turn_principal(
-            self._channel_principal("telegram", str(sender["id"]), chat["id"]))
+            self._channel_principal("telegram", str(sender["id"]), chat["id"], chat.get("type")))
         try:
             result = pending.cards.handle(callback)
             if result.applied and result.status == "awaiting_text":
@@ -3295,9 +3305,6 @@ class Orchestrator:
 
     def _channel_principal(self, channel: str, sender, chat_id, chat_type=None) -> Principal:
         """Bind admin authority to an explicit current owner identity."""
-        from .slash_access import scope_for_chat_type
-
-        sender_text = None if sender is None else str(sender)
         admin = False
         if channel == "telegram":
             from .telegram_owner import is_telegram_owner_sender, telegram_owner_user_ids
@@ -3313,11 +3320,7 @@ class Orchestrator:
                     allowed_user_ids=getattr(adapter, "allowed_users", None),
                 ),
             )
-        return Principal(
-            channel=channel, sender=sender_text, admin=admin,
-            chat=None if chat_id is None else str(chat_id),
-            scope=scope_for_chat_type(chat_type),
-        )
+        return Principal.for_surface(channel, sender=sender, admin=admin, chat=chat_id, chat_type=chat_type)
 
     async def _slash_access_denial(self, text: str, *, reset_trigger: bool = False):
         """H058 — the audited refusal when this turn's principal may not run the registry or
@@ -3342,6 +3345,8 @@ class Orchestrator:
             from .slash_access import floor_command, gated_name, refusal
 
             if reset_trigger and floor_command(text) is None:
+                if current_principal().admin is True:
+                    return None                 # the owner's own word for /new, in a group too
                 parsed = registry.parse(text)
                 # The owner wrote this trigger, so its name is the owner's text, not the
                 # sender's; it resets the conversation here, so it is the owner's tier even
@@ -5729,7 +5734,7 @@ class Orchestrator:
         return plugin_gatherer.any_agent_can(self, plugin, intent)
 
     async def _gather_plugin_data(self, text: str, intent) -> dict:
-        if _turn_is_guest() or skill_bundles.preload_skills():
+        if turn_withholds_private() or skill_bundles.preload_skills():
             # Keep automatic lookups out of explicitly local skill turns.
             return {}
         found = await plugin_gatherer.gather_plugin_data(self, text, intent)
@@ -6257,8 +6262,8 @@ class Orchestrator:
         record_recall_status(None, provider="long_term_memory")
         if not self.get_setting("memory.recall_enabled", False):
             return ""
-        if _turn_is_guest():
-            return ""          # G12 review: the owner's long-term memory is not a guest's
+        if turn_withholds_private():
+            return ""          # G12 review, H278: the owner's long-term memory is not a guest's, nor a group's
         from . import safe_mode
 
         if safe_mode.enabled():
@@ -6617,15 +6622,16 @@ class Orchestrator:
             parts.append(persona_block)
         parts.extend(block for block in (overlay, channel_block) if block)
 
-        # H648 review: what an agent keeps about the owner is not a guest's either.
-        agent_context = None if _turn_is_guest() else await self.memory.get_agent_context(agent_id)
+        # H648 review: what an agent keeps about the owner is not a guest's either, nor (H278) a group's.
+        withheld = turn_withholds_private()
+        agent_context = None if withheld else await self.memory.get_agent_context(agent_id)
         from .llm.auxiliary_routes import note_other_text, turn_text_built
         if agent_context:
             parts.append(f"Agent context: {agent_context}")
 
         await self._reread_core_rings_for_render()
-        # G12 review: the owner's core memory is never rendered into a guest's prompt.
-        core_memory_block = ("" if _turn_is_guest()
+        # G12 review, H278: the owner's core memory is never rendered into a guest's or a group's prompt.
+        core_memory_block = ("" if withheld
                              else self._living_core_memory_block() if freeze_core
                              else self._living_core_memory_block(freeze=False))
         if core_memory_block:

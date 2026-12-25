@@ -14,7 +14,7 @@ logger = logging.getLogger("jarvis.commands.discovery")
 def reply(ctx) -> str:
     from .commands import ALIASES, CommandRegistry
     from .quick_commands import help_lines, named
-    from .slash_access import listed_names
+    from .slash_access import answers_the_room, listed_names
 
     raw = ctx.args.strip() or "1"
     if not _PAGE.fullmatch(raw):
@@ -26,13 +26,15 @@ def reply(ctx) -> str:
     if ctx.principal.admin is not True:
         allowed = listed_names(registry, ctx.principal, orch=ctx.orch)
         visible = [command for command in visible if allowed is None or command.name in allowed]
+    else:
+        visible = [command for command in visible if answers_the_room(ctx.principal, command.name)]     # H278
     rows = [command.summary for command in visible]
     note = ""
     if ctx.principal.admin is True:
         from .skills import bundles, slash_load
         from .skills.project_skills import turn_view
 
-        rows.extend(help_lines(registry))
+        rows.extend(help_lines(registry, ctx.principal))
         collisions = 0
 
         def taken(name):

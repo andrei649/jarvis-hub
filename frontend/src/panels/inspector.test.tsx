@@ -133,7 +133,7 @@ describe('InspectorPanel — H227', () => {
   });
 
   it('builds its path and status line, and is an admin console panel', () => {
-    expect(INSPECTOR_VIEWS).toEqual(['owner', 'guest', 'inbound-owner', 'inbound', 'internal']);
+    expect(INSPECTOR_VIEWS).toEqual(['owner', 'guest', 'inbound-owner', 'group-owner', 'inbound', 'internal']);
     expect(inspectorPath('  ', 'guest')).toBe('/api/admin/inspector?agent=jarvis&view=guest');
     expect(inspectorPath('friday', 'inbound-owner')).toBe('/api/admin/inspector?agent=friday&view=inbound-owner');
     expect(statusLine({ backend: 'lmstudio', model: 'm', model_state: 'ready', context_tokens: 24000, tool_loop: false, safe_mode: true }))

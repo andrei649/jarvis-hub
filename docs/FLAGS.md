@@ -1668,6 +1668,41 @@ and `hours` are asked.
 * A stored value that is not valid is refused when you save it. If one gets in by another way, no group
   is answered until it is repaired (`nerva config unset channels.inbound_rules`); direct chats are.
 
+### Who reads the answer: your private things stay out of groups (H278)
+
+Whether a message is yours and who reads the answer are two questions, and every surface answers both
+in one place (`agents/core/principal.py`). When you mention the bot in a group, Nerva still knows you
+and obeys you, but everyone in the group reads what it says. So a mention there never brings out what
+your direct chat with the bot would.
+
+| Where you write | It knows you by | Who reads the answer |
+|---|---|---|
+| the HUD, `nerva chat`, an owner key of the API | the admin token or your session | you |
+| the hub's microphone | nobody: it is treated as a guest | whoever is near it |
+| a direct chat on Telegram, its topics included | your Telegram user id | you |
+| a group, a forum topic of a group or a channel on Telegram | your Telegram user id | everyone there |
+| a room in the HUD that a member on another hub keeps a copy of | the admin token | you and that member |
+| a chat whose kind the channel does not say | depends on the channel | taken as a group |
+
+Where others read the answer:
+
+* The model is given no recalled memory, no core memory, no notes an agent keeps about you, no
+  calendar, mail or other live data, nothing of your message archive and no files of your project.
+* It is offered only tools that show nothing of yours: web search, the time, a checklist, a picture and
+  the like, still under the approval rules. Name a tool in `llm.guest_tools` to have it in groups; its
+  guests may then use it too. `session_search` never works there.
+* `/sessions`, `/jobs`, `/usage`, `/context`, `/project`, `/diff`, a quick command that runs a program and
+  every other command that is not known to show nothing of yours answer "Ask me in a direct chat", and the
+  refusal is in the audit log. `/status`, `/stop`, `/new`, `/title`, `/model` and the others about
+  the hub or this conversation work as before; `/whoami@bot` lists them. To have one of the commands that are
+  not only the owner's answered in groups, name it for `group` in `commands.user_allowed_commands`.
+* A skill's own code runs only when you shared the skill with guests, whoever asks for it.
+* The group keeps a conversation of its own, also with `memory.cross_channel_sessions` on.
+
+What you write in a group yourself is read there, a skill you load by name (`/<skill>`) goes into that
+answer, and the model still sees the names and one-line descriptions of your skills, as it does for a guest. `nerva inspect --as group-owner`, or **owner · group** in Console → Admin → Inspector, shows
+what such a turn is offered.
+
 ### `JARVIS_CHANNEL_OPEN`
 
 **Default: OFF.** The acknowledgement that a chat bot with no allowlist and pairing switched off
@@ -2815,6 +2850,8 @@ channel and per scope:
   refuses `/help` or `/whoami` as a reset trigger (in any casing, with the bot's `@name` or
   arguments) with 422, and a value already stored that names one is ignored for it at
   dispatch, for the owner and everyone else.
+- **You, in a group:** what others read there is narrowed for you too (H278, *Who reads the answer*
+  above). A name in the `group` list is also answered when you ask for it in a group.
 - **Never the owner tier:** a list naming an owner command (`/pause`, `/new`, `/remind`,
   `/checkpoints`, …) is refused by the Admin write with 422, and a stored value that names
   one anyway is ignored whole (the floor only). Owner quick commands
@@ -2929,7 +2966,7 @@ and the kanban workers, which run on the channel `internal`. When the settings s
 cannot be loaded, the hub keeps the last value it loaded. Turns without a channel, such as
 heartbeats and jobs, are not affected.
 
-**Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views.
+**Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views and in **owner · group**.
 From a terminal, `nerva inspect --channel <name>` shows any channel (H030, below). Each
 turn's `tool_profile` event lists what was withheld.
 

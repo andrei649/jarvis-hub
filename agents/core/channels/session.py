@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
 
 from ..validation import is_valid_session_id
 
@@ -31,6 +33,8 @@ class SessionSource:
     local_only: bool = False
     silent: bool = False
     chat_type: str | None = None
+    #: H278: others read this chat too (``principal.Principal.audience``).
+    room: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,16 @@ def build_session_key(source: SessionSource) -> str:
     if is_valid_session_id(key):
         return key
     return f"ch_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}"
+
+
+def shares_conversation(get_setting: Callable[[str, Any], Any], source: SessionSource) -> bool:
+    """H3.3's opt-in (``memory.cross_channel_sessions``): whether this chat goes on with the owner's
+    one conversation. Never a door the public knocks on (H435), and never a chat that others read
+    (H278): they would read on in it, and what they say would stand in the owner's."""
+    from ..session_access import public_door
+
+    return (bool(get_setting("memory.cross_channel_sessions", False))
+            and not source.room and not public_door(source.channel))
 
 
 def session_type(source: SessionSource) -> str:
@@ -132,4 +146,5 @@ __all__ = [
     "SessionSource",
     "build_session_key",
     "session_type",
+    "shares_conversation",
 ]

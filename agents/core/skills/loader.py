@@ -905,6 +905,17 @@ class Skill:
         if ready != "ready":
             logger.info("Skill '%s' is %s; command '%s' refused", self.name, why, command)
             return f"[skill:{self.name}] is {why}"
+        if runnable:
+            # H278: a skill's own code may print what the owner keeps (a project list, the ports of
+            # this machine), and where others read the answer nobody can tell before it runs.
+            from agents.core.orchestrator import bound_principal
+            from agents.core.principal import PRIVATE, audience_of
+            from agents.core.security.credential_scope import may_answer_a_room
+
+            if audience_of(bound_principal()) != PRIVATE and not may_answer_a_room(self.name):
+                logger.info("Skill '%s' does not run where a group reads its answer", self.name)
+                return (f"[skill:{self.name}] can show what is the owner's, and everyone here reads the answer. "
+                        f"Ask in a direct chat, or the owner shares skill:{self.name} with guests (Security page).")
         if runnable and (self.required_env or self.required_files):
             # H496 (review M1): a skill that declares credentials runs on the owner's — its
             # stored setup values, or the same names from the hub's own environment, which

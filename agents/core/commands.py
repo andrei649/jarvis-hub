@@ -29,8 +29,10 @@ import shlex
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
+
+from .principal import Principal
 
 logger = logging.getLogger("jarvis.commands")
 
@@ -226,27 +228,6 @@ def preappend_command_name(text: str) -> str | None:
     question. Callers that prepare a message for the model (notes, ``@file`` refs)
     leave these alone."""
     return checkpoint_command_name(text) or side_question_command_name(text)
-
-
-@dataclass(frozen=True)
-class Principal:
-    """Who is speaking in this turn, as far as the channel could establish."""
-
-    channel: str = "unknown"
-    sender: str | None = None
-    admin: bool = False
-    #: The conversation the turn came from (a Telegram chat id), when the channel
-    #: has one. Per-chat commands such as ``/voice`` act on it; a channel with no
-    #: conversation identity leaves it None and those commands say so.
-    chat: str | None = None
-    #: H058: ``dm`` or ``group`` — which list of ``commands.user_allowed_commands`` a
-    #: non-owner's commands are judged against (a channel with no chat type is a DM).
-    scope: str = "dm"
-    #: H062: the topic of *chat* the turn came from, when that chat has topics. Not part of
-    #: who the principal is, so it takes no part in comparisons.
-    thread: str | None = field(default=None, compare=False)
-    #: H203: the surface showed which profile this turn changes, and it is the running one.
-    profile_shown: bool = False
 
 
 @dataclass
@@ -607,10 +588,12 @@ def _telegram_help_suffix(ctx: CommandContext) -> str:
 
 def _help(ctx: CommandContext) -> str:
     from .quick_commands import help_lines
-    from .slash_access import listed_names
+    from .slash_access import answers_the_room, listed_names
 
     registry = getattr(ctx.orch, "commands", None)
     commands = registry.visible(ctx.principal) if isinstance(registry, CommandRegistry) else []
+    if ctx.principal.admin:
+        commands = [command for command in commands if answers_the_room(ctx.principal, command.name)]    # H278
     if commands and not ctx.principal.admin:
         # H058: what this door will run — on a channel, not a command whose text is a reset trigger.
         listed = listed_names(registry, ctx.principal, orch=ctx.orch)
@@ -619,7 +602,7 @@ def _help(ctx: CommandContext) -> str:
     lines = [command.summary.replace(f"/{command.name}", f"/{command.name}{suffix}", 1)
              for command in commands]
     if ctx.principal.admin and isinstance(registry, CommandRegistry):
-        for line in help_lines(registry):
+        for line in help_lines(registry, ctx.principal):
             name, separator, rest = line.partition(" — quick ")
             lines.append(f"{name}{suffix}{separator}{rest}" if suffix and separator else line)
     if not ctx.principal.admin:

@@ -66,8 +66,8 @@ that the model answers is an exchange.
   guest's, a group member's or an imported one. Messages from before this version are not
   recorded as yours, so send those again. A message that came with an image or a file has to be
   sent again with it.
-- **Private chats only.** `/save` and `/open` refuse in a group. `/open` in a chat also
-  refuses a conversation that holds other people's or imported words, also when this chat had
+- **Private chats only.** `/save`, `/open`, `/insights` and `/usage` refuse in a group, and so does `/sessions` unless you
+  name it for groups (`commands.user_allowed_commands`). `/open` in a chat also refuses a conversation that holds other people's or imported words, also when this chat had
   it open before they were written; open those in the HUD. Work the hub does itself for you, such
   as rewriting your notes or a workflow step, does not count as someone else's words.
 - **`/save` with the Action Kernel on.** Writing the file then needs your approval, whatever

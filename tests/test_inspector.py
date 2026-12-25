@@ -176,6 +176,7 @@ async def test_a_guests_tools_are_the_profile_resolvers_set_not_the_raw_registry
     ("owner", Principal(channel="web", admin=True), "generated", "operator/owner"),
     ("guest", Principal(channel="web", admin=False), "generated", "operator/guest"),
     ("inbound-owner", Principal(channel="telegram", admin=True), "inbound", "inbound/owner"),
+    ("group-owner", Principal(channel="telegram", admin=True, scope="group"), "inbound", "inbound/owner"),
     ("inbound", Principal(channel="telegram", admin=False), "inbound", "inbound/guest"),
     ("internal", None, "generated", "internal/system"),
 ])
@@ -270,6 +271,7 @@ async def test_the_skills_are_the_prompt_catalogs_rows(tmp_path):
     ("owner", ("web", True, "generated")),
     ("guest", ("web", False, "generated")),
     ("inbound-owner", ("telegram", True, "inbound")),
+    ("group-owner", ("telegram", True, "inbound")),
     ("inbound", ("telegram", False, "inbound")),
     ("internal", ("unknown", False, "generated")),
 ])

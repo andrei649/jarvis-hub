@@ -1284,6 +1284,13 @@ class RoomPeerService:
         with self._lock:
             return (self._state.data["members"].get(membership_id) or {}).get("status") == "active"
 
+    def shares(self, room_id: str) -> bool:
+        """H278 — whether a member on another hub may keep a copy of the room, and so reads all of it."""
+        with self._lock:
+            return any(m.get("room_id") == room_id and m.get("status") == "active"
+                       and "follow" in ((m.get("policy") or {}).get("permissions") or ())
+                       for m in self._state.data["members"].values())
+
     def admit_message(self, member: dict, size: int) -> None:
         """One message of the member's for an agent here: it counts as a call and crosses the kernel as one."""
         from .kernel import Action, Capability, Verdict

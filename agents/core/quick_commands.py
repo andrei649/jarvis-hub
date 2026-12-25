@@ -175,6 +175,8 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
     return CommandOutcome(name, status, output[:20_000])
 
 
-def help_lines(registry) -> list[str]:
+def help_lines(registry, principal=None) -> list[str]:
+    from .slash_access import answers_the_room
+
     return [f"/{name} — quick {spec['type']}  (owner)" for name, spec in sorted(configured().items())
-            if registry.get(name) is None]
+            if registry.get(name) is None and answers_the_room(principal, name, quick=True)]

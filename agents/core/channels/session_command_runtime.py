@@ -10,7 +10,7 @@ from ..memory.session_undo import undo_last_exchange
 from ..session_copy import drop_automatic_name
 from .ephemeral import EphemeralReply
 from .pending_input_runtime import pending_key
-from .session import build_session_key, session_type
+from .session import build_session_key, session_type, shares_conversation
 from .session_command_consent import SessionCommandConsent
 from .session_lifecycle import lifecycle
 from .session_reset import SessionResetError
@@ -65,7 +65,7 @@ class SessionCommandRuntime:
     def _route_current(self, service, source, delivery, base, generation, actual, shared):
         if service.closed or not self._owner(source, delivery):
             return False
-        if self.orch.get_setting("memory.cross_channel_sessions", False) != shared:
+        if shares_conversation(self.orch.get_setting, source) != shared:
             return False
         state, current = self._actual(service, base, shared)
         return state.generation == generation and current == actual
@@ -115,7 +115,7 @@ class SessionCommandRuntime:
         from ..orchestrator import TURN_BUSY_REPLY
         from ..turn_runtime import refusal_reply
 
-        shared = self.orch.get_setting("memory.cross_channel_sessions", False)
+        shared = shares_conversation(self.orch.get_setting, source)
         base = self.orch._session_id_default if shared else build_session_key(source)
         try:
             async with AsyncExitStack() as locks:

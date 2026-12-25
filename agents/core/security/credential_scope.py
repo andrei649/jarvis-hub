@@ -426,6 +426,12 @@ def allowed(kind: str, name: str, *, principal: Any = None, origin: str | None =
     return guest is not None and f"{integration}{GUEST_SEPARATOR}{guest}" in shares
 
 
+def may_answer_a_room(skill: str) -> bool:
+    """H278 — whether a skill's code may run where others read its answer: it is shared with every
+    guest, or with the guest who asks. The owner's own right to it says nothing about the others."""
+    return is_shared(KIND_SKILL, skill) or (turn_identity().is_guest and allowed(KIND_SKILL, skill))
+
+
 def own_value(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> str | None:
     """The key this turn's guest holds for the integration itself, or None: for the owner, the
     hub's own work, a guest its channel names no sender for and one that holds none. Raises

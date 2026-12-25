@@ -29,7 +29,7 @@ import logging
 import sqlite3
 from typing import Any
 
-from .session import SessionSource
+from .session import SessionSource, shares_conversation
 
 logger = logging.getLogger("jarvis.channels.session_mirror")
 
@@ -94,7 +94,7 @@ def _sources(orch: Any, channel: str, kwargs: dict) -> list[SessionSource]:
             return []
         group = str(chat).startswith("-")
         return [SessionSource("telegram", thread_id=f"{chat}:topic:{topic}" if topic else str(chat),
-                              chat_type="thread" if topic else "group" if group else "private")]
+                              chat_type="thread" if topic else "group" if group else "private", room=group)]
     if channel == "web":
         client = kwargs.get("client_id")
         clients = [client] if client else list(
@@ -104,7 +104,7 @@ def _sources(orch: Any, channel: str, kwargs: dict) -> list[SessionSource]:
 
 
 def _is_shared(orch: Any, source: SessionSource) -> bool:
-    return bool(orch.get_setting("memory.cross_channel_sessions", False)) or not (
+    return shares_conversation(orch.get_setting, source) or not (
         source.thread_id or source.sender or source.client_id)
 
 

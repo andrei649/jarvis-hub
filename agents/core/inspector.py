@@ -29,7 +29,8 @@ this surface, for this principal*. :func:`build_inspector` does, from the code a
 **Views** name the five postures of ``tool_profiles``: the owner on the HUD (``owner``), a
 guest on the HUD (``guest``), the owner and a stranger on an external channel
 (``inbound-owner``, ``inbound`` — Telegram stands for every external channel, except one that
-``llm.channel_tools`` gives a list of its own, H301) and no human at all (``internal``: a job,
+``llm.channel_tools`` gives a list of its own, H301), the owner in a group, where others read
+the answer (``group-owner``, H278) and no human at all (``internal``: a job,
 a heartbeat). **H030:** a human view may name the channel the look binds instead,
 ``<view>@<channel>`` (``inbound-owner@whatsapp``, ``inbound@email``, ``owner@voice``): the
 offer is then that channel's, its own list in ``llm.channel_tools`` included. ``internal``
@@ -57,6 +58,7 @@ import asyncio
 import fnmatch
 import logging
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from agents.core.action_origin import (
@@ -73,12 +75,14 @@ VIEWS: dict[str, tuple[Principal, str]] = {
     "owner": (Principal(channel="web", admin=True), DEFAULT_ACTION_ORIGIN),
     "guest": (Principal(channel="web", admin=False), DEFAULT_ACTION_ORIGIN),
     "inbound-owner": (Principal(channel="telegram", admin=True), INBOUND_ACTION_ORIGIN),
+    # H278: the owner who mentions the bot in a group, where the others read the answer.
+    "group-owner": (Principal(channel="telegram", admin=True, scope="group"), INBOUND_ACTION_ORIGIN),
     "inbound": (Principal(channel="telegram", admin=False), INBOUND_ACTION_ORIGIN),
     "internal": (Principal(), DEFAULT_ACTION_ORIGIN),
 }
 SECTIONS = ("status", "tools", "skills", "mcp", "system_prompt")
 #: H030 — the views a channel may be named with (``<view>@<channel>``): a human in the turn.
-CHANNEL_VIEWS = ("owner", "guest", "inbound-owner", "inbound")
+CHANNEL_VIEWS = ("owner", "guest", "inbound-owner", "group-owner", "inbound")
 CHANNEL_SEPARATOR = "@"
 #: H030 — what an offered web tool needs before it can answer (see :func:`_setup_notes`).
 WEB_PLUGIN_NOTE = ("the websearch plugin is not loaded on this hub, so web_search and "
@@ -133,7 +137,7 @@ def view_binding(view: str) -> tuple[Principal, str]:
     if not separator or base not in CHANNEL_VIEWS or not valid_channel(channel):
         raise ValueError(f"unknown view: {view[:80]}")
     principal, origin = VIEWS[base]
-    return Principal(channel=channel, admin=principal.admin), origin
+    return replace(principal, channel=channel), origin
 
 
 def known_view(view: str) -> bool:

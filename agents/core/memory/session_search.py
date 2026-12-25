@@ -581,8 +581,12 @@ def register_session_search(server: Any, *, directory: Path | None = None, orch:
         principal = current_principal()
         return principal, classify_turn(principal, current_action_origin())
 
+    def readable(caller) -> bool:
+        # H278: past conversations are the owner's, so not a guest's and not a group's to read.
+        return caller.principal != "guest" and caller.audience == "private"
+
     def visible() -> bool:
-        return posture()[1].principal != "guest"
+        return readable(posture()[1])
 
     async def _handle(args: dict) -> dict:
         from ..llm.physical_local import physical_local_required
@@ -590,7 +594,7 @@ def register_session_search(server: Any, *, directory: Path | None = None, orch:
         from .second_brain import begin_private_read, history_backend_local
 
         principal, caller = posture()
-        if caller.principal == "guest":
+        if not readable(caller):
             return {"ok": False, "reason": "tool_not_allowed"}
         if orch is not None:
             private = (caller.key == "operator/owner" and principal.channel == "web"

@@ -766,7 +766,8 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("agent", nargs="?", default="jarvis")
     inspect.add_argument("--as", dest="view", choices=INSPECT_VIEWS, default="owner",
                          help="whose turn: the owner or a guest on the HUD, the owner or a "
-                              "stranger on an external channel, or no human (internal)")
+                              "stranger on an external channel, the owner in a group whose "
+                              "members read the answer, or no human (internal)")
     inspect.add_argument("--section", choices=tuple(INSPECT_SECTIONS), help="only this section")
     # H030 — any named channel, not only the one a view stands for (Telegram, the HUD).
     inspect.add_argument("--channel", help="look at this channel (whatsapp, email, voice, ...): "
@@ -4394,7 +4395,7 @@ def cmd_tools(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 #: `nerva inspect --as` — the inspector's views (agents/core/inspector.py VIEWS, same order).
-INSPECT_VIEWS = ("owner", "guest", "inbound-owner", "inbound", "internal")
+INSPECT_VIEWS = ("owner", "guest", "inbound-owner", "group-owner", "inbound", "internal")
 #: `nerva inspect --section` → the payload's section.
 INSPECT_SECTIONS = {"status": "status", "tools": "tools", "skills": "skills", "mcp": "mcp",
                     "prompt": "system_prompt"}

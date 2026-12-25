@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from typing import Any
 
 from . import room_tool_log
 from .autonomy import mode as approval_mode
+from .principal import read_by_a_room
 from .web_helpers import logsafe
 
 logger = logging.getLogger("jarvis.web")
@@ -36,10 +38,15 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
     else:
         store.add_message(room_id, "user", text, agent=said_by)
     prompt = store.context_for(room_id) + text
+    elsewhere = _read_elsewhere(orch, room_id)
+    if elsewhere and session_id is None:
+        # H278: not on the desktop's own conversation, whose words would be in the answer.
+        session_id = "room-" + hashlib.sha256(str(room_id).encode()).hexdigest()[:24]
     off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
     try:
         with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
-                approval_mode.room_scope(room_id):   # D18; H484: this room's approval floor holds
+                approval_mode.room_scope(room_id), \
+                read_by_a_room(elsewhere):   # D18; H484: the room's approval floor; H278
             reply = off or await _stoppable(room_id, orch.handle_input(
                 prompt, channel="room", agent_override=target if target != "jarvis" else None,
                 **({"session_id": session_id} if session_id else {})))
@@ -55,6 +62,12 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
         target = "jarvis"
     store.add_message(room_id, "assistant", reply, agent=target)
     return {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text)}
+
+
+def _read_elsewhere(orch: Any, room_id: str) -> bool:
+    """H278 — whether somebody on another hub keeps a copy of the room, and reads its answers there."""
+    shares = getattr(getattr(orch, "room_peers", None), "shares", None)
+    return callable(shares) and shares(room_id)
 
 
 async def _stoppable(room_id: str, turn: Any) -> str:

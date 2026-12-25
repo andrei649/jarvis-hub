@@ -75,6 +75,12 @@ reference that cannot be resolved offers nothing. The channel rides on the postu
 checks it as a guest, with no channel) and an action that calls a tool directly (a HUD or
 API route, a quick command, a capability action) do not read the table.
 
+**A room (H278).** The owner may speak in a group, and everyone there reads the answer
+(``agents.core.principal``: :attr:`ToolPosture.audience`). Such a turn keeps the row of its
+posture, less every tool that is not on :data:`ROOM_TOOLS` (none of those reads anything the
+owner keeps) or in ``llm.guest_tools`` (what the owner lets the others there use themselves).
+``session_search`` is never offered in a room.
+
 Fails closed: an unreadable setting, an unknown surface or a resolver error offers nothing;
 an unreadable or malformed channel table offers nothing on any channel.
 """
@@ -97,6 +103,7 @@ from agents.core.action_origin import (
     current_action_origin,
 )
 from agents.core.env_config import resolve_spellings
+from agents.core.principal import PRIVATE, audience_of
 
 SURFACE_OPERATOR = "operator"
 SURFACE_INBOUND = "inbound"
@@ -133,6 +140,13 @@ SESSION_SCOPED_TOOLS: frozenset[str] = frozenset({"todo"})
 #: only: not to a guest, not to an inbound turn (a channel message is untrusted input), not
 #: to a job, and not through ``llm.guest_tools`` either.
 OWNER_OPERATOR_TOOLS: frozenset[str] = frozenset({"memory", "delegate_task", "propose_job"})
+#: H278 — what the owner's turn may still be offered where others read the answer: tools that show
+#: nothing the owner keeps (files, memory, conversations, skills, boards, accounts, programs). A new
+#: tool is not on it until somebody has looked at what it returns.
+ROOM_TOOLS: frozenset[str] = frozenset({
+    "echo", "time", "todo", "clarify", "web_search", "web_extract", "execute_code", "canvas_point",
+    "desktop_plan", "operator_plan", "skill_propose", "image_generate", "video_generate", "speak", "channel_send",
+})
 MAX_AGENT_PATTERNS = 64
 MAX_PATTERN_CHARS = 64
 
@@ -277,6 +291,9 @@ class ToolPosture:
     #: H301 — the channel the turn's principal was bound with ("" for none), which
     #: ``llm.channel_tools`` narrows by. Not part of :attr:`key`.
     channel: str = ""
+    #: H278 — who reads the answer: the speaker alone (``private``) or a ``room``. Not part of
+    #: :attr:`key`: the speaker's authority is the same in both.
+    audience: str = PRIVATE
 
     @property
     def key(self) -> str:
@@ -323,7 +340,7 @@ def classify_turn(principal: Any, origin: str | None = None) -> ToolPosture:
         kind = PRINCIPAL_OWNER
     else:
         kind = PRINCIPAL_GUEST
-    return ToolPosture(surface, kind, channel if bound else "")
+    return ToolPosture(surface, kind, channel if bound else "", audience_of(principal))
 
 
 def _flag(settings: Callable[[str, Any], Any], key: str) -> bool:
@@ -355,6 +372,19 @@ def _posture_refusal(
 ) -> str | None:
     """None when the posture allows *tool*, else the code of the rule that refuses it
     (H030: :data:`WITHHELD_REASONS` says each in words)."""
+    refused = _speaker_refusal(posture, tool, settings, guest_names)
+    name = str(tool.get("name") or "")
+    if refused is None and posture.audience != PRIVATE and (
+            name == "session_search" or (name not in ROOM_TOOLS and name not in guest_names)):
+        return "read_by_a_room"          # H278: whoever speaks, others read what it finds
+    return refused
+
+
+def _speaker_refusal(
+    posture: ToolPosture, tool: Mapping[str, Any], settings: Callable[[str, Any], Any],
+    guest_names: tuple[str, ...],
+) -> str | None:
+    """The rows of the module's table: what the speaker on this surface may be offered."""
     gated = bool(tool.get("gated"))
     name = str(tool.get("name") or "")
     third_party = name.startswith(MCP_TOOL_PREFIX)
@@ -600,10 +630,11 @@ def third_party_patterns(
 ) -> tuple[str, ...] | None:
     """H030 — which MCP tools :func:`_posture_refusal` could let this posture have, before
     any is known: None for every one, or the names it is held to (a guest's list)."""
+    everyone = None if posture.audience == PRIVATE else guest_tool_names(settings)      # H278
     if posture.surface in (SURFACE_OPERATOR, SURFACE_INBOUND):
-        return None if posture.principal == PRINCIPAL_OWNER else guest_tool_names(settings)
+        return everyone if posture.principal == PRINCIPAL_OWNER else guest_tool_names(settings)
     if posture.surface == SURFACE_INTERNAL and _flag(settings, INTERNAL_ACTUATION_SETTING):
-        return None
+        return everyone
     return ()
 
 
@@ -683,6 +714,9 @@ WITHHELD_REASONS: dict[str, str] = {
     "local_only": "only an agent that runs on a local model is offered it",
     "capability_registry": "the capability registry does not list it",
     "not_for_guests": "never offered to a guest",
+    "read_by_a_room": ("everyone in the group reads the answer, so only what shows nothing of the "
+                       "owner's is offered there: ask in a direct chat, or name the tool in "
+                       "llm.guest_tools (session_search stays out of a group either way)"),
     "gated": "approval-bound, so never offered to a guest",
     "guest_list": "a guest is offered only what llm.guest_tools names",
     "needs_inbound_actuation": ("approval-bound: on an external channel the owner is offered it "
