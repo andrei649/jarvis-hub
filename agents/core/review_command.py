@@ -21,7 +21,11 @@ spawned through the one spawn gate (:meth:`SubAgentManager.spawn`) with ``read_o
   search, so nothing it reads — private code, untrusted text — has a way out;
 * it gets no worktree (it writes nothing); the diff and every message of the snapshot are
   handed to it as fenced data with fence delimiters defanged, collected by the hub with
-  hardened git (``agents.core.worktrees``).
+  hardened git (``agents.core.worktrees``);
+* the diff holds only the changed files those read tools would open: a secret-looking
+  name (``.env``, a key file), a path outside the checkout or a link out of it is left
+  out, and the brief and the owner's reply say how many were. ``/diff`` follows the same rule
+  (:func:`screened_diff`), because its reply becomes a turn of the conversation reviewed here.
 
 What it reviews: the last exchanges of this conversation (Hermes's snapshot), plus the
 project's diff — the working tree against HEAD by default, ``--branch <name>`` for that
@@ -42,7 +46,7 @@ import logging
 import re
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .commands import note_outside_words
 
@@ -51,6 +55,12 @@ logger = logging.getLogger("jarvis.review_command")
 USAGE = ("Usage: /review [focus] — review this conversation's work and the project's uncommitted diff; "
          "/review --branch <name> [focus] — review a branch against HEAD; add --wait to wait for the findings")
 DIFF_MAX_CHARS = 40_000
+#: The most characters of changed-file names one diff command is given (a Windows command line
+#: holds 32,767); the changed files past it are left out and counted.
+MAX_PATHSPEC_CHARS = 16_000
+#: Between the diff's label and each note about files left out of it.
+NOTE_SEP = "; "
+_LITERAL = ":(literal)"
 RUNTIME_NOTE = (
     "Runtime note (Nerva): you are a read-only reviewer. Tools that write, send, run commands "
     "or change anything are refused here; use the read tools to open files, and rely on the diff "
@@ -80,9 +90,63 @@ def review_folder(root: Path | None) -> Path | None:
     return worktrees.repo_root(root) if root is not None else None
 
 
+class ScreenedDiff(NamedTuple):
+    """What :func:`screened_diff` read: ``outcome`` is ``ok``, or why ``text`` is empty
+    (``list_failed``, ``list_too_large``, ``no_changes``, ``withheld``, ``failed``,
+    ``too_large``, ``moved``); ``notes`` say what was left out."""
+
+    outcome: str
+    text: str = ""
+    notes: tuple[str, ...] = ()
+
+
+def screened_diff(top: Path, *revision: str, pathspecs: tuple[str, ...] = (),
+                  limit: int = DIFF_MAX_CHARS * 4) -> ScreenedDiff:
+    """The patch ``git diff *revision`` gives for the checkout *top*, holding only the changed
+    files the confined read tools would open there. The one way a diff of the project gets into
+    a conversation or a brief (``/review``, ``/diff``). The caller has checked the repository's
+    config (``worktrees.require_plain``). Blocking."""
+    from . import worktrees
+
+    common = ("--no-color", "--no-textconv", "--no-ext-diff", "--ignore-submodules=all", "--submodule=short")
+    # The changed names first: each one is held to the rule of the read tools, and only the names
+    # that pass are diffed. Git's stderr is dropped in both reads, so a warning is never taken for
+    # (part of) a name.
+    listed = worktrees.run_git(top, "diff", *common, "--name-only", "--no-renames", "-z", *revision, "--",
+                               *pathspecs, merge_stderr=False)
+    if listed.returncode:           # with a stderr it is run_git's own verdict: the listing overflowed
+        return ScreenedDiff("list_too_large" if listed.stderr else "list_failed")
+    # An unmerged file can be listed more than once.
+    names = list(dict.fromkeys(name for name in listed.stdout.split("\x00") if name))
+    if not names:
+        return ScreenedDiff("no_changes")
+    shown, withheld, unreached = _reviewable(names, top)
+    notes = []
+    if withheld:
+        notes.append(f"{withheld} changed file{'' if withheld == 1 else 's'} left out: "
+                     "secret-looking, outside the checkout or not safe to show alone")
+    if unreached:
+        counted = "more" if withheld else f"changed file{'' if unreached == 1 else 's'}"
+        notes.append(f"{unreached} {counted} left out: too many for one diff")
+    if not shown:
+        return ScreenedDiff("withheld", notes=tuple(notes))
+    result = worktrees.run_git(top, "diff", *common, "--raw", "--patch", "-z", *revision, "--",
+                               *(_LITERAL + name for name in shown), merge_stderr=False,
+                               limit=limit + sum(len(name.encode("utf-8", "replace")) + 128 for name in shown))
+    if result.returncode:
+        return ScreenedDiff("too_large" if result.stderr else "failed")
+    parsed = _split_raw(result.stdout)
+    # The same command names, NUL-separated, every path its patch covers. One that was not let
+    # through above (the tree changed between the two reads) withholds the whole diff.
+    if parsed is None or not set(parsed[0]) <= set(shown):
+        return ScreenedDiff("moved")
+    return ScreenedDiff("ok" if parsed[1].strip() else "no_changes", parsed[1], tuple(notes))
+
+
 def collect_diff(root: Path | None, branch: str | None = None) -> tuple[str, str]:
     """``(label, diff text)`` for the review, read with hardened git; ``("", reason)``
-    when there is none to give. Blocking."""
+    when there is none to give. The diff covers only the changed files the reviewer's own
+    read tools would open; the label says how many were left out. Blocking."""
     from . import worktrees
 
     if root is None:
@@ -94,22 +158,88 @@ def collect_diff(root: Path | None, branch: str | None = None) -> tuple[str, str
         worktrees.require_plain(worktrees.main_repo(top) or top)
     except worktrees.WorktreeRefused as exc:
         return "", str(exc)
-    common = ("--no-color", "--no-textconv", "--no-ext-diff", "--ignore-submodules=all")
     if branch:
         worktrees.check_branch(branch)
         if worktrees.run_git(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode:
             return "", f"there is no local branch {branch}"
-        label = f"branch {branch} against its merge base with HEAD"
-        result = worktrees.run_git(top, "diff", *common, f"HEAD...refs/heads/{branch}", limit=DIFF_MAX_CHARS * 4)
+        label, revision = f"branch {branch} against its merge base with HEAD", f"HEAD...refs/heads/{branch}"
     else:
-        label = "uncommitted changes against HEAD"
-        result = worktrees.run_git(top, "diff", *common, "HEAD", limit=DIFF_MAX_CHARS * 4)
-    text = result.stdout if result.returncode == 0 else ""
-    if not text.strip():
+        label, revision = "uncommitted changes against HEAD", "HEAD"
+    outcome, text, notes = screened_diff(top, revision)
+    if outcome == "list_too_large":
+        return "", f"the {label} touch too many files to list, so only the conversation is reviewed"
+    if outcome == "withheld":
+        return "", (f"no file of the {label} can be given to the reviewer ({NOTE_SEP.join(notes)}), "
+                    "so only the conversation is reviewed")
+    if outcome in ("failed", "too_large"):
+        return "", (f"the {label} could not be read as one diff (too large, or git failed), "
+                    "so only the conversation is reviewed")
+    if outcome == "moved":
+        return "", ("the changed files moved while the diff was read, so only the conversation is "
+                    "reviewed (run /review again)")
+    if outcome != "ok":
         return "", f"there are no {label}"
     if len(text) > DIFF_MAX_CHARS:
         text = text[:DIFF_MAX_CHARS] + f"\n[... diff cut at {DIFF_MAX_CHARS} characters ...]"
-    return label, text
+    return NOTE_SEP.join([label, *notes]), text
+
+
+def _reviewable(names: list[str], top: Path) -> tuple[list[str], int, int]:
+    """Of the changed *names* git listed (relative to the checkout *top*): the ones the diff may
+    show, how many were withheld, and how many were not reached (the names shown fill one
+    command line)."""
+    from .file_tools import FileScope, FileScopeError, _has_secret_part
+
+    scope = FileScope([top])
+    # A pathspec also matches every path below it, so a name that is a folder of another changed
+    # name (a file that became a folder, a folder that became a file or a submodule) is withheld
+    # too: it would bring that name's diff back unchecked. Every listed name counts here, also
+    # the ones past the cut.
+    folders = {name[:at] for name in names for at, char in enumerate(name) if char == "/"}
+    shown: list[str] = []
+    length = reached = 0
+    for name in names:
+        cost = len(_LITERAL) + len(name) + 1
+        if length + cost > MAX_PATHSPEC_CHARS:
+            break
+        reached += 1
+        # The name itself is judged before the path: a diff also carries what the path no longer
+        # holds (a deleted file, another branch, a file replaced by a link), which resolving the
+        # path alone would let through. U+FFFD marks a name that is not UTF-8 and cannot be
+        # given back to git.
+        if name in folders or "\ufffd" in name or _has_secret_part(name.split("/")):
+            continue
+        try:
+            scope.resolve(str(top / name))
+        except FileScopeError:
+            continue
+        shown.append(name)
+        length += cost
+    return shown, reached - len(shown), len(names) - reached
+
+
+_RAW_ENTRY = re.compile(r":[0-7]{6} [0-7]{6} \S+ \S+ ([A-Z])[0-9]*\Z")
+
+
+def _split_raw(output: str) -> tuple[list[str], str] | None:
+    """``(paths, patch)`` of a ``git diff --raw --patch -z`` output: every path the patch covers
+    (both sides of a rename or copy) and the patch text. None when it is not in that shape."""
+    paths: list[str] = []
+    rest = output
+    while rest.startswith(":"):
+        entry, _, rest = rest.partition("\x00")
+        match = _RAW_ENTRY.match(entry)
+        if match is None:
+            return None
+        for _ in range(2 if match.group(1) in "RC" else 1):
+            path, nul, rest = rest.partition("\x00")
+            if not nul or not path:
+                return None
+            paths.append(path)
+    if not paths:
+        return ([], "") if not rest else None
+    # One more NUL ends the raw entries; the patch follows.
+    return (paths, rest[1:]) if rest.startswith("\x00") else None
 
 
 _FENCE_MARKER = re.compile(r"<<\s*(END\s+)?UNTRUSTED", re.IGNORECASE)
@@ -211,7 +341,8 @@ async def review_command(ctx: Any) -> str:
     folder = await asyncio.to_thread(review_folder, project_root(orch))
     kwargs = {"agent": "jarvis", "parent": "review", "read_only": True, "kind": "review",
               "confine": str(folder) if folder is not None else None}
-    note = "" if label else f" ({diff})"
+    left_out = label.partition(NOTE_SEP)[2]
+    note = f" ({left_out or diff})" if left_out or not label else ""
     if wait:
         out = await manager.spawn(task, **kwargs)
         return format_findings(out, note)
@@ -236,5 +367,5 @@ def format_findings(out: dict, note: str = "") -> str:
     return f"Review findings{note} (the reviewer's own account; verify what matters):\n{text[:12000]}"
 
 
-__all__ = ["DIFF_MAX_CHARS", "RUNTIME_NOTE", "USAGE", "build_task", "collect_diff", "format_findings",
-           "project_root", "review_command"]
+__all__ = ["DIFF_MAX_CHARS", "RUNTIME_NOTE", "USAGE", "ScreenedDiff", "build_task", "collect_diff",
+           "format_findings", "project_root", "review_command", "screened_diff"]

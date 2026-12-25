@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -164,3 +166,119 @@ async def test_embedded_fences_and_media_directive_remain_plain_diff(repo):
     reply = (await _dispatch(_orch(repo))).reply
     assert "MEDIA: /tmp/leak.png" in reply
     assert media_delivery.extract_directives(reply)[1] == []
+
+
+def _commit(repo: Path) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=T", "commit", "-q", "-m", "change")
+
+
+def _put(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("mode", ["", " staged", " all"])
+async def test_a_tracked_secret_file_is_counted_but_its_content_is_not_shown(repo, mode):
+    _put(repo / ".env", "SERVICE=amber-lantern-old\n")
+    _commit(repo)
+    _put(repo / ".env", "SERVICE=amber-lantern-new\n")
+    _put(repo / "app.py", "after\n")
+    if mode == " staged":
+        _git(repo, "add", "-A")
+    reply = (await _dispatch(_orch(repo), "/diff" + mode)).reply
+    assert "+after" in reply and "amber-lantern" not in reply
+    assert "1 changed file left out: secret-looking" in reply
+    stat = (await _dispatch(_orch(repo), f"/diff{mode} --stat")).reply
+    assert ".env" in stat and "app.py" in stat and "amber-lantern" not in stat
+
+
+async def test_asking_for_a_secret_file_alone_says_why_nothing_is_shown(repo):
+    _put(repo / ".env", "SERVICE=amber-lantern-old\n")
+    _commit(repo)
+    _put(repo / ".env", "SERVICE=amber-lantern-new\n")
+    reply = (await _dispatch(_orch(repo), "/diff all .env")).reply
+    assert "amber-lantern" not in reply and "No tracked changes" not in reply
+    assert "none can be shown (1 changed file left out" in reply
+
+
+@pytest.mark.parametrize("now_a_folder", [True, False])
+@pytest.mark.parametrize("mode", ["staged", "all"])
+async def test_a_file_folder_swap_does_not_bring_a_secret_file_back(repo, mode, now_a_folder):
+    cfg = repo / "cfg"
+    if now_a_folder:
+        _put(cfg, "plain\n")
+    else:
+        _put(cfg / ".env", "SERVICE=amber-lantern-old\n")
+    _commit(repo)
+    if now_a_folder:
+        cfg.unlink()
+        _put(cfg / ".env", "SERVICE=amber-lantern-new\n")
+    else:
+        shutil.rmtree(cfg)
+        _put(cfg, "plain\n")
+    _put(repo / "app.py", "after\n")
+    _git(repo, "add", "-A")
+    for paths in ("", " app.py cfg"):
+        reply = (await _dispatch(_orch(repo), f"/diff {mode}{paths}")).reply
+        assert "+after" in reply and "amber-lantern" not in reply
+        assert "2 changed files left out" in reply
+
+
+async def test_a_tree_that_changes_while_it_is_read_shows_no_diff(repo, monkeypatch):
+    cfg = repo / "cfg"
+    _put(cfg, "plain\n")
+    _commit(repo)
+    _put(cfg, "changed\n")
+    original, calls = worktrees.run_git, []
+
+    def racing(cwd, *args, **kwargs):
+        result = original(cwd, *args, **kwargs)
+        if "diff" in args:
+            calls.append(args)
+            if len(calls) == 1:
+                cfg.unlink()
+                _put(cfg / ".env", "SERVICE=amber-lantern-new\n")
+                _git(repo, "add", "-A")
+        return result
+
+    monkeypatch.setattr(worktrees, "run_git", racing)
+    reply = (await _dispatch(_orch(repo), "/diff all")).reply
+    assert len(calls) == 2 and "amber-lantern" not in reply
+    assert "moved while the diff was read" in reply
+
+
+async def test_a_merge_conflict_is_still_shown_and_its_secret_file_is_not(repo):
+    _put(repo / ".env", "SERVICE=amber-lantern-base\n")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "-b", "other")
+    _put(repo / ".env", "SERVICE=amber-lantern-theirs\n")
+    _put(repo / "app.py", "theirs\n")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "main")
+    _put(repo / ".env", "SERVICE=amber-lantern-ours\n")
+    _put(repo / "app.py", "ours\n")
+    _commit(repo)
+    merge = subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=T", "merge", "other"],
+                           cwd=repo, capture_output=True, text=True, timeout=10)
+    assert merge.returncode == 1
+    for mode in ("", " all"):
+        reply = (await _dispatch(_orch(repo), "/diff" + mode)).reply
+        assert "+theirs" in reply and "+=======" in reply and "amber-lantern" not in reply
+        assert "1 changed file left out" in reply
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a junction exists only on Windows")
+async def test_a_folder_replaced_by_a_junction_does_not_show_the_file_behind_it(repo, tmp_path):
+    # Git follows a junction, so the patch would hold the outside file's text.
+    import _winapi
+
+    _put(repo / "sub" / "note.txt", "inside\n")
+    _commit(repo)
+    _put(tmp_path / "outside" / "note.txt", "private outside body\n")
+    shutil.rmtree(repo / "sub")
+    _winapi.CreateJunction(str(tmp_path / "outside"), str(repo / "sub"))
+    _put(repo / "app.py", "after\n")
+    reply = (await _dispatch(_orch(repo))).reply
+    assert "+after" in reply and "private outside body" not in reply
+    assert "1 changed file left out" in reply

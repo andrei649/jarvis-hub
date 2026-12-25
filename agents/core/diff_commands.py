@@ -1,4 +1,10 @@
-"""Owner-only, local working-tree diff for the H084 /diff command."""
+"""Owner-only, local working-tree diff for the H084 /diff command.
+
+The reply is kept as a turn of the conversation, so a model reads it later (the next chat turn,
+the ``/review`` brief). The patch therefore holds only the changed files the confined read tools
+would open (``review_command.screened_diff``), and says how many were left out; ``--stat`` still
+names every changed file, without content.
+"""
 
 from __future__ import annotations
 
@@ -155,28 +161,34 @@ def _read_diff(orch, mode: str, stat_only: bool, paths: tuple[str, ...] = ()) ->
             return "Git diff refused: project scope changed."
         pathspecs = tuple(":(literal)" + "/".join((*prefix, path)) for path in paths)
 
-    args = ["diff", "--no-color", "--no-textconv", "--no-ext-diff",
-            "--ignore-submodules=all"]
-    if mode == "staged":
-        args.append("--cached")
-    elif mode == "all":
-        args.append("HEAD")
+    revision = {"working": (), "staged": ("--cached",), "all": ("HEAD",)}[mode]
     if stat_only:
-        args.append("--stat")
-    if pathspecs:
-        args.extend(("--", *pathspecs))
-    result = worktrees.run_git(top, *args, limit=CAPTURE_BYTES)
-    if result.stderr == "git output exceeded its bound":
+        args = ["diff", "--no-color", "--no-textconv", "--no-ext-diff",
+                "--ignore-submodules=all", *revision, "--stat"]
+        if pathspecs:
+            args.extend(("--", *pathspecs))
+        result = worktrees.run_git(top, *args, limit=CAPTURE_BYTES)
+        outcome = ("ok" if not result.returncode else
+                   "too_large" if result.stderr == "git output exceeded its bound" else "failed")
+        text, notes = result.stdout, ()
+    else:
+        # "--ours" only changes how a file in a merge conflict is shown: against our side, as one
+        # ordinary patch. Git's combined patch is not printed next to the raw list of its paths.
+        outcome, text, notes = review_command.screened_diff(
+            top, *(revision or ("--ours",)), pathspecs=pathspecs, limit=CAPTURE_BYTES)
+    if outcome in ("too_large", "list_too_large"):
         return "Git diff is too large to display safely. No diff was shown."
-    if result.returncode:
+    if outcome in ("failed", "list_failed"):
         return "Git diff failed. Check the project and local Git state; no diff was shown."
+    if outcome == "moved":
+        return "The changed files moved while the diff was read; no diff was shown. Run /diff again."
     # run_git's capture bound applies before decoding, then the *whole* captured
     # successful diff is redacted before display clipping. Otherwise a long known
     # secret could have its prefix sent before its full value reached the redactor.
-    clean = sanitize_text(result.stdout)
+    clean = sanitize_text(text)
     if clean == _WITHHELD:
         return _WITHHELD
-    if result.stdout and not clean:
+    if text and not clean:
         return "The diff could not be displayed after redaction."
     names = _untracked(top, pathspecs)
     if names == _WITHHELD:
@@ -187,8 +199,13 @@ def _read_diff(orch, mode: str, stat_only: bool, paths: tuple[str, ...] = ()) ->
         label += " (stat)"
     if paths:
         label += " in selected paths"
-    tracked = (f"{label}:\n{_display(clean)}" if clean else
-               f"No tracked changes for {mode} mode" + (" in selected paths." if paths else "."))
+    left_out = review_command.NOTE_SEP.join(notes)
+    if clean:
+        tracked = f"{label}{f' ({left_out}; add --stat for the names)' if left_out else ''}:\n{_display(clean)}"
+    elif left_out:
+        tracked = f"{label}: none can be shown ({left_out}; add --stat for the names)."
+    else:
+        tracked = f"No tracked changes for {mode} mode" + (" in selected paths." if paths else ".")
     return tracked + "\n" + names
 
 

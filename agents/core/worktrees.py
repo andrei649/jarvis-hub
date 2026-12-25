@@ -199,12 +199,15 @@ def _collect(proc: subprocess.Popen, deadline: float, limit: int) -> tuple[bytes
 
 
 def run_git(cwd: Path | str, *args: str, mutate: bool = False, timeout: float = GIT_TIMEOUT,
-            limit: int = GIT_OUTPUT, network: str = "") -> subprocess.CompletedProcess:
+            limit: int = GIT_OUTPUT, network: str = "", merge_stderr: bool = True) -> subprocess.CompletedProcess:
     """Run one fixed git command in *cwd* with the G5 overrides and a clean environment.
-    Output (stdout and stderr merged) is bounded; an overflow is exit code 1. *network* is the
-    host it may connect to (:mod:`.worktree_base`): it then takes the declared way out, and where
-    the owner restricts and it cannot be held to that, it does not start (``OSError``)."""
-    done = run_git_bytes(cwd, *args, mutate=mutate, timeout=timeout, limit=limit, network=network)
+    Output (stdout and stderr merged) is bounded; an overflow is exit code 1. With
+    ``merge_stderr=False`` git's stderr is dropped, for a caller that parses the output:
+    a warning can then never be read as part of a name. *network* is the host it may connect to
+    (:mod:`.worktree_base`): it then takes the declared way out, and where the owner restricts and
+    it cannot be held to that, it does not start (``OSError``)."""
+    done = run_git_bytes(cwd, *args, mutate=mutate, timeout=timeout, limit=limit, network=network,
+                         errors=merge_stderr)
     if done.stderr:
         return subprocess.CompletedProcess(done.args, done.returncode, "", done.stderr)
     return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.decode("utf-8", errors="replace"), "")

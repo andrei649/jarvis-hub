@@ -155,7 +155,11 @@ async def test_symlink_replacement_does_not_read_outside_body(repo, tmp_path):
     (outside / "app.py").write_text("private outside body\n", encoding="utf-8")
     (repo / "sub" / "app.py").unlink()
     (repo / "sub").rmdir()
-    (repo / "sub").symlink_to(outside, target_is_directory=True)
+    try:
+        (repo / "sub").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this account cannot create symlinks")
     reply = (await _reply(repo, "/diff sub/app.py")).reply
     assert "private outside body" not in reply
-    assert "-sub before" in reply
+    # The path now leads out of the checkout, so its patch is left out like any such file.
+    assert "sub before" not in reply and "1 changed file left out" in reply
