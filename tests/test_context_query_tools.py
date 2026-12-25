@@ -434,6 +434,12 @@ def test_a_row_that_waits_for_the_owner_leads_to_a_step_that_exists():
 
 # ── the ledger tool ──────────────────────────────────────────────────────────
 
+def test_a_dated_note_stands_inside_its_row():
+    """Without its two spaces the tool does not read it, and gives the row to an agent (13 rows on 2026-12-25)."""
+    lines = (REPO / "BACKLOG.md").read_text(encoding="utf-8").splitlines()
+    assert [number for number, line in enumerate(lines, 1) if re.match(r"\*\*20\d\d-\d\d-\d\d:\*\*", line)] == []
+
+
 def test_ledger_stats_reports_the_numbers_the_file_records():
     data = json.loads(LEDGER.read_text(encoding="utf-8"))
     totals = data["totals"]

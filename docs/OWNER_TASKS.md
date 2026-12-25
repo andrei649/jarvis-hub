@@ -94,7 +94,7 @@ About 30 minutes for all of them. Each answer closes its row or gives it a dated
 | **Browser tests on pull requests** | *Keep them off.* A failure shows after the merge or in the nightly run, and the row closes. *Run the short set.* It is built: five tests, about half a minute on a developer machine (`npm run e2e:smoke`). The whole GitHub job, installation included, is estimated at one and a half to two minutes. [The ten runs that would measure it](benchmarks/2026-12-24-short-browser-check.md) are not taken yet. *Run the full set when the web app changes.* This is above the three-minute limit of decision D1, which you would have to change in writing. | Keep them off for now. One full Chromium pass takes about eight minutes before installation, and the chat recovery trials in the same job take about nine more. You can run either set on any branch by hand: the full set as shown below, the short set with `gh workflow run e2e.yml --ref <branch> -f suite=smoke`. | [The September 2 decision](decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md), under D1 |
 | **Pillow advisory GHSA-rr9w-vmjp-9cg9**, no fixed release yet | *Keep the audit red* until a fixed Pillow is out. The hourly job merges nothing meanwhile. *Approve a dated exception* for this one advisory. Every other finding still fails the check. | Already decided on 2026-12-23: you approved the exception (commit `cbc3d4c`, comment in `.github/workflows/security.yml`). The crash needs Pillow's `ImageMath`, which Nerva never calls. | Nothing to do. An agent removes the exception when a fixed Pillow ships. |
 | **T-0.29.** Signed installers for the desktop app? | *Not planned.* The row closes. You keep `INSTALL.bat` and `START.bat`, or install the web app from the browser. *Sign them.* You buy a Windows code-signing certificate (and join the Apple Developer Program for a Mac installer), and allow work in the frozen folder `desktop/src-tauri`. | Not planned. A certificate costs money every year and helps only when other people install the desktop app. | Row 0.29 in [BACKLOG.md](../BACKLOG.md): "Signed installers not planned" or "Sign them", with the date |
-| **AUD-13.** Accept a smaller finish for the big clean-up of the core? | *Close it.* One path prepares every reply today and tests hold it. *Keep it open.* The row also asks that no module receives the main object: more than 350 functions do, and nothing you can see would change. | Close it. The rest is large and risky with no visible gain. | Row AUD-13 in [BACKLOG.md](../BACKLOG.md): "Closed as it stands" or "Keep the rest open" |
+| **AUD-13.** Accept a smaller finish for the big clean-up of the core? | *Close it.* One path prepares every chat turn today, plain and streamed, and tests hold it. *Keep it open.* The row also asks that no module receives the main object: more than 900 functions do, and nothing you can see would change. | Close it. The rest is large and risky with no visible gain. | Row AUD-13 in [BACKLOG.md](../BACKLOG.md): "Closed as it stands" or "Keep the rest open" |
 | **AUD-14.** Accept two parts of the settings clean-up as not wanted? | *Accept both.* Settings from the environment stay read when they are used, and a short list in the code keeps `frigga`, `ultron` and `howard` on local models even if someone edits `agents.yaml`. *Name the part you want.* It stays open. | Accept both. The second one is a safety floor. | Row AUD-14, the same way |
 | **AUD-15.** Delete the first web page of Nerva, HUD v1? | *Delete.* `GET /v1`, the `JARVIS_HUD` switch, `agents/web/templates/index.html`, `/sw.js` and the scripts in `agents/web/static` that only that page uses go away, with their tests. The `/admin` page stays. *Keep.* The row closes with your reason. In both cases say if the shared client package for web and phone may be dropped, since the phone app is frozen. | Delete, after you opened `http://127.0.0.1:8080/v1` once and found nothing you still use. | Row AUD-15: "Delete HUD v1" or "Keep HUD v1" |
 | **AUD-18.** May the vector database Qdrant stay off on a single computer? | *Yes.* It starts only with `docker-compose.yml`. *No.* Every installation runs one more service. | Yes. To keep the search memory after a restart without it, choose `sqlite` for `memory.vector_backend` in **Console**, **Settings**. | Row AUD-18: "Qdrant only in docker-compose.yml" or "Qdrant everywhere" |
@@ -950,7 +950,7 @@ About an hour, most of it waiting. Why this is yours: the evidence has to come f
    python -m agents.core.observability.reality_evidence --local-live
    ```
    Both lines must say `passed`. `not exercised on this host` names what is missing and does not count. It opens no data of your hub.
-4. **Can it look at your screen?** Load a vision model as well, then start the hub from a window with its name:
+4. **Can it look at your screen?** Load a vision model in LM Studio as well. Close the hub if it runs, then start it from a window that holds the name of that model:
    ```powershell
    $env:JARVIS_VLM_BACKEND = "lmstudio"
    $env:JARVIS_VLM_MODEL = "<exact name of the loaded vision model>"
@@ -975,7 +975,7 @@ Half a day, and it can be split. Why this is yours: it needs your card, your pho
 2. In a second window run `python scripts\qa_audit_probes.py`. It only reads. Each line says OPEN, CLOSED or N/A.
 3. Check the run of July 27 again. Paste the prompt of section 8a of [COWORK_QA_RUNBOOK.md](COWORK_QA_RUNBOOK.md) into a Claude session on this computer. It repeats the six findings S1 to S6 and goes through [chapter 15](test-manual/15-audit-gap-verification.md), most of which has never been run. Agree to the throwaway data folder it offers: section 15.2 deletes data. S5 still expects a refusal. Today `/chat` takes a `session_id`, so the answer is right when the two chats stay apart. Without such a session, do the six checks of section 3c of the runbook by hand.
 4. Open [MANUAL_TESTING.md](MANUAL_TESTING.md) and do the demo B0: a task of several steps where one cannot be undone, one card approved, one rejected, the record read, the emergency stop pressed and released. It sends a message, so do the [Telegram step](#step-telegram) first and send it only to a chat of your own.
-5. Two small checks for TASK-4, about two minutes. Type a short message and press Enter twice quickly: it must appear once. Then close the hub, set `$env:JARVIS_MIC_MUTED = "1"`, start it again and press **Voice**: it must say `mic muted` and no microphone may start. Close that window afterwards.
+5. Two small checks for TASK-4, about two minutes. Type a short message and press Enter twice quickly: it must appear once. Then close the hub, set `$env:JARVIS_MIC_MUTED = "1"`, start it again and press **Voice** (**Voce** in Romanian): it must say `mic muted` (`microfon oprit`) and no microphone may start. Close that window afterwards.
 6. Go through the other sections. Skip section N, which you cleared on 2026-08-28. Section R still says that R8 and R9 are not fixed. Both are: a rejected card leaves the list, and Howard answers without Ollama. For the pages that delete data, start a hub on an empty folder: `$env:JARVIS_HOME = "C:\nerva-try"`.
 7. Fill in the record in section 0 and write every blocker in section K.
 
@@ -1059,10 +1059,10 @@ Unblocks: the picture half of T-0.47. Its video half still waits for an agent.
 One hour, then the import runs by itself. Why this is yours: the export holds private conversations, and only you can download it.
 
 1. Run `ollama pull nomic-embed-text`. Without it Howard searches with a weak substitute.
-2. Open `http://127.0.0.1:8080/admin`. In **Howard: exporturi de mesaje** enter your name exactly as WhatsApp and Facebook show it. In the model settings choose Howard's Ollama model.
-3. Export the chats. In WhatsApp: open a chat, **Export chat**, **Without media**. In Facebook: download your information, messages only, format JSON.
-4. Put the WhatsApp `.txt` files in `ingestion\whatsapp\` and the Facebook conversation folders in `ingestion\facebook\messages\inbox\`, both in the data folder of the hub. That is `C:\dev\jarvis-hub\memory_logs`, or the folder in `JARVIS_HOME` when you set one.
-5. Leave the hub running for a few minutes and read **Ultimul import** on the same page.
+2. Open `http://127.0.0.1:8080/admin`, **Configurări Globale**. In **Howard: exporturi de mesaje** enter your name exactly as WhatsApp and Facebook show it. In **Modele Lingvistice & AI (LLM)** choose **Modelul lui Howard**. Press **Salvează Configurări Globale**: without it nothing is kept.
+3. Export the chats. In WhatsApp: open a chat, **Export chat**, **Without media**. An iPhone sends a zip: unpack each one into a folder of its own. In Facebook: download your information, messages only, format JSON.
+4. Put the WhatsApp `.txt` files, or the unpacked folders, in `ingestion\whatsapp\` and the Facebook conversation folders in `ingestion\facebook\messages\inbox\`, both in the data folder of the hub. That is `C:\dev\jarvis-hub\memory_logs`, or the folder in `JARVIS_HOME` when you set one.
+5. Leave the hub running for a few minutes, load the page again and read **Ultimul import**. If you turned on approval for memory writes, the import waits until you approve it.
 6. Ask Howard about something you know is in the messages.
 
 It worked if the number of messages is close to your export, some of them are marked as yours, and Howard's answer matches a real message. If none is yours, the page lists the senders it found: copy your name from there.
@@ -1080,7 +1080,15 @@ An evening. Why this is yours: it needs your card and your conversations. By you
 
 Follow [GPU_RUNBOOK.md](GPU_RUNBOOK.md), section H12.14, from "Install the tools once" to "Verify". The commands are for PowerShell and were read against the code, but never run on a card. Treat it as proof that the steps work, not as a better model. Leave out sessions with Howard, Frigga and Gecko, and read the exported file before you train.
 
-It worked if the training ends without an error and the last part prints a score for both the base model and yours.
+Then, in the same window, score both models with the same 48 made-up conversations:
+
+```powershell
+foreach ($name in "qwen3:0.6b", "jarvis-agentic:latest") {
+    & $py -m agents.core.observability.companion_eval --live-model --base-url http://127.0.0.1:11434/v1 --model $name
+}
+```
+
+It worked if the training ends without an error and both runs print a `score`. These conversations do not test the choice of a tool, so also ask both models the question from "Verify".
 
 To undo: `ollama rm` with the name of your model, and delete the work folder.
 
@@ -1313,7 +1321,7 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   names `code_scanning` means that the CodeQL ruleset below is still there.
   To undo: put a name back in the same place, from the output of step 1.
   Record: the date and the line `required checks` of the last output.
-  - [ ] Remove **all required status checks**. The command marks a name that no workflow posts: a pull request waits for it
+  - [ ] Remove **all required status checks**. <a id="sec-4-required-checks"></a> The command marks a name that no workflow posts: a pull request waits for it
         forever. These were on the list once: `test (windows-latest)`,
         `nerva-movement`, `boundary`, `review (correctness)` / `review (boundary)` /
         `review (tests)`, `parked-modules`, `validate`, `Analyze (python)` / `CodeQL`, `sandbox-isolation`, `frontend`,
@@ -1343,18 +1351,32 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   loudly on analysis/upload errors.** The one remaining owner action is already tracked above —
   drop `Analyze (python)` / `CodeQL` from required status checks and delete the code-scanning
   merge-protection ruleset.
-- [ ] **Dismiss resolved scanning alerts** (Security → Secret/Code scanning) — the code-side fixes
-  merged 2026-06-17 (#215, #216). This lists what is open today, so you only look for numbers that are still there:
-  ```powershell
-  gh api "repos/andrei649/jarvis-hub/code-scanning/alerts?state=open&per_page=100" --jq '.[] | [.number, .rule.id, .most_recent_instance.location.path] | @tsv'
-  ```
-  These are false positives / won't-fix:
-  - Secret scanning **#1** (OpenAI key) → "Used in tests" — it's a synthetic guardrail fixture (#215).
-  - CodeQL **#22 / #23 / #431** (path injection in `get_agent_soul`) → false positive: the agent-id
-    regex `^[a-z0-9_-]{1,64}$` forbids separators, so traversal is impossible.
-  - CodeQL **#299 / #298 / #247** ("variable defined multiple times") → false positive: those are
-    fallback defaults that are actually read.
-  - CodeQL **#432** (info exposure) → won't-fix: it's a docs code-snippet, not shipped.
+- [ ] **Dismiss the scanning alerts that are known false positives.** <a id="cq-2-alerts"></a> About 10 minutes.
+  *Why this is yours:* a dismissal is a decision made with your GitHub account, and agents change nothing there.
+  1. Print every open code-scanning alert:
+     ```powershell
+     gh api --paginate "repos/andrei649/jarvis-hub/code-scanning/alerts?state=open&per_page=100" --jq '.[] | [.number, .rule.id, .most_recent_instance.location.path] | @tsv'
+     ```
+     If GitHub answers 403 or 404, run `gh auth refresh -h github.com -s security_events` and repeat. A number of step 2 or 3 that is not printed needs nothing.
+  2. Dismiss **#22**, **#23** and **#431**, the path injection in `get_agent_soul`. An agent id may hold only letters, digits, `_` and `-`, so it cannot leave its folder. Change the number each time:
+     ```powershell
+     gh api -X PATCH repos/andrei649/jarvis-hub/code-scanning/alerts/22 -f state=dismissed -f "dismissed_reason=false positive" -f "dismissed_comment=The agent id pattern allows no path separator"
+     ```
+  3. Dismiss **#299**, **#298** and **#247** ("variable defined multiple times") with the same command and the comment `The default is read`. For **#432**, a snippet in a document, use `-f "dismissed_reason=won't fix"` and the comment `Documentation, not shipped`.
+  4. Secret alerts are in a list of their own. This prints their numbers and kinds, not the secrets:
+     ```powershell
+     gh api "repos/andrei649/jarvis-hub/secret-scanning/alerts?state=open" --jq '.[] | [.number, .secret_type] | @tsv'
+     ```
+     If **#1** is there, a made-up key in a test, close it:
+     ```powershell
+     gh api -X PATCH repos/andrei649/jarvis-hub/secret-scanning/alerts/1 -f state=resolved -f resolution=used_in_tests
+     ```
+     Any other number in that list may be a real key: do not close it, and tell an agent its number.
+  5. The numbers that the next item calls safe to dismiss can go the same way. Run step 1 again and give an agent every line that is left.
+
+  It worked if steps 1 and 4 print none of these numbers.
+  To undo: send the same command with only `-f state=open`.
+  Record: the date and how many alerts are left. Unblocks: CQ-2 and the second part of A4.
 - [x] **Paste the remaining ~12 CodeQL alerts** to the agent — ✅ triaged and remediated 2026-11-28 directly via `gh api repos/andrei649/jarvis-hub/code-scanning/alerts?state=open`:
   - **Fixed in code (2026-11-28):** `#2414` / `#2415` (`frontend/e2e/support/base_path_server.py` origin-form SSRF guard), `#2265` (`command_content_scanner.py` CSI final-byte range `[@-ln-~]` excluding `'m'`), `#2266` / `#2267` (`outbound_safety.py` explicit `\ufffe\uffff` escapes so UTF-8 decoders do not fold noncharacters to `U+FFFD`), `#2262`–`#2264` / `#2260` / `#598` / `#2413` (`rag_guard.py`, `media_delivery.py`, `quickbar.py`, `turn_usage.py` linear-time regex bounds eliminating polynomial ReDoS), `#2410` (`vault_fs.py` `0o600` vault file mode), `#2416` (`conversation.py` `saved = False` init), and `#2498` (`mcp/client.py` `math.isnan`).
   - **False positives / intentional patterns (safe to dismiss in Security → Code scanning):** `#2268` (`service_install.py:221` uses `0o644` intentionally for systemd unit readability, pinned by `test_h089_service_install_and_exit78.py`), `#2493` (`jobs_guard.py:202` logs rule hit names, never secret values), `#621` (`proxy_trust.py` logs masked/structural reason, not raw secret), `#2407`–`#2409` / `#2261` / `#633`–`#635` (`jarvis_os.py`, `media_delivery.py`, `comfyui.py` enforce `O_NOFOLLOW` + root containment before open), `#2405` / `#2406` (`apps/jarvis-os/server.py` local dev tool), and `py/cyclic-import` informational notices on lazy in-function imports.
@@ -1377,7 +1399,50 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
 ## 🟡 GPU-host work (the last 2 backlog items + Howard)
 
 - [ ] **H12.14** — small fine-tuned agentic model (SFT/GRPO) — the steps are in [The first small model of your own](#step-fine-tune).
-- [ ] **H13.3** — speculative decoding (draft Qwen3-4B → target 32B); config-only, output-identical.
+- [ ] **H13.3 — does a draft model make the answers faster?** <a id="h13-3-draft-model"></a> About 30 minutes after the download.
+  *Why this is yours:* the speed can only be measured on your graphics card. Nothing in the hub changes.
+  A 32B model with its draft does not fit in 24 GB, so this uses a model that brings its own draft. [GPU_RUNBOOK.md](GPU_RUNBOOK.md), section H13.3, has two other ways.
+  1. Free the card. Run `ollama ps`, then `ollama stop <name>` for each line. `nvidia-smi` must show most of the memory free.
+  2. Load the model with its draft. `lms ls` must list it; if it does not, download it in LM Studio first:
+     ```powershell
+     $lms = "$env:USERPROFILE\.lmstudio\bin\lms.exe"
+     & $lms server start
+     & $lms ls
+     & $lms unload --all
+     & $lms load qwen/qwen3.8-27b --gpu max -c 16384 --speculative-draft-mtp --speculative-draft-max-tokens 4 --identifier nerva-spec -y
+     ```
+  3. In the same window, in `C:\dev\jarvis-hub` with the environment active:
+     ```powershell
+     python scripts\bench_local_model.py --model nerva-spec --url http://127.0.0.1:1234 --compare
+     ```
+  4. It asks one question four times and then waits. In a second window load the same model without the draft, then go back and press Enter:
+     ```powershell
+     $lms = "$env:USERPROFILE\.lmstudio\bin\lms.exe"
+     & $lms unload --all
+     & $lms load qwen/qwen3.8-27b --gpu max -c 16384 --no-speculative-draft-mtp --identifier nerva-spec -y
+     ```
+
+  It worked if the JSON it prints says `"identical": true` and `speed_ratio` is 1.5 or more. A lower ratio is a valid answer too: `verdict` says in words if the draft helps. If `same_text_every_time` is `false`, the run says nothing, so repeat it.
+  This command was tried with llama.cpp and with stand-ins, never with LM Studio. If it stops, write down the line it prints.
+  To undo: `& $lms unload --all`, then load your usual model.
+  Record: the model, `identical`, `speed_ratio`, `verdict` and the `gpu` part. Unblocks: H13.3.
+- [ ] **H22.4 — can Ollama answer two requests at once?** <a id="h22-4-two-requests"></a> About 10 minutes.
+  *Why this is yours:* it is a setting of the Ollama program on your computer, and each extra request needs memory of your card.
+  1. In PowerShell:
+     ```powershell
+     [Environment]::SetEnvironmentVariable("OLLAMA_NUM_PARALLEL", "2", "User")
+     ```
+  2. Quit Ollama from its icon near the clock and start it again from the Start menu. It reads the setting only when it starts.
+  3. In `C:\dev\jarvis-hub` with the environment active:
+     ```powershell
+     ollama pull qwen3:0.6b
+     python scripts\bench_local_model.py --model qwen3:0.6b --overlap
+     ```
+  4. Repeat the last command with the model you use every day, then run `ollama ps`. It must still say `100% GPU`.
+
+  It worked if both runs print `"overlap": true`. `time_ratio` is then clearly below 2.
+  To undo: `[Environment]::SetEnvironmentVariable("OLLAMA_NUM_PARALLEL", $null, "User")`, then restart Ollama. Do this too if your model no longer fits on the card.
+  Record: both model names, `overlap`, `time_ratio` and what `ollama ps` says. Unblocks: H22.4. A spoken question then no longer waits for a background request.
 - [ ] **TASK-1** — Howard's first real run: needs *your* data export. The steps are in [Howard](#step-howard).
   **Corrected 2026-12-24:** the files go in the `ingestion` folder of the data folder, not in `memory_logs/learning`,
   and Howard's own model is a setting now.
