@@ -2287,14 +2287,14 @@ class AutonomyCoordinator:
             flags, overrides = config.get("flags", {}), specific.get("flags", {})
             if not isinstance(flags, dict) or not isinstance(overrides, dict):
                 return None
-            from . import reply_attachments
+            from . import reply_attachments, session_runtime
             from .execution_guidance_context import execution_guidance_context
 
             surface = _turn_principal().channel
             adapter = (getattr(self._orch, "channels", None) or {}).get(surface)
             attachments = getattr(adapter, "attachment_guidance", None)
             return {
-                "surface": surface,
+                "surface": "cli" if surface == "web" and session_runtime.in_terminal() else surface,
                 # H580: else the turn is read on a page of the hub or in the terminal, or is a job's.
                 "attachments": (attachments() if callable(attachments) else "") or reply_attachments.guidance(),
                 "enabled": {**flags, **overrides},

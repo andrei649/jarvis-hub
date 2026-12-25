@@ -27,6 +27,10 @@ DISCLAIMER = (
 )
 
 
+#: More than this is no price and no quantity: the value of a thousand such positions still adds up to a number.
+_MOST = 1e100
+
+
 def _num(x) -> float | None:
     """Best-effort float, or None (an absent/garbage quote must never become a fake price).
 
@@ -37,7 +41,7 @@ def _num(x) -> float | None:
         value = float(x)
     except (TypeError, ValueError, OverflowError):
         return None
-    return value if math.isfinite(value) else None
+    return value if math.isfinite(value) and abs(value) <= _MOST else None
 
 
 def _show(x: float) -> str:

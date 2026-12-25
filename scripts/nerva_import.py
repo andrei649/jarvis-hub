@@ -831,12 +831,12 @@ class ImportRunner:
         out = []
         for token in collect_tokens(self.source):
             row = token.as_dict()
-            if dry_run:
+            if self.secret_store is not None and token.name in self.secret_store and not self.overwrite_tokens:
+                row.update(status="skipped", reason="exists")
+            elif dry_run:
                 row.update(status="would_store", reason="")
             elif self.secret_store is None:
                 row.update(status="skipped", reason="secret_store_unavailable")
-            elif token.name in self.secret_store and not self.overwrite_tokens:
-                row.update(status="skipped", reason="exists")
             else:
                 self.secret_store.set(token.name, token.value)
                 row.update(status="stored", reason="")
@@ -1546,13 +1546,13 @@ async def _run_command(args, sections: tuple[str, ...]) -> int:
     revoker = None
     if "memory" in sections:
         pending_store = (PendingMemoryStore if args.apply else ImportedMemoryView)(data_path("imports", "imports.db"))
-    if args.apply:
-        if "tokens" in sections:
-            from agents.core.secrets import SecretStore
+    if "tokens" in sections:
+        from agents.core.secrets import DEFAULT_STORE, SecretStore
 
-            secret_store = SecretStore()
-        if args.update and "skills" in sections:
-            revoker = _approval_revoker()
+        if args.apply or DEFAULT_STORE.exists():        # a store that is opened is also made, and a plan makes nothing
+            secret_store = SecretStore(DEFAULT_STORE)
+    if args.apply and args.update and "skills" in sections:
+        revoker = _approval_revoker()
     reports = []
     for source in detected:
         runner = ImportRunner(

@@ -23,6 +23,7 @@ from agents.core.autonomy.consent_types import OwnerConsentActor
 from agents.core.env_config import env_flag, env_str
 from agents.core.kernel import Action, Decision, Verdict
 
+from . import ProviderProfile
 from .admitted_registry import AdmittedProviderRegistry
 from .candidates import Candidate, installed, installed_package, waiting
 from .hook_runtime import _KNOWN_HOOKS, _REQUIRED_HOOKS, ProviderHookRuntime
@@ -268,7 +269,7 @@ class ProviderInstallService:
         def line(value):
             return ''.join(char if char.isprintable() else ' ' for char in str(value))[:2048]
 
-        plain = _profile_payload(type(profile)(profile.id, profile.display_name, profile.backend_kind))
+        plain = _profile_payload(ProviderProfile(profile.id, profile.display_name, profile.backend_kind))
         return {'display_name': line(profile.display_name), 'address': line(profile.default_base_url),
                 'models': [line(model) for model in profile.fallback_models],
                 'aliases': list(profile.aliases), 'header_names': sorted(profile.default_headers),

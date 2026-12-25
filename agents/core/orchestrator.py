@@ -5116,6 +5116,9 @@ class Orchestrator:
         skill_name = await asyncio.to_thread(self._detect_skill_learning, responses, synthesized, intent)
         if skill_name:
             logger.info(f"Learned new skill: {skill_name}")
+        from .plan_commands import without_end_notes
+
+        synthesized = without_end_notes(synthesized) or synthesized      # a note for the hub is no part of the answer
 
         await self._complete_llm_turn(
             text=text,
@@ -5604,6 +5607,10 @@ class Orchestrator:
             k: (strip_egress_memory_fences(v) if isinstance(v, str) else v)
             for k, v in (_stream_responses or {}).items()
         }
+
+        from .plan_commands import without_end_notes
+        if isinstance(synthesized, str):
+            synthesized = without_end_notes(synthesized) or synthesized
 
         # Truncated-before-answer (or otherwise empty) replies must not surface
         # as a blank bubble. The backend already refuses to leak raw reasoning,
@@ -7587,6 +7594,8 @@ class Orchestrator:
             due.update({f"{name} (no answer)": rows for name, rows in Orchestrator._unbilled_rows(self, text).items()})
             bill = Orchestrator._queue_bill(self, due, metered)
             billing["_turn_bill"] = metered
+            if bill is not None and (usage := current_turn_usage()) is not None:
+                usage.billed()
         append_receipt = await self.memory.add_turn(
             self.session_id, "assistant", synthesized, agent_id=responder_id, **turn_fields)
         local_hold.note_reply(contributors)
@@ -7897,13 +7906,14 @@ class Orchestrator:
             holds = self._summary_holds = SummaryHold()
         return holds
 
-    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False, through=None):
+    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False, through=None, after: int = 0):
         """H674 — the bounded hold for this turn's LLM summary (see ``compaction_hold``).
 
         A summary that lands after the turn went on seeds this session's merge prior —
         only if no newer turn has replaced the prior this one started from — and is
         never published through the compaction clock: no prompt was built from it.
-        *through* names the last turn a summary of that many older turns covers."""
+        *through* names the last turn a summary of that many older turns covers; it reads
+        what comes after the conversation's first *after* turns."""
         from .compaction_hold import HOLD_SETTING, hold_seconds
 
         holds = self._summary_holder()
@@ -7915,7 +7925,7 @@ class Orchestrator:
             def seed(summary: str) -> None:
                 if cache.get(sid) is prior:
                     cache[sid] = {"summary": summary, "covered": covered, "through": last,
-                                  "summary_tainted": tainted}
+                                  "after": after, "summary_tainted": tainted}
                     self.__dict__.get("_ctx_summary_unread", {}).pop(sid, None)
                     logger.info("deferred compaction summary landed; it seeds the next turn")
 
@@ -8089,7 +8099,7 @@ class Orchestrator:
         if not await session_access.still_the_guests(self, sid):
             return ""        # H435: the owner has written here since this guest's step was let in
         await prepare_continuation_turn(self, sid)
-        from .compaction_hold import reach_back, turn_mark
+        from .compaction_hold import opening, reach_back, turn_mark
         from .foreign_history import REFERENCE_ONLY, render_summary, render_turn
         tainted_history = sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {})
         manager = getattr(self, "checkpoints", None)
@@ -8157,13 +8167,14 @@ class Orchestrator:
             if not 0 <= at < len(rows_in_play) or rows_in_play[at].get("synthetic_summary"):
                 return None
             return turn_mark(rows_in_play[at])
+        keep_first = int(self.get_setting("memory.compression_keep_first", 0) or 0)
         compressor = ContextCompressor(
             summarizer=summarizer,
             max_tokens=int(self.get_setting("memory.compression_max_tokens", 2000)),
-            keep_first=int(self.get_setting("memory.compression_keep_first", 0) or 0),
+            keep_first=keep_first,
             structured=summarizer is not None,
             checkpoint=_precompress_checkpoint(self, sid),   # H427
-            gate=(self._summary_gate(sid, cache, entry, tainted=tainted_history, through=through)
+            gate=(self._summary_gate(sid, cache, entry, tainted=tainted_history, through=through, after=keep_first)
                   if summarizer is not None else None),   # H674
             untrusted_history=tainted_history,
         )
@@ -8253,14 +8264,17 @@ class Orchestrator:
                         cooldown=turn_state.attempts.completed_pending,
                     )
         prior = None
-        if summarizer is not None and micro is None and (
+        if summarises and micro is None and (
                 idle or policy.tier(pressure, model) == "summarize"
                 or 0 < compressor.max_tokens < pressure):
-            # A turn no summary has read may have left the window: it is compacted with it.
-            missed = unread.get(sid) if good is None else None
-            if good is not None or missed is not None:
-                turns, prior = reach_back(await self.memory.get_history(sid, None), turns, good, missed,
-                                          int(policy.protect_head))
+            # A turn no summary has read may have left the window: it is compacted with it. The
+            # conversation's first turns stay, when they are to stay, however far it has moved.
+            keep = max(0, int(policy.protect_head))
+            missed = unread.get(sid) if summarizer is not None and good is None else None
+            if keep or good is not None or missed is not None:
+                whole = await self.memory.get_history(sid, None)
+                turns = [*opening(whole, turns, keep), *turns]
+                turns, prior = reach_back(whole, turns, good, missed, keep)
                 pressure = compressor._used(turns, anchor)
         rows_in_play = turns
         preflight = (turn_state is not None and turn_state.enabled
@@ -8434,6 +8448,7 @@ class Orchestrator:
                     cache[sid] = {"summary": result["summary"],
                                   "covered": result["covered"],
                                   "through": through(int(result["covered"])),
+                                  "after": int(policy.protect_head),
                                   "summary_tainted": tainted_history}
                     unread.pop(sid, None)
                 else:

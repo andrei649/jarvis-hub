@@ -9981,6 +9981,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         # never read, so nothing changes for it.
         interactive = (_is_tty(ctx.inp) and not ns.json
                        and not getattr(ns, "no_prompts", False))
+        if isinstance(ctx.client(), HubClient):
+            ctx.client().shows_text = not ns.json
         try:
             if interactive:
                 from .chat_prompts import run_turn

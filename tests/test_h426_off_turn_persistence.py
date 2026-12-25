@@ -461,6 +461,22 @@ async def test_what_a_turn_cost_counts_for_the_daily_limit_before_the_cost_recor
     assert not _limit_reached(3.5 * one)
 
 
+async def test_work_that_a_turn_started_does_not_count_the_turns_cost_a_second_time(hub, ledger):
+    """It asks the turn's own collector, which still knows the cost after the bill is written."""
+    from agents.core.llm import cloud_ledger
+    from agents.core.turn_usage import _Pair, turn_usage_scope
+
+    sid = await hub.orch.memory.new_session("h426_started_work")
+    with turn_usage_scope() as usage:
+        usage._pairs["asked"] = _Pair("openai", "gpt-4o", 1, 1000, 1000, 0.0125, local_only=False, priced=True)      # the turn's own call
+        assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.0125)
+        await _say(hub, "what does one cost", sid)
+        assert ledger.limit_report()["today_usd"] == pytest.approx(0.0125)
+        assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.0125)
+        usage._pairs["later"] = _Pair("openai", "gpt-4o-mini", 1, 1, 1, 0.001, local_only=False, priced=True)        # a review after the reply
+        assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.0135)
+
+
 async def test_a_bill_on_its_way_is_not_counted_again_beside_the_request_it_is_for(hub, ledger):
     """H370 counts each request when it is sent; the turn's row about that request adds nothing to it."""
     from agents.core.llm import cloud_ledger

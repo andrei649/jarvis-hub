@@ -238,12 +238,12 @@ export function CreativePanel() {
     const inputs = inputsText.split('\n').map((s) => s.trim()).filter(Boolean);
     if (inputs.length > 200) {
       setPlan(null);
-      setPlanErr('not sent · inputs cap is max_length=200 (BriefBody, creative.py:26)');
+      setPlanErr('not sent · at most 200 inputs');
       return;
     }
     if (picked.length > 20) {
       setPlan(null);
-      setPlanErr('not sent · platforms cap is max_length=20 (BriefBody, creative.py:25)');
+      setPlanErr('not sent · at most 20 platforms');
       return;
     }
     const scenes: { id: string; seconds: number; caption: string }[] = [];
@@ -288,7 +288,7 @@ export function CreativePanel() {
   const runPacks = () => {
     if (packTargets.length > 20) {
       setPacks([]); setPacksRan(false);
-      setPacksErr('not sent · targets cap is max_length=20 (ExportBody, creative.py:32)');
+      setPacksErr('not sent · at most 20 targets');
       return;
     }
     setPacksSent([...packTargets]);

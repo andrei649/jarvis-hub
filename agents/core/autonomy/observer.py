@@ -163,6 +163,8 @@ class ServiceSpec:
     host: str = "127.0.0.1"
     restart_cmd: Optional[str] = None   # if set, a down service proposes a restart
     agent: str = "steve"
+    #: Where it is now, for a service whose address is a setting. It is restarted only at the address above.
+    where: Optional[Callable[[], "tuple[str, int]"]] = None
 
 
 class ServiceProbe:
@@ -186,13 +188,21 @@ class ServiceProbe:
     def __call__(self) -> list[Signal]:
         out: list[Signal] = []
         for svc in self.services:
-            up = self._is_listening(svc.host, svc.port)
+            usual = (svc.host, svc.port)
+            host, port = usual
+            if svc.where is not None:
+                try:
+                    host, port = svc.where()
+                except Exception:
+                    logger.warning("the address of %s could not be read; the usual one is asked", svc.name, exc_info=True)
+            here = host in ("127.0.0.1", "localhost", "::1")
+            up = self._is_listening(host, port)
             if up:
                 out.append(Signal(f"service.{svc.name}", healthy=True,
-                                  detail=f"{svc.name} up on :{svc.port}", agent=svc.agent))
+                                  detail=f"{svc.name} up on {'' if here else host}:{port}", agent=svc.agent))
                 continue
             remediation = None
-            if svc.restart_cmd:
+            if svc.restart_cmd and here and port == svc.port:
                 remediation = Remediation(
                     kind="restart_service",
                     title=f"Restart {svc.name}?",
@@ -200,7 +210,7 @@ class ServiceProbe:
                 )
             out.append(Signal(
                 f"service.{svc.name}", healthy=False, severity=Severity.CRITICAL,
-                detail=f"{svc.name} not responding on {svc.host}:{svc.port}",
+                detail=f"{svc.name} not responding on {host}:{port}",
                 agent=svc.agent, remediation=remediation,
             ))
         return out
@@ -367,6 +377,16 @@ def _signal_payload(sig: Signal) -> dict:
             "detail": sig.detail, "value": sig.value}
 
 
+def _model_server(name: str) -> "tuple[str, int]":
+    """Host and port of one of the hub's own model servers, as the hub uses it now."""
+    from urllib.parse import urlsplit
+
+    from ..llm.local_model_inventory import hub_server_urls
+
+    parts = urlsplit(hub_server_urls()[name])
+    return parts.hostname or "127.0.0.1", parts.port or (443 if parts.scheme == "https" else 80)
+
+
 def default_probes(services: Optional["list[ServiceSpec]"] = None,
                    thresholds: Optional[dict] = None,
                    disk_path: str = "/") -> "list[Probe]":
@@ -374,8 +394,8 @@ def default_probes(services: Optional["list[ServiceSpec]"] = None,
     backing services (Qdrant, Neo4j, n8n, LM Studio, Ollama)."""
     if services is None:
         services = [
-            ServiceSpec("lmstudio", 1234),
-            ServiceSpec("ollama", 11434, restart_cmd="ollama serve"),
+            ServiceSpec("lmstudio", 1234, where=lambda: _model_server("lm-studio")),
+            ServiceSpec("ollama", 11434, restart_cmd="ollama serve", where=lambda: _model_server("ollama")),
             ServiceSpec("qdrant", 6333),
             ServiceSpec("neo4j", 7474),
             ServiceSpec("n8n", 5678),

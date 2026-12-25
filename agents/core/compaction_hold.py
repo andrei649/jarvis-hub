@@ -70,6 +70,18 @@ def turn_mark(row: dict) -> str:
     return hashlib.sha256(json.dumps(named, default=str).encode("utf-8")).hexdigest()
 
 
+def _where(history: list[dict], rows: list[dict]) -> int | None:
+    """The place in *history* where *rows*, its latest ones, begin."""
+    mark = turn_mark(rows[0])
+    return next((i for i in range(len(history) - len(rows), -1, -1) if turn_mark(history[i]) == mark), None)
+
+
+def opening(history: list[dict], window: list[dict], keep_first: int) -> list[dict]:
+    """The first *keep_first* turns of the conversation, as far as the window has moved past them. No summary
+    reads them, because they stay word for word: so they come back in front of it."""
+    return history[:min(keep_first, _where(history, window) or 0)] if keep_first > 0 and window else []
+
+
 def reach_back(history: list[dict], window: list[dict], entry: dict | None, unread: str | None,
                keep_first: int) -> tuple[list[dict], dict | None]:
     """The turns to compact and the summary to merge them into.
@@ -77,21 +89,23 @@ def reach_back(history: list[dict], window: list[dict], entry: dict | None, unre
     The prompt window moves with every message, so a turn that no summary has read (the
     summarizer was down) can leave it. *entry* is the last good summary, whose ``through``
     names the last turn it covers; *unread* names the first turn no summary covers when
-    there is none yet. The turns between that point and the window come back in front of it,
-    and ``covered`` is counted again for the rows returned. A named turn that is gone from
-    the history (undone, cleared) gives the window alone and no summary to merge."""
+    there is none yet. The first *keep_first* rows of *window* are the conversation's
+    (:func:`opening`); the turns between that point and the others come back in front of
+    those, and ``covered`` is counted again for the rows returned. A named turn that is gone
+    from the history (undone, cleared) gives the window alone and no summary to merge."""
+    if entry and int(entry.get("after") or 0) > keep_first and len(history) > keep_first:
+        # Fewer turns are protected than when it was written: the ones between are in no summary.
+        entry, unread = None, turn_mark(history[keep_first])
     mark = entry.get("through") if entry else unread
-    if not mark or not window:
+    head, rest = window[:keep_first], window[keep_first:]
+    if not mark or not rest:
         return window, None
     at = next((i for i in range(len(history) - 1, -1, -1) if turn_mark(history[i]) == mark), None)
-    opening = turn_mark(window[0])
-    first = next((i for i in range(len(history) - len(window), -1, -1)
-                  if turn_mark(history[i]) == opening), None)
+    first = _where(history, rest)
     if at is None or first is None:
         return window, None
-    start = max(0, min(first, at - keep_first))
-    rows = [*history[start:first], *window]
-    return rows, ({**entry, "covered": at - start - keep_first + 1} if entry else None)
+    start = max(keep_first, min(first, at))
+    return [*head, *history[start:first], *rest], ({**entry, "covered": at - start + 1} if entry else None)
 
 
 def _finite(value: Any) -> float | None:

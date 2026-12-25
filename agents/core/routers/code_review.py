@@ -140,6 +140,42 @@ def _resolve_scoped_repo(repo_path: str | None) -> Path:
     return resolved
 
 
+_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _plain_name(name: str) -> str:
+    """A name as it is on disk: git writes one with a quote, a control character or, by its default, a letter
+    that is not ASCII between quotes, with C's escapes."""
+    found = _QUOTED.fullmatch(name)
+    if found is None:
+        return name
+    raw = bytearray()
+    for part in re.finditer(r"\\([0-7]{3}|.)|([^\\]+)", found[1]):
+        if part[2] is not None:
+            raw += part[2].encode("utf-8", "surrogateescape")
+        else:
+            raw.append(int(part[1], 8) & 0xFF if len(part[1]) == 3 else _ESCAPES.get(part[1], ord(part[1]) & 0xFF))
+    return raw.decode("utf-8", "replace")
+
+
+def _diff_names(names: str) -> tuple[str, str]:
+    """The two names of a ``diff --git`` line, without their ``a/`` and ``b/``."""
+    half = len(names) // 2
+    if names[:2] == "a/" and names[half : half + 3] == " b/" and names[2:half] == names[half + 3 :]:
+        return names[2:half], names[2:half]  # one name twice, spaces and all
+    if '"' in names:
+        first = _QUOTED.match(names)
+        left, _, right = (first[0], "", names[first.end() :].lstrip(" ")) if first else names.partition(' "')
+        if not first:
+            right = '"' + right
+        a, b = _plain_name(left), _plain_name(right)
+        return a.removeprefix("a/"), b.removeprefix("b/")
+    parts = names.split(" ")
+    a = parts[0][2:] if len(parts) >= 2 and parts[0].startswith("a/") else ""
+    return a, parts[1][2:] if len(parts) >= 2 and parts[1].startswith("b/") else a
+
+
 def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     current_file: dict[str, Any] | None = None
@@ -153,14 +189,7 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     for line in (raw_diff or "").split("\n"):
         line = line.removesuffix("\r")
         if line.startswith("diff --git "):
-            names = line[len("diff --git ") :]
-            half = len(names) // 2
-            if names[:2] == "a/" and names[half : half + 3] == " b/" and names[2:half] == names[half + 3 :]:
-                a_path = b_path = names[2:half]  # one name twice, spaces and all
-            else:
-                parts = line.split(" ")
-                a_path = parts[2][2:] if len(parts) >= 4 and parts[2].startswith("a/") else ""
-                b_path = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else a_path
+            a_path, b_path = _diff_names(line[len("diff --git ") :])
             current_file = {
                 "path": b_path or a_path,
                 "old_path": a_path or b_path,
@@ -182,11 +211,11 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
             continue
         if line.startswith("rename from "):
             current_file["status"] = "renamed"
-            current_file["old_path"] = line[len("rename from ") :].strip()
+            current_file["old_path"] = _plain_name(line[len("rename from ") :].strip())
             continue
         if line.startswith("rename to "):
             current_file["status"] = "renamed"
-            current_file["path"] = line[len("rename to ") :].strip()
+            current_file["path"] = _plain_name(line[len("rename to ") :].strip())
             continue
         # Inside a hunk "--- x" is the removed line "-- x", not a header.
         if current_hunk is None and line.startswith(("--- ", "+++ ", "index ")):

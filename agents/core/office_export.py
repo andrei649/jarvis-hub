@@ -1,5 +1,6 @@
 """Local, data-only Word and spreadsheet exports."""
 
+import contextlib
 import math
 import re
 import tempfile
@@ -22,8 +23,10 @@ from agents.core.workbook_formulas import (
     calculate,
     dependents,
     formula_text,
+    named_areas,
     parse_formula,
     sheet_index,
+    shifted,
 )
 
 WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -1134,6 +1137,10 @@ def _address(value: str) -> tuple[int, int]:
     return column, row
 
 
+class _NoCells(ValueError):
+    """A sheet that holds a chart and no cells."""
+
+
 def _sheet_part(parts: dict[str, bytes], sheet: str | None) -> str:
     workbook = _edit_xml(parts["xl/workbook.xml"])
     sheets = list(workbook.iter(f"{{{_SHEET_NS}}}sheet"))
@@ -1145,7 +1152,9 @@ def _sheet_part(parts: dict[str, bytes], sheet: str | None) -> str:
     matches = [rel for rel in rels.iter(f"{{{_PACKAGE_REL_NS}}}Relationship")
                if rel.get("Id") == relation_id and rel.get("Type") == f"{_OFFICE_REL_NS}/worksheet"]
     if len(matches) != 1:
-        raise ValueError("Selected sheet has no safe worksheet part")
+        chart = any(rel.get("Id") == relation_id and rel.get("Type") == f"{_OFFICE_REL_NS}/chartsheet"
+                    for rel in rels.iter(f"{{{_PACKAGE_REL_NS}}}Relationship"))
+        raise (_NoCells if chart else ValueError)("Selected sheet has no safe worksheet part")
     target = matches[0].get("Target", "")
     if target.startswith("/xl/"):
         name = target[1:]
@@ -1242,12 +1251,52 @@ def _stored_value(cell) -> Value:
         return OpaqueText(text)
 
 
-def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Cell) -> None:
-    """Work out the stored results again after an edit, when every formula is one Nerva can calculate.
+#: The most cells that the formulas with many results may cover.
+_MAX_SPREAD_CELLS = 1_000_000
 
-    Otherwise they stay as they were. One result it cannot work out stays too, unless it rests on the
-    *edited* cell: that one is taken out. The workbook asks for a full calculation on opening:
-    Excel does it, LibreOffice shows the results stored here unless it is set to calculate.
+
+def _shared_formulas(root) -> dict[str, tuple[int, int, str]]:
+    """The formulas that a program stored once for a range: where each was written, and its text."""
+    found = {}
+    for cell in root.iter(f"{{{_SHEET_NS}}}c"):
+        formula = cell.find(f"{{{_SHEET_NS}}}f")
+        if formula is not None and formula.get("t") == "shared" and formula.text and formula.get("si"):
+            with contextlib.suppress(ValueError):
+                found[formula.get("si")] = (*_address(cell.get("r") or ""), formula.text)
+    return found
+
+
+def _formula_of(formula, key: Cell, shared: dict[str, tuple[int, int, str]],
+                sheets: dict[str, str]) -> tuple[Node | None, list | None]:
+    """The formula of the cell *key* as Nerva works it out, or None and the cells it may read (None: any)."""
+    kind, text = formula.get("t") or "normal", formula.text or ""
+    if kind == "dataTable":
+        return None, None
+    if kind == "array":
+        return None, named_areas(text, key[0], sheets)
+    if kind == "shared":
+        if formula.get("si") not in shared:
+            return None, None
+        column, row, text = shared[formula.get("si")]
+        right, down = key[1] - column, key[2] - row
+    else:
+        right = down = 0
+    node = _safe_formula("=" + text, sheets)
+    if node is None:
+        return None, named_areas(text, key[0], sheets, right, down)
+    try:
+        return shifted(node, right, down), None
+    except FormulaError:
+        return None, None
+
+
+def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Cell) -> None:
+    """Work out the stored results again after an edit.
+
+    A result Nerva cannot work out stays as it was, unless it rests on the *edited* cell, or may: that one is
+    taken out, and so is each that rests on it. The workbook asks for a full calculation on opening:
+    Excel does it, LibreOffice shows the results stored here unless it is set to calculate, and calculates
+    those that are not here.
     """
     from lxml import etree as ET
 
@@ -1258,31 +1307,56 @@ def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Ce
         parts["xl/workbook.xml"] = _xml_bytes(workbook)
     cells: dict[Cell, Value] = {}
     formulas: dict[Cell, Node] = {}
+    others: dict[Cell, list | None] = {}       # the formulas Nerva cannot work out, and what each reads
     elements = {}
     roots = {}
+    looked = 0
     for title in sheets.values():
         try:
             name = _sheet_part(parts, title)
+        except _NoCells:
+            continue
         except ValueError:
-            return  # a chart sheet, or a part that is not safe to read
+            return  # a part that is not safe to read
         roots[name] = root = _edit_xml(parts[name])
+        shared, spread = _shared_formulas(root), []
         for cell in root.iter(f"{{{_SHEET_NS}}}c"):
             try:
                 key = (title, *_address(cell.get("r") or ""))
             except ValueError:
                 return
+            elements[key] = (name, cell)
             formula = cell.find(f"{{{_SHEET_NS}}}f")
             if formula is None:
                 cells[key] = _stored_value(cell)
                 continue
-            node = None if formula.attrib else _safe_formula("=" + (formula.text or ""), sheets)
-            if node is None:
+            node, reads = _formula_of(formula, key, shared, sheets)
+            if node is not None:
+                formulas[key] = node
+            else:
+                others[key] = reads
+                if formula.get("t") in ("array", "dataTable"):
+                    spread.append((key, formula.get("ref") or ""))
+        for key, ref in spread:                 # one formula whose results lie in all these cells
+            try:
+                (left, top), (right, bottom) = _address(ref.split(":")[0]), _address(ref.split(":")[-1])
+            except ValueError:
                 return
-            formulas[key], elements[key] = node, (name, cell)
+            looked += (right - left + 1) * (bottom - top + 1)
+            if looked > _MAX_SPREAD_CELLS:
+                return
+            for at in ((title, column, row) for row in range(top, bottom + 1) for column in range(left, right + 1)):
+                if at in elements and at not in formulas:
+                    others.setdefault(at, others[key])
     changed = set()
+    outdated = dependents(formulas, edited, others) if others else None
+    for key in others:
+        cells[key] = NotCalculated() if key in outdated else _stored_value(elements[key][1])
     results = calculate(cells, formulas)
-    left = any(isinstance(result, NotCalculated) for result in results.values())
-    outdated = dependents(formulas, edited) if left else set()
+    if outdated is None:
+        left = any(isinstance(result, NotCalculated) for result in results.values())
+        outdated = dependents(formulas, edited) if left else set()
+    results.update({key: NotCalculated() for key in others if key in outdated})
     for key, result in results.items():
         name, cell = elements[key]
         if isinstance(result, NotCalculated) and key not in outdated:

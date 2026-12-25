@@ -528,21 +528,122 @@ def calculate(cells: Mapping[Cell, Value], formulas: Mapping[Cell, Node]) -> dic
     return book.results
 
 
-def dependents(formulas: Mapping[Cell, Node], changed: Cell) -> set[Cell]:
-    """The formula cells that read *changed*, directly or through others.
+def shifted(node: Node, columns: int, rows: int) -> Node:
+    """*node* as the same formula stands *columns* to the right and *rows* down of where it was written;
+    FormulaError when that leaves the sheet."""
+    if isinstance(node, Reference):
+        ends = [(end, _moved(end, columns, rows)) for end in _REF.finditer(node.text)]
+        text = ":".join(f"{end.group(1)}{_letters(column)}{end.group(3)}{row}" for end, (column, row) in ends)
+        return Reference(node.sheet, text, ends[0][1], ends[-1][1])
+    if isinstance(node, Signed):
+        return Signed(node.signs, shifted(node.value, columns, rows))
+    if isinstance(node, Group):
+        return Group(shifted(node.value, columns, rows))
+    if isinstance(node, Chain):
+        return Chain(shifted(node.first, columns, rows), tuple((op, shifted(item, columns, rows)) for op, item in node.rest))
+    if isinstance(node, Call):
+        return Call(node.name, tuple(shifted(arg, columns, rows) for arg in node.args))
+    return node
+
+
+def _moved(end: re.Match[str], columns: int, rows: int) -> tuple[int, int]:
+    column, row = _position(end)
+    column, row = column + (0 if end.group(1) else columns), row + (0 if end.group(3) else rows)
+    if not (1 <= column <= MAX_COLUMN and 1 <= row <= MAX_ROW):
+        raise FormulaError("#REF!")
+    return column, row
+
+
+def _letters(column: int) -> str:
+    letters = ""
+    while column:
+        column, letter = divmod(column - 1, 26)
+        letters = chr(65 + letter) + letters
+    return letters
+
+
+Area = tuple[str, tuple[int, int], tuple[int, int]]
+_TEXTS = re.compile(r'"(?:[^"]|"")*"')
+_COLUMNS = re.compile(r"(\$?[A-Za-z]{1,3}):(\$?[A-Za-z]{1,3})(?![\w.!(\[])")
+_ROWS = re.compile(r"(\$?)([1-9][0-9]{0,6}):(\$?)([1-9][0-9]{0,6})(?![\w.!(\[])")
+_WORD = re.compile(r"[^\W\d][\w.]*")
+_MAX_OTHER_CHARS = 8_192                 # Excel takes no longer formula
+#: What these read is not told by the cells in their text.
+_READS_ELSEWHERE = {"INDIRECT", "OFFSET", "ANCHORARRAY", "CELL", "LET", "LAMBDA"}
+
+
+def named_areas(text: str, home: str, sheets: Mapping[str, str], columns: int = 0, rows: int = 0) -> list[Area] | None:
+    """The cells that *text*, a formula outside the grammar on the sheet *home*, can read when it stands *columns* to
+    the right and *rows* down of where it was written. None when its text does not tell: it has a name, a table, an
+    error or a range that is worked out."""
+    left = _TEXTS.sub(" ", text)
+    if len(text) > _MAX_OTHER_CHARS or "[" in left or "#" in left:
+        return None
+    found: list[Area] = []
+    at, before = 0, ""
+    while at < len(left):
+        title = _SHEET.match(left, at)
+        sheet = home
+        if title:
+            sheet = sheets.get((title.group(1).replace("''", "'") if title.group(1) else title.group(2)).lower(), "")
+            at = title.end()
+        try:
+            area, end = _area(left, at, columns, rows)
+        except FormulaError:
+            return None
+        if area:
+            found.append((sheet, *area))
+            at, before = end, "cells"
+        elif title or left[at] == "'" or not sheet:
+            return None
+        elif number := _NUMBER.match(left, at):
+            at, before = number.end(), "number"
+        elif word := _WORD.match(left, at):
+            name, called = word[0].upper().rpartition(".")[2], left[word.end():].lstrip()[:1] == "("
+            if (called and name in _READS_ELSEWHERE) or (not called and name not in ("TRUE", "FALSE")):
+                return None
+            at, before = word.end(), "word"
+        elif left[at] == ":" and before in (")", "cells"):
+            return None                         # as INDEX(...):A9 or A1:INDEX(...)
+        else:
+            before = before if left[at].isspace() else left[at]
+            at += 1
+    return found if all(sheet for sheet, _first, _last in found) else None
+
+
+def _area(text: str, at: int, columns: int, rows: int) -> tuple[tuple[tuple[int, int], tuple[int, int]] | None, int]:
+    """The cells named at *at*, as their first and their last, and where their name ends."""
+    first = _REF.match(text, at)
+    if first:
+        last = _RANGE_END.match(text, first.end())
+        return (_moved(first, columns, rows), _moved(last or first, columns, rows)), (last or first).end()
+    if whole := _COLUMNS.match(text, at):
+        ends = [_moved(_REF.match(end + "$1"), columns, 0)[0] for end in whole.groups()]
+        return ((ends[0], 1), (ends[1], MAX_ROW)), whole.end()
+    if whole := _ROWS.match(text, at):
+        ends = [_moved(_REF.match(f"$A{whole[1]}{whole[2]}"), 0, rows)[1], _moved(_REF.match(f"$A{whole[3]}{whole[4]}"), 0, rows)[1]]
+        return ((1, ends[0]), (MAX_COLUMN, ends[1])), whole.end()
+    return None, at
+
+
+def dependents(formulas: Mapping[Cell, Node], changed: Cell,
+               others: Mapping[Cell, list[Area] | None] | None = None) -> set[Cell]:
+    """The formula cells that read *changed*, directly or through others. *others*: what the formulas outside the
+    grammar read; None is one that may read any cell.
 
     Every formula cell when there are too many links to follow.
     """
     areas = {key: [(ref.sheet or key[0], ref.first, ref.last) for ref in _references(node)]
              for key, node in formulas.items()}
-    found: set[Cell] = set()
-    queue = [changed]
+    areas.update({key: read for key, read in (others or {}).items() if read is not None})
+    found: set[Cell] = {key for key, read in (others or {}).items() if read is None}
+    queue = [changed, *found]
     checks = 0
     while queue:
         sheet, column, row = queue.pop()
         checks += len(areas)
         if checks > _MAX_CELL_READS:
-            return set(formulas)
+            return {*formulas, *(others or {})}
         readers = [key for key, read in areas.items() if any(
             sheet == title and min(c0, c1) <= column <= max(c0, c1) and min(r0, r1) <= row <= max(r0, r1)
             for title, (c0, r0), (c1, r1) in read)]

@@ -29,6 +29,8 @@ class VoicePipeline:
 
     async def start(self):
         self._running = True
+        for left in TEMP_DIR.glob("input_*.wav"):       # of an earlier version, or of a hub that was ended
+            discard_clip(left)
         logger.info("Voice pipeline started")
         await self.detector.start()
 
@@ -55,7 +57,10 @@ class VoicePipeline:
                 return
             listening.set_state(listening.HUB, "thinking")
 
-            text = await self.stt.transcribe_async(audio_path)
+            try:
+                text = await self.stt.transcribe_async(audio_path)
+            finally:
+                discard_clip(audio_path)        # what the microphone heard is kept as text or not at all
             if not text or text == "[silence]":
                 return
 

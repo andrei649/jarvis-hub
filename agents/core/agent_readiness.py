@@ -44,6 +44,8 @@ PAGES = {
 #: The agent's settings can differ per channel; the desktop shows what its own chat gets.
 SURFACE = "web"
 _KEY_REFUSED = frozenset({"rejected", "billing", "forbidden"})
+#: What a provider is called that is none of the known ones: an endpoint of the owner's own.
+_UNNAMED = "The chosen provider"
 
 
 def _is(state: str, reason: str, detail: str, page: str = "") -> dict[str, Any]:
@@ -127,10 +129,10 @@ def _cloud_key(router: Any, backend: Any) -> dict[str, Any]:
     pool = getattr(backend, "auth_pool", None)
     status = pool.status() if callable(getattr(pool, "status", None)) else {}
     if status.get("exhausted"):
+        page = "auth-profiles" if label != _UNNAMED else "custom-endpoints"      # the key of an endpoint is kept with it
         if all(row.get("reason") in _KEY_REFUSED for row in status["profiles"]):
-            return _is(CREDENTIAL, "key_refused", f"{label} refused every key the hub has for it.", "auth-profiles")
-        return _is(LAST_TURN, "provider_limited", f"{label} is limiting or failing requests; its keys rest for now.",
-                   "auth-profiles")
+            return _is(CREDENTIAL, "key_refused", f"{label} refused every key the hub has for it.", page)
+        return _is(LAST_TURN, "provider_limited", f"{label} is limiting or failing requests; its keys rest for now.", page)
     return _is(READY, "cloud_key", f"{label} with a key the hub has.")
 
 
@@ -150,7 +152,7 @@ def _provider_words(provider: str) -> tuple[str, str]:
         profile = DEFAULT_REGISTRY.get(provider)
         return str(profile.display_name), str(profile.auth_env or "")
     except KeyError:
-        return "The chosen provider", ""
+        return _UNNAMED, ""
 
 
 # ── the route the router refuses ─────────────────────────────────────────────
@@ -296,6 +298,7 @@ def _failure_marker(reply: str, agent_id: str) -> bool:
 def _failure(reply: str, agent_id: str) -> tuple[str, str, str]:
     """``(code, sentence, page)`` for the hub's own failure reply; its text is not repeated."""
     from agents.core.llm.base import (
+        ENDPOINT_FAILURE_PREFIX,
         LOCAL_SELECTION_UNAVAILABLE_REPLY,
         NOTHING_SENT_PREFIX,
         is_backend_failure_reply,
@@ -308,6 +311,8 @@ def _failure(reply: str, agent_id: str) -> tuple[str, str, str]:
         return "server_unreachable", "Its last turn could not reach the local model server.", "integrations"
     if reply.startswith(NOTHING_SENT_PREFIX):
         return "nothing_sent", "Its last turn was refused before a model was asked.", "llm-routing"
+    if reply.startswith(ENDPOINT_FAILURE_PREFIX):
+        return "provider_error", "The endpoint failed its last turn.", "custom-endpoints"
     if reply.startswith("[") and is_backend_failure_reply(reply):
         return "provider_error", "The provider failed its last turn.", "auth-profiles"
     return "turn_failed", "Its last turn failed.", "logs"

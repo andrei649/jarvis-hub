@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,13 @@ from agents.core.kanban.runtime import register_kanban_tools
 from agents.core.kanban.upstream import kanban_db as kb
 from agents.core.office_export import create_xlsx, create_xlsx_workbook, edit_office
 from agents.core.tool_rpc import ToolRPCServer
+from agents.core.workbook_formulas import (
+    FormulaError,
+    formula_text,
+    named_areas,
+    parse_formula,
+    shifted,
+)
 
 S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "workbook_formula_vectors.json").read_text(encoding="utf-8"))
@@ -411,8 +419,67 @@ def test_a_circular_or_very_long_calculation_is_left_to_the_spreadsheet_app():
     assert (heavy["A1"].value, heavy["BL1"].value, heavy["BL1"].formula) == ("64000", None, "SUM(A2:BL1001)")
 
 
+def _stored(data: bytes, *sheets: str) -> bytes:
+    """*data* with these cells as the rows of its sheets, in order, as another program may have written them."""
+    packed = BytesIO()
+    with ZipFile(BytesIO(data)) as package, ZipFile(packed, "w") as out:
+        for name in package.namelist():
+            content = package.read(name).decode("utf-8")
+            for at, cells in enumerate(sheets, 1):
+                if name == f"xl/worksheets/sheet{at}.xml":
+                    content = re.sub(r"<sheetData>.*</sheetData>", lambda _m, cells=cells: f"<sheetData>{cells}</sheetData>", content, flags=re.S)
+            out.writestr(name, content)
+    return packed.getvalue()
+
+
+def test_an_edit_takes_out_only_the_results_that_may_rest_on_it():
+    """Formulas Nerva cannot work out, on both sheets: those that read the edited cell lose their result, and what
+    rests on them does; every other result is there, and those that can be worked out are up to date."""
+    book = create_xlsx_workbook([("Prices", [["1"]]), ("Orders", [["1"]])], freeze_header=False, bold_header=False, allow_safe_formulas=True)
+    row = '<row r="{0}">{1}</row>'.format
+    prices = (row(1, '<c r="A1"><v>2</v></c><c r="B1"><f>IF(A1&gt;1,"many",0)</f><v>7</v></c><c r="C1"><f>B1+1</f><v>8</v></c>'
+                     '<c r="D1"><f>A1*3</f><v>6</v></c><c r="E1"><f>IF(F1="A1",1,0)</f><v>1</v></c><c r="F1"><v>5</v></c>'
+                     '<c r="G1"><f>E1*F1</f><v>5</v></c><c r="H1"><f>Rate*2</f><v>9</v></c><c r="I1"><f>H1+F1</f><v>14</v></c>'))
+    filled = "".join(row(at, f'<c r="A{at}"><v>{at}</v></c><c r="B{at}">' + (
+        '<f t="shared" ref="B1:B3" si="0">A1*Prices!$A$1</f>' if at == 1 else '<f t="shared" si="0"/>') + f'<v>{at * 2}</v></c><c r="C{at}">' + (
+        '<f t="shared" ref="C1:C3" si="1">IF(A1=2,Prices!A1,0)</f>' if at == 1 else '<f t="shared" si="1"/>') + '<v>0</v></c>')
+        for at in (1, 2, 3))
+    spread = row(5, '<c r="A5"><f t="array" ref="A5:B5">TRANSPOSE(Prices!A1:A2)</f><v>2</v></c><c r="B5"><v>0</v></c>'
+                    '<c r="C5"><f t="array" ref="C5:D5">TRANSPOSE(A1:A2)</f><v>1</v></c><c r="D5"><v>2</v></c><c r="E5"><f>D5+1</f><v>3</v></c>')
+    cells = _cells(edit_office(_stored(book, prices, filled + spread), "xlsx", "A1", "5", "Prices"))
+    first, second = cells["Prices"], cells["Orders"]
+    assert [first[f"{column}1"].value for column in "ABCDEFGHI"] == ["5", None, None, "15", "1", "5", "5", None, None]
+    assert [second[f"B{at}"].value for at in (1, 2, 3)] == ["5", "10", "15"]
+    # C1 names A1 of the other sheet; the two below it were filled down, and read A2 and A3.
+    assert [second[f"C{at}"].value for at in (1, 2, 3)] == [None, "0", "0"]
+    assert [second[at].value for at in ("A5", "B5", "C5", "D5", "E5")] == [None, None, "1", "2", "3"]
+
+
+@pytest.mark.parametrize(("text", "read"), [
+    ('IF(A1>0,"B2",C3:D4)', [("Here", (1, 1), (1, 1)), ("Here", (3, 3), (4, 4))]),
+    ("SUMIF('My ''own'' sheet'!$B:$C,1E5,2:3)", [("My 'own' sheet", (2, 1), (3, 1_048_576)), ("Here", (1, 2), (16_384, 3))]),
+    ("_xlfn.XLOOKUP(TRUE, other!A1 : B2, 1.5)", [("Other", (1, 1), (2, 2))]), ("NOW()", []), ("LOG10(A10)", [("Here", (1, 10), (1, 10))]),
+    ("Rate*2", None), ("INDIRECT(A1)", None), ("A1:INDEX(B1:B9,2)", None), ("INDEX(B1:B9,2):A9", None), ("Table1[Price]", None),
+    ("[1]Sheet1!A1", None), ("Other!Rate+A1", None), ("Other!#REF!+A1", None), ("Gone!A1", None), ("Here:Other!A1", None), ("'Here:Other'!A1", None),
+    ("'", None), ("A1" + " " * 9000, None), ("A1048577", None), ("_xlfn.ANCHORARRAY(A1)", None), ("Other!", None),
+])
+def test_what_a_formula_outside_the_grammar_reads_is_told_by_its_text_or_not_at_all(text, read):
+    sheets = {"here": "Here", "other": "Other", "my 'own' sheet": "My 'own' sheet"}
+    assert named_areas(text, "Here", sheets) == read
+
+
+def test_a_formula_that_was_filled_down_reads_what_its_place_says():
+    parsed = parse_formula("=SUM($A1:B$2)-C3*Other!Z9")
+    assert formula_text(shifted(parsed, 1, 2)) == "SUM($A3:C$2)-D5*'Other'!AA11"
+    with pytest.raises(FormulaError):
+        shifted(parsed, 0, 1_048_570)
+    assert named_areas("IF($A1,B$2,C:$D)+SUM(3:$4)", "Here", {}, 1, 2) == [
+        ("Here", (1, 3), (1, 3)), ("Here", (3, 2), (3, 2)), ("Here", (4, 1), (4, 1_048_576)), ("Here", (1, 5), (16_384, 4))]
+    assert named_areas("IF(A1,1)", "Here", {}, -1, 0) is None
+
+
 @pytest.mark.parametrize(("other", "refreshed"), [
-    (b'<c r="C1"><f>VLOOKUP(A1,D1:E9,2)</f><v>4</v></c>', "6"),  # one unknown formula: every result waits for the app
+    (b'<c r="C1"><f>VLOOKUP(D7,D1:E9,2)</f><v>4</v></c>', "15"),  # a formula Nerva does not know, on other cells
     (b'<c r="C1"><f>D1+1</f><v>4</v></c><c r="D1" t="b"><v>1</v></c>', "15"),  # a cell Nerva does not read as a number
 ])
 def test_an_edit_keeps_results_nerva_cannot_work_out_and_asks_the_app_to_recalculate(other, refreshed):

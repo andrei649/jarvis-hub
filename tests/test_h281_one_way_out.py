@@ -574,6 +574,14 @@ def test_the_words_of_the_token_counter_are_fetched_once_the_declared_way_and_ne
     assert [tokenizer._vocabulary(address) for _ in range(3)] == [words] * 3 and len(declared.seen) == 2
     (tmp_path / tokenizer.VOCABULARY_FILE).write_bytes(b"damaged")
     assert tokenizer._vocabulary(address) == words and len(declared.seen) == 3
+    # The library's own copy, from before the hub kept one, does as well.
+    (tmp_path / tokenizer.VOCABULARY_FILE).unlink()
+    monkeypatch.setattr(tokenizer.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    copy = tmp_path / "temp" / "data-gym-cache" / hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(words)
+    monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
+    assert tokenizer._vocabulary(address, "a digest the library names") == words and len(declared.seen) == 3
     assert "download:token-vocabulary" in json.dumps(EGRESS_MONITOR.snapshot(), default=str)
 
 

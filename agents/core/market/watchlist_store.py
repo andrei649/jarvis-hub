@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -46,7 +47,9 @@ class WatchlistStore:
             data = json.loads(open_text(self._path.read_text(encoding="utf-8")))
         except (FileNotFoundError, ValueError, OSError):
             return []
-        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        # A limit that is no number (an earlier version stored NaN) is no limit: no answer could carry it.
+        return [{**r, **{key: None for key in ("low", "high") if isinstance(r.get(key), float) and not math.isfinite(r[key])}} for r in rows]
 
     def _write_atomic(self, items: list[dict]) -> None:
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")

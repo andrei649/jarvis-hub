@@ -10,6 +10,7 @@ approval-held action; live quotes / bank data are owner-gated wiring).
 """
 
 import time
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -22,10 +23,14 @@ from agents.core.web_helpers import MaskedRoute, error_json, nocache_json
 router = APIRouter(tags=["market"], route_class=MaskedRoute)      # H495
 
 
+#: A limit that is kept: every answer with the list has to carry it, so it is a number JSON has.
+Amount = Annotated[float, Field(ge=-1e15, le=1e15, allow_inf_nan=False)]
+
+
 class SaveWatchBody(BaseModel):
     symbol: str = Field(..., max_length=24)
-    low: float | None = None
-    high: float | None = None
+    low: Amount | None = None
+    high: Amount | None = None
     note: str = Field("", max_length=200)
 
 

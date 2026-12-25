@@ -165,15 +165,25 @@ def begin_plan_turn(session_id: str, path: str) -> None:
         _plan_turn.set(_PlanTurn(str(session_id), str(path)))
 
 
-def _without_end_notes(reply: str) -> str:
-    """*reply* without the notes for the hub an agent may end it with; they are no part of the plan."""
+def without_end_notes(reply: str) -> str:
+    """*reply* without the notes for the hub an agent may end it with; they are no part of the answer or the plan."""
     text = reply.strip()
     while text.endswith("]"):
         start = max(text.rfind("[learn:"), text.rfind("[handoff:"))
-        if start < 0 or "]" in text[start:-1]:
+        if start < 0 or not _one_note(text[start:]):
             break
         text = text[:start].rstrip()
     return text
+
+
+def _one_note(text: str) -> bool:
+    """*text* is one bracket that closes at its end; there may be others inside it."""
+    depth = 0
+    for at, char in enumerate(text):
+        depth += (char == "[") - (char == "]")
+        if depth == 0:
+            return at == len(text) - 1
+    return False
 
 
 def take_plan_turn() -> _PlanTurn | None:
@@ -204,7 +214,7 @@ async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False)
     store = default_store()
     if not store.is_active(marked.session_id):
         return None
-    text = _without_end_notes(str(reply or ""))
+    text = without_end_notes(str(reply or ""))
     if not text:
         return None
     root = plans_dir().resolve()

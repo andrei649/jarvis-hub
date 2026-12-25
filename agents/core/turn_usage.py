@@ -535,6 +535,12 @@ class TurnUsage:
         with self._lock:
             return max(0.0, sum(pair.estimated_cost_usd for pair in self._pairs.values()) - self._in_ledger_usd)
 
+    def billed(self) -> None:
+        """What the turn has cost so far is in the daily ledger now. Work that the turn started, and that
+        goes on after it, asks this collector too and must not count that a second time."""
+        with self._lock:
+            self._in_ledger_usd = max(self._in_ledger_usd, sum(pair.estimated_cost_usd for pair in self._pairs.values()))
+
     def snapshot(self) -> dict:
         with self._lock:
             pairs = list(self._pairs.values())

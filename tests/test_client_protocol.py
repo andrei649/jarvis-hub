@@ -82,6 +82,7 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
         "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion", "TurnFailure",
         "TurnToolAccounting", "TurnOutputFlow", "TurnFileMutation", "TurnRecall", "TurnUsageDetail", "ModelCall",
         "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource", "WorkshopChatSource",
+        "ReplyAttachment",
     }
     for name, schema in schemas.items():
         assert schema == source["components"]["schemas"][name]

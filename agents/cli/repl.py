@@ -1292,6 +1292,8 @@ class Repl:
         if self.asked_provider:
             body["provider"] = self.asked_provider
         client = self.ctx.client()
+        with contextlib.suppress(AttributeError):
+            client.shows_text = True
         if (self._stream_ok is not False and callable(getattr(client, "stream", None))
                 and self._stream_turn(client, body, session, generation, turn_id)):
             return

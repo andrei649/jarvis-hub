@@ -165,6 +165,16 @@ def feed_entries(text: str) -> Optional[list[dict]]:
         el.tag = el.tag.rsplit("}", 1)[-1]
     if root.tag not in ("rss", "RDF", "feed"):
         return None
+    # One inside another is that one's text, as no feed means it: read as entries too, thousands of
+    # them would each read all that is inside them.
+    entries, waiting = [], [root]
+    while waiting:
+        node = waiting.pop()
+        if node.tag in ("item", "entry"):
+            entries.append(node)
+        else:
+            waiting.extend(reversed(node))
+    entries.sort(key=lambda node: node.tag != "item")
     return [{
         "id": _one_line(_xml_text(node, "guid", "id")),
         "title": _one_line(_xml_text(node, "title")),
@@ -172,7 +182,7 @@ def feed_entries(text: str) -> Optional[list[dict]]:
         "summary": _xml_text(node, "summary", "description"),
         "date": next(filter(None, (feed_date(_xml_text(node, name))
                                    for name in ("pubDate", "published", "date", "updated"))), ""),
-    } for node in list(root.iter("item")) + list(root.iter("entry"))]
+    } for node in entries]
 
 
 def parse_feed(text: str, limit: int = 20) -> list[dict]:

@@ -89,6 +89,11 @@ def test_following_that_line_copies_exactly_the_tokens_it_counted(world, capsys,
     code, said = run(world, capsys, "apply", *advice)
     assert code == 0 and "2 stored" in said and left_lines(said) == []
     assert stored(world) == {"SAMPLE_API_KEY", "BOT_TOKEN", "CODEX_API_KEY"}
+    # What is there already is not promised again; a plan that would replace it says so.
+    code, said = run(world, capsys, "plan", *advice)
+    assert code == 0 and "2 skipped" in said and "would_store" not in said
+    code, said = run(world, capsys, "plan", *advice, "--overwrite-tokens")
+    assert code == 0 and "2 would_store" in said
 
 
 @BOTH

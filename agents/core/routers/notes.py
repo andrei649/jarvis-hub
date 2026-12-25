@@ -78,7 +78,9 @@ async def _single_writer(orch, prompt: str) -> str | None:
     if router is None:
         return None
     intent = await router.classify_deterministic(prompt, orch.agents)
-    asked = [agent for agent in intent.target_agents or []
+    # The turn leaves out an agent that keeps failing while another can answer; so does this.
+    healthy = getattr(orch, "_route_candidates", None)
+    asked = [agent for agent in (healthy(intent) if callable(healthy) else intent.target_agents) or []
              if agent in orch.agents and agent_overrides.is_on(orch, agent, "notes")]
     return next((agent for agent in asked if agent in LOCAL_ONLY_AGENTS), asked[0] if asked else None)
 

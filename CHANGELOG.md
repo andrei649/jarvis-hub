@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- An edit in an Excel file no longer leaves old results behind when one of its formulas is one Nerva cannot work out. What can be worked out is worked out again; the results that may rest on the edited cell and cannot are taken out, so that Excel or LibreOffice calculates them, and the rest stay.
+- When a long conversation is compacted, its first messages stay word for word if you asked for that (**Protect first N turns from compression**), also after newer messages have pushed them out of the latest ones. Before, they were lost without any summary having read them.
+- Nerva asks Ollama and LM Studio whether they answer at the addresses you set, not at the usual ones of this computer, and offers a restart only for the one on this computer.
+- What the microphone of the hub's computer recorded is deleted as soon as it has become text.
+- A stored password that waits for the browser is not typed when the browser has gone to another site meanwhile.
+- `nerva import plan` says `skipped` for a token that is already in the store, as `apply` would, and takes `--overwrite-tokens`.
+- In `nerva chat` the model is told that its answer is read in a terminal, which shows plain text.
+- Smaller repairs: a watch with a limit that is no number is refused instead of breaking the list, and a position too large to add up is not valued; a delayed quote says the time of the oldest one; the review of a change names files whose name git writes between quotes; a reply never ends with the note `[learn: …]` meant for Nerva; the page `/map` shows its figures as text only; a failure of your own endpoint leads to **Custom endpoints**; a note is not given to an agent that keeps failing; what a turn cost is counted once for the work it started; a news feed that nests thousands of entries is read at once.
 - **The hub fetches the token counter's vocabulary once (H281).** It used to come from the internet each time the computer had been started, past the declared proxy and also while everything had to stay local. It is kept in the data folder now, comes through the declared way out, and in strict local mode it is not fetched: tokens are then estimated.
 - A short answer of LM Studio or Ollama whose stream ends without its last line is shown again instead of an error (H415). The keys of the two local model servers are kept from sandboxed code like the other provider keys (H382).
 - **On a Mac the timer for scheduled jobs works more than once (H459).** The hub that launchd had started for a job set the next time by taking its own launch agent out, which ended it before the job ran. It sets the next one under a second name now.

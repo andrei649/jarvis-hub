@@ -76,6 +76,7 @@ def register_parser(verbs):
     plan_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
     plan_p.add_argument("--only", default=_DEFAULT_ONLY, help=_ONLY_HELP)
     plan_p.add_argument("--skills-dir", default=None)
+    plan_p.add_argument("--overwrite-tokens", action="store_true", help="plan an apply with the same option")
     plan_p.add_argument("--json", action="store_true")
 
     apply_p = ops.add_parser("apply", help="apply governed migration (quarantined skills, queued memory)")
@@ -143,13 +144,14 @@ async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], d
     revoker = None
     if "memory" in sections:
         pending_store = (ni.PendingMemoryStore if apply else ni.ImportedMemoryView)(data_root / "imports" / "imports.db")
-    if apply:
-        if "tokens" in sections:
-            from agents.core.secrets import SecretStore
+    if "tokens" in sections:
+        from agents.core.secrets import SecretStore
 
-            secret_store = SecretStore(path=data_root / "security" / "secrets.enc")   # the one the hub reads
-        if getattr(ns, "update", False) and "skills" in sections:
-            revoker = ni._approval_revoker()
+        stored = data_root / "security" / "secrets.enc"     # the one the hub reads
+        if apply or stored.exists():                        # a store that is opened is also made, and a plan makes nothing
+            secret_store = SecretStore(path=stored)
+    if apply and getattr(ns, "update", False) and "skills" in sections:
+        revoker = ni._approval_revoker()
 
     reports: list[dict[str, Any]] = []
     for src in detected:

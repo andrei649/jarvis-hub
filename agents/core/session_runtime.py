@@ -616,6 +616,24 @@ def surface_scope(name: str) -> Iterator[None]:
         _surface.reset(token)
 
 
+#: Whether the reply is read in a terminal, which shows its text as it stands. It grants and refuses
+#: nothing: a turn from the terminal is a turn of the chat like the desktop's.
+_in_terminal: ContextVar[bool] = ContextVar("session_runtime_in_terminal", default=False)
+
+
+def in_terminal() -> bool:
+    return _in_terminal.get()
+
+
+@contextlib.contextmanager
+def terminal_scope(reads_there: bool) -> Iterator[None]:
+    token = _in_terminal.set(bool(reads_there))
+    try:
+        yield
+    finally:
+        _in_terminal.reset(token)
+
+
 def choice_for(router: Any, agent_id: str) -> TurnRuntime | None:
     """The frame whose model *agent_id* is to use now, or None for Nerva's own routing: the
     turn's choice, or the agent's own setting where that is narrower (H260). A scheduled

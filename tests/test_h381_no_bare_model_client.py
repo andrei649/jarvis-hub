@@ -156,6 +156,11 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "factory: a non-loopback URL raises OllamaURLNotLoopback, and its request hook refuses "
         "any non-loopback destination (an absolute URL included) before transport entry "
         "(test_the_model_setup_factory_refuses_every_non_loopback_destination)",
+    ("agents/core/llm/tokenizer.py", "_vocabulary"):
+        "GET of the token counter's public vocabulary, once per data folder, by the declared way out "
+        "(outbound.download, purpose download:token-vocabulary); refused in strict local mode; no prompt or image",
+    ("agents/core/llm/tokenizer.py", "load_encoding"):
+        "hands tiktoken the function above as its way to that vocabulary",
     # Every caller of a bare-client factory is checked too, not only the factory.
     ("agents/core/llm/model_setup.py", "ollama_present"):
         "GET /api/tags on the loopback Ollama through _client (its own key at most, model names "

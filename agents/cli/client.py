@@ -222,6 +222,8 @@ class HubClient:
         self._opener = opener
         self._timeout = timeout
         self._profile_run: str | None = None
+        #: Set by the terminal's chat: a reply is shown as it stands, so the model is told where it is read.
+        self.shows_text = False
         #: Called once, before the first request that edits settings. The name it returns
         #: goes with every such request.
         self.before_edit: Callable[[], str | None] | None = None
@@ -304,6 +306,8 @@ class HubClient:
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.shows_text:
+            headers["X-Nerva-Terminal"] = "1"
         if self.admin_token and self._sends_admin_token():
             headers["x-admin-token"] = self.admin_token
         if self.user_token:

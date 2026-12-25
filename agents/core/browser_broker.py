@@ -1252,24 +1252,33 @@ class BrowserControlBroker:
 
     def _hand_over(self, sess: _ControllerSession, command: dict[str, Any]) -> dict[str, Any] | None:
         """*command* as the browser gets it. A vault fill gets the value stored now; when there
-        is none any more it is settled as failed and nothing is handed over."""
+        is none any more, or the page is not the approved site's any more, it is settled as failed and
+        nothing is handed over."""
         with self._lock:
             stored = self._commands.get(command["command_id"])
         if stored is None:
             return None                 # dropped for capacity: its result could not be recorded
         if stored.read_value is None:
             return command
+        why, value = "vault_secret_not_found", None
         try:
-            value = stored.read_value()
-        except Exception:
-            value = None                # an unreadable store is no value
+            there = _normalize_https_origin(sess.current_url, allow_private_urls=sess.allow_private_urls)
+        except BrowserBrokerError:
+            there = ""
+        if not hmac.compare_digest(there, str(command["step"]["args"].get("expected_origin") or "")):
+            why = "vault_fill_origin_mismatch"      # it waited, and meanwhile the browser went elsewhere
+        else:
+            try:
+                value = stored.read_value()
+            except Exception:
+                value = None            # an unreadable store is no value
         with self._lock:
             if isinstance(value, str) and value:
                 self._note_filled_locked(value)
                 step = command["step"]
                 return {**command, "step": {**step, "args": {**step["args"], "text": value}}}
             now = time.time()
-            stored.status, stored.completed_at, stored.error = "failed", now, "vault_secret_not_found"
+            stored.status, stored.completed_at, stored.error = "failed", now, why
             stored.output = {"filled": False, "redacted": True}
             self._record_audit_locked(
                 "vault_fill_withheld",

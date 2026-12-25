@@ -410,6 +410,22 @@ def test_d10_a_rotated_value_is_the_one_filled_and_a_deleted_one_is_never_filled
     vault.assert_never_shown(OLD, NEW, NEWEST)
 
 
+def test_a_value_that_waited_is_not_handed_to_a_page_the_browser_went_to_meanwhile(vault):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    waiting = vault.fill(browser)
+    assert waiting.status_code == 200, waiting.text
+    vault.broker._sessions[browser.sid].current_url = "https://portal.example.net/login"      # the owner clicked a link
+    assert browser.work() == [] and browser.field == ""
+    withheld = vault.command(waiting.json()["command_id"])
+    assert (withheld["status"], withheld["error"]) == ("failed", "vault_fill_origin_mismatch")
+    vault.broker._sessions[browser.sid].current_url = LOGIN
+    assert vault.fill(browser).status_code == 200
+    browser.work()
+    assert browser.field == OLD
+    vault.assert_never_shown(OLD)
+
+
 async def test_page_credential_vault_repeat_sign_in_needs_the_owner_and_no_transcript_holds_the_value(
     vault, tmp_path, monkeypatch,
 ):
