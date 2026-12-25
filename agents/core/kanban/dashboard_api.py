@@ -1858,12 +1858,10 @@ def _event_view(row: sqlite3.Row) -> dict:
     return {**dict(row), "payload": judge.shown(payload)}
 
 
-@router.get("/events")
 def events_page(
-    since: int | None = Query(None, ge=0, le=2**63 - 1), task_id: str | None = Query(None, max_length=200),
-    assignee: str | None = Query(None, max_length=200), tenant: str | None = Query(None, max_length=200),
-    kinds: str | None = Query(None, max_length=1000), board: str | None = Query(None, max_length=200),
-):
+    since: int | None = None, task_id: str | None = None, assignee: str | None = None,
+    tenant: str | None = None, kinds: str | None = None, board: str | None = None,
+) -> dict:
     """What happened on one board after the event *since*, oldest first: the live stream, read page by
     page. ``cursor`` is the next *since*, and ``more`` says that another page is there already. Without
     *since* only the place to follow from is told. ``board`` names the board that was read."""

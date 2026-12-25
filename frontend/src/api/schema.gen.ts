@@ -450,7 +450,8 @@ export interface paths {
          *     ``readiness_snapshot``), the model backend truth, the H23.20 wizard state,
          *     honest FIRST ACTIONS whose ``ready`` flags derive from live state, and three
          *     bounded consumer outcomes with setup/privacy/effect truth — a
-         *     chat action is never presented ready without a model, and the local-docs
+         *     chat action is never presented ready without a model, the one harmless action to
+         *     say yes to (GAP-0) is read and answered at ``/api/onboarding/first-yes``, and the local-docs
          *     action stays not-ready (with the reason) until the owner configures a
          *     folder. The actions point at existing governed endpoints and the outcome
          *     projection never reads or returns credential values; the model block, though,
@@ -460,6 +461,31 @@ export interface paths {
         get: operations["command_center_api_onboarding_command_center_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/onboarding/first-yes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * First Yes Read
+         * @description GAP-0: the one harmless action offered to a new person, or what came of the answer.
+         */
+        get: operations["first_yes_read_api_onboarding_first_yes_get"];
+        put?: never;
+        /**
+         * First Yes Decide
+         * @description Accept it (scheduled, run once now, its result in the answer) or refuse it for good.
+         *     A repeated answer gets the same view and does nothing again.
+         */
+        post: operations["first_yes_decide_api_onboarding_first_yes_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9368,6 +9394,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kanban/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Events Page
+         * @description The board's events after *since*, one page at a time, for the terminal; the socket below streams them.
+         */
+        get: operations["events_page_api_kanban_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kanban/board-note/preview": {
         parameters: {
             query?: never;
@@ -11676,6 +11722,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/oauth/{service}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Oauth Connect
+         * @description H188 — begin a sign-in: PKCE, a state and a binding, good for ten minutes and one use.
+         *     ``url`` opens in the browser. ``returns_here`` false: the browser will end on an address of
+         *     its own computer, and the owner pastes that address back (:func:`oauth_callback`).
+         */
+        post: operations["oauth_connect_api_oauth__service__connect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Oauth Start
+         * @description The address the owner opens: it marks this browser as the one that signs in, and goes on
+         *     to the provider's page. The first browser to open it is the only one.
+         */
+        get: operations["oauth_start_api_oauth_start_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/oauth/callback": {
         parameters: {
             query?: never;
@@ -11685,12 +11774,16 @@ export interface paths {
         };
         /**
          * Oauth Callback Redirect
-         * @description The provider's redirect lands here as a GET (REDIRECT_URI): the same
-         *     state-gated exchange as the POST, answered with a page the owner can close.
+         * @description The provider's redirect lands here as a GET: the same exchange as the POST, for the browser
+         *     :func:`oauth_start` marked, answered with a page the owner can close.
          */
         get: operations["oauth_callback_redirect_api_oauth_callback_get"];
         put?: never;
-        /** Oauth Callback */
+        /**
+         * Oauth Callback
+         * @description The return of a sign-in that did not come back to this hub: the client that began it hands
+         *     over the code and the state of the address the browser ended on, with its binding.
+         */
         post: operations["oauth_callback_api_oauth_callback_post"];
         delete?: never;
         options?: never;
@@ -11730,7 +11823,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Oauth Auth Url */
+        /**
+         * Oauth Auth Url
+         * @description The address of a new sign-in, as :func:`oauth_connect` gives it, for a script.
+         */
         get: operations["oauth_auth_url_api_oauth_auth_url_get"];
         put?: never;
         post?: never;
@@ -11774,6 +11870,28 @@ export interface paths {
          *     one Google sign-in, so ending one ends both, and the answer names them.
          */
         post: operations["oauth_disconnect_api_oauth__service__disconnect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/spotify/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Spotify Check
+         * @description H601 — one step of the playback check the owner runs beside a device (`nerva accounts
+         *     test-spotify`): which devices there are, play on one, pause it, and after a disconnect that a
+         *     play is refused here. ``ok`` is what Spotify's player reports back, not that it took a request.
+         */
+        post: operations["spotify_check_api_oauth_spotify_check_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -24473,6 +24591,16 @@ export interface components {
              */
             confirm_expensive: boolean;
         };
+        /** ConnectBody */
+        ConnectBody: {
+            /**
+             * Finish
+             * @default browser
+             */
+            finish: string;
+            /** Port */
+            port?: number | null;
+        };
         /** ConsolidationUndoBody */
         ConsolidationUndoBody: {
             /**
@@ -25352,6 +25480,16 @@ export interface components {
              * @default 0
              */
             offset: number;
+        };
+        /** FirstYesBody */
+        FirstYesBody: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "accept" | "dismiss";
+            /** Revision */
+            revision?: string | null;
         };
         /** FollowBody */
         FollowBody: {
@@ -26618,13 +26756,26 @@ export interface components {
         };
         /** OAuthCodeBody */
         OAuthCodeBody: {
-            /** Code */
+            /**
+             * Code
+             * @default
+             */
             code: string;
             /**
              * State
              * @default
              */
             state: string;
+            /**
+             * Binding
+             * @default
+             */
+            binding: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
         };
         /** OAuthRelay */
         OAuthRelay: {
@@ -28316,6 +28467,21 @@ export interface components {
             end_line: number;
             /** Include First Line */
             include_first_line?: boolean;
+        };
+        /** SpotifyCheckBody */
+        SpotifyCheckBody: {
+            /** Step */
+            step: string;
+            /**
+             * Device Id
+             * @default
+             */
+            device_id: string;
+            /**
+             * Words
+             * @default Clair de Lune Debussy
+             */
+            words: string;
         };
         /** SshBody */
         SshBody: {
@@ -30455,6 +30621,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    first_yes_read_api_onboarding_first_yes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    first_yes_decide_api_onboarding_first_yes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FirstYesBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -44970,6 +45189,42 @@ export interface operations {
             };
         };
     };
+    events_page_api_kanban_events_get: {
+        parameters: {
+            query?: {
+                since?: number | null;
+                task_id?: string | null;
+                assignee?: string | null;
+                tenant?: string | null;
+                kinds?: string | null;
+                board?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     board_note_preview_api_kanban_board_note_preview_post: {
         parameters: {
             query?: never;
@@ -48944,6 +49199,72 @@ export interface operations {
             };
         };
     };
+    oauth_connect_api_oauth__service__connect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    oauth_start_api_oauth_start_get: {
+        parameters: {
+            query?: {
+                ticket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     oauth_callback_redirect_api_oauth_callback_get: {
         parameters: {
             query?: {
@@ -49116,6 +49437,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    spotify_check_api_oauth_spotify_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpotifyCheckBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

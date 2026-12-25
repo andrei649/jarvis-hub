@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.websockets import WebSocketDisconnect
@@ -88,6 +88,16 @@ def create_swarm(payload: dashboard_api.SwarmBody, board: str | None = None):
 @http_router.get("/swarm/{root}")
 def get_swarm(root: str, board: str | None = None):
     return dashboard_api.get_swarm(root, board)
+
+
+@http_router.get("/events")
+def events_page(
+    since: int | None = Query(None, ge=0, le=2**63 - 1), task_id: str | None = Query(None, max_length=200),
+    assignee: str | None = Query(None, max_length=200), tenant: str | None = Query(None, max_length=200),
+    kinds: str | None = Query(None, max_length=1000), board: str | None = Query(None, max_length=200),
+):
+    """The board's events after *since*, one page at a time, for the terminal; the socket below streams them."""
+    return dashboard_api.events_page(since, task_id, assignee, tenant, kinds, board)
 
 
 router.include_router(http_router)
